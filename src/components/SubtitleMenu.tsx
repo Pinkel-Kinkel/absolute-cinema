@@ -1,0 +1,174 @@
+import { useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { useLang, useT } from '../i18n';
+import type { SubtitleTrack } from '../types';
+import { IconBack, IconCheck, IconFwd } from './Icons';
+import { isDubMatch, isSignsSub, orderSubs } from '../lib/subs';
+
+/** "1080p · BluRay · Wizdom" out of a release file name. */
+export function describeSub(s: SubtitleTrack) {
+  const n = s.label;
+  const parts: string[] = [];
+  const res = /(2160p|4k|1080p|720p|576p|480p)/i.exec(n)?.[1];
+  if (res) parts.push(res.toLowerCase() === '4k' ? '4K' : res.toLowerCase());
+  const src = /(blu-?ray|bdrip|brrip|web-?dl|webrip|web|hdtv|dvdrip|dvd|hdrip|remux)/i.exec(n)?.[1];
+  if (src) {
+    const m = src.toLowerCase().replace('-', '');
+    parts.push(m === 'bluray' || m === 'bdrip' || m === 'brrip' ? 'BluRay' : m === 'webdl' ? 'WEB-DL' : m === 'webrip' ? 'WEBRip' : m === 'web' ? 'WEB' : m === 'remux' ? 'Remux' : m.toUpperCase());
+  }
+  if (/remaster/i.test(n)) parts.push('Remastered');
+  const from = s.id.startsWith('wizdom-') ? 'Wizdom' : /^ktuvit/i.test(n) || /\[KTUVIT\]/i.test(s.id) ? 'Ktuvit' : /^\d+$/.test(s.id) ? 'OpenSubtitles' : '';
+  if (from) parts.push(from);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+type View = 'main' | 'timing' | 'size' | 'pos';
+
+export function SubtitleMenu(props: {
+  tracks: SubtitleTrack[] | null;
+  selected: SubtitleTrack | null;
+  choose: (s: SubtitleTrack | null) => void;
+  audio: string; // 'ja' | 'en' for anime, otherwise 'orig'
+  anime: boolean;
+  syncNote: { offset: number; ratio: number } | null;
+  subErr?: string | null;
+  offset: number;
+  setOffset: (fn: (o: number) => number) => void;
+  size: number;
+  setSize: (v: number) => void;
+  position: number;
+  setPosition: (v: number) => void;
+  onLocalFile?: (f: File) => void;
+}) {
+  const t = useT();
+  const uiLang = useLang();
+  const [view, setView] = useState<View>('main');
+  const { tracks, selected, choose } = props;
+  const langName = (L: 'heb' | 'eng') => (L === 'heb' ? t('hebrew') : t('english'));
+  // the same online file often comes twice (two sources): keep one; never collapse distinct embedded tracks
+  const listOf = (L: 'heb' | 'eng') => {
+    const seen = new Set<string>();
+    return orderSubs((tracks || []).filter((s) => s.lang === L), props.audio)
+      .filter((s) => {
+        if (s.embedded) return true;
+        const k = s.label.toLowerCase().replace(/^(ktuvit|wizdom) · /, '').replace(/\.(srt|vtt|ass|sub)$/, '');
+        return seen.has(k) ? false : (seen.add(k), true);
+      });
+  };
+  const syncState = !selected ? null : selected.synced ? t('subMatchesFile') : props.syncNote ? t('subAutoSynced') : null;
+
+  const header = (title: string) => (
+    <button className="sm-back" onClick={() => setView('main')}>
+      {document.documentElement.dir === 'rtl' ? <IconFwd width={18} height={18} /> : <IconBack width={18} height={18} />}
+      <span>{title}</span>
+    </button>
+  );
+
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      <motion.div key={view} initial={{ opacity: 0, x: view === 'main' ? -12 : 12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
+        {view === 'main' && (
+          <>
+            <h4>{t('subtitles')}</h4>
+            <button className="sm-row" onClick={() => choose(null)}>
+              <span className="ck">{!selected ? <IconCheck /> : null}</span>
+              <span className="grow"><b>{t('off')}</b></span>
+            </button>
+            {!tracks ? <div className="sm-row muted">{t('loading')}</div> : (['heb', 'eng'] as const).map((L) => {
+              const list = listOf(L);
+              const on = selected?.lang === L;
+              const best = list.find((s) => !s.embedded && !isSignsSub(s)) || list[0];
+              const dubHint = L === 'eng' && on && !!selected && props.audio === 'en' && isDubMatch(selected, tracks);
+              return (
+                <div key={L} className={`sm-lang ${on ? 'on' : ''} ${list.length ? '' : 'empty'}`}>
+                  <button className="sm-row" disabled={!list.length} onClick={() => { const pick = on && selected ? selected : best; if (pick) choose({ ...pick }); }}>
+                    <span className="ck">{on ? <IconCheck /> : null}</span>
+                    <span className="grow">
+                      <b>{langName(L)}</b>
+                      {dubHint ? <small>{uiLang === 'he' ? 'מותאם לדיבוב' : t('dubSubs')}</small> : null}
+                    </span>
+                  </button>
+                  {on && props.subErr ? <div className="sm-err">{props.subErr}</div> : null}
+                </div>
+              );
+            })}
+            <div className={`sm-tools ${selected ? 'cols-3' : ''}`}>
+              {selected ? (
+                <button onClick={() => setView('timing')}>
+                  <span>{t('subSync')}</span>
+                  <b dir="ltr">{props.offset > 0 ? '+' : ''}{props.offset.toFixed(2)}s</b>
+                </button>
+              ) : null}
+              <button onClick={() => setView('size')}>
+                <span>{t('subSize')}</span>
+                <b dir="ltr">{Math.round(props.size * 100)}%</b>
+              </button>
+              <button onClick={() => setView('pos')}>
+                <span>{t('subPosition')}</span>
+                <b dir="ltr">{Math.round(props.position)}%</b>
+              </button>
+            </div>
+          </>
+        )}
+
+
+        {view === 'timing' && (
+          <>
+            {header(t('subSync'))}
+            {syncState ? <p className="party-hint">{syncState}{props.syncNote && !selected?.synced ? ` (${props.syncNote.offset > 0 ? '+' : ''}${props.syncNote.offset.toFixed(2)}s)` : ''}</p> : null}
+            <div className="sm-stepper">
+              <button onClick={() => props.setOffset((o) => Math.round((o - 0.25) * 100) / 100)}>
+                <b>−0.25</b><small>{t('earlier')}</small>
+              </button>
+              <div className="val" dir="ltr">{props.offset > 0 ? '+' : ''}{props.offset.toFixed(2)}s</div>
+              <button onClick={() => props.setOffset((o) => Math.round((o + 0.25) * 100) / 100)}>
+                <b>+0.25</b><small>{t('later')}</small>
+              </button>
+            </div>
+            <div className="sm-foot">
+              <span className="muted">G / H</span>
+              {props.offset !== 0 ? <button className="person-link" onClick={() => props.setOffset(() => 0)}>{t('subReset')}</button> : null}
+            </div>
+          </>
+        )}
+
+        {view === 'size' && (
+          <>
+            {header(t('subSize'))}
+            <div className="sm-size">
+              <button className="sm-step-btn" onClick={() => props.setSize(Math.max(0.5, Math.round((props.size - 0.05) * 100) / 100))} aria-label="-">−</button>
+              <input type="range" min={0.5} max={1.8} step={0.05} value={props.size} onChange={(e) => props.setSize(Number(e.target.value))} />
+              <button className="sm-step-btn" onClick={() => props.setSize(Math.min(1.8, Math.round((props.size + 0.05) * 100) / 100))} aria-label="+">+</button>
+            </div>
+            <div className="sm-foot">
+              <span className="muted" dir="ltr">{Math.round(props.size * 100)}% · + / −</span>
+              {Math.abs(props.size - 1) > 0.001 ? <button className="person-link" onClick={() => props.setSize(1)}>{t('subReset')}</button> : null}
+            </div>
+          </>
+        )}
+
+        {view === 'pos' && (
+          <>
+            {header(t('subPosition'))}
+            <div className="sm-stepper">
+              <button onClick={() => props.setPosition(Math.max(2, props.position - 2))}>
+                <b>↓</b><small>{t('subLower')}</small>
+              </button>
+              <div className="val" dir="ltr">{Math.round(props.position)}%</div>
+              <button onClick={() => props.setPosition(Math.min(30, props.position + 2))}>
+                <b>↑</b><small>{t('subHigher')}</small>
+              </button>
+            </div>
+            <div className="sm-size" style={{ paddingTop: 4 }}>
+              <input type="range" min={2} max={30} step={2} value={props.position} onChange={(e) => props.setPosition(Number(e.target.value))} />
+            </div>
+            <div className="sm-foot">
+              <span className="muted" dir="ltr">{Math.round(props.position)}%</span>
+              {props.position !== 8 ? <button className="person-link" onClick={() => props.setPosition(8)}>{t('subReset')}</button> : null}
+            </div>
+          </>
+        )}
+      </motion.div>
+    </AnimatePresence>
+  );
+}

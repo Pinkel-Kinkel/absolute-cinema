@@ -1,0 +1,124 @@
+// Learns taste from what you watched, finished, liked, disliked and saved,
+// then scores titles by genre, director, cast, decade and anime-ness.
+import type { AppState, Item } from '../types';
+
+type Profile = { w: Map<string, number>; signals: number; total: number; norm: number; tasteNorm: number; seen: Set<string>; disliked: Set<string> };
+
+function features(it: Item): [string, number][] {
+  const f: [string, number][] = [];
+  const genres = it.genres || [];
+  for (const g of genres) f.push(['g:' + g, 1 / Math.sqrt(genres.length || 1)]);
+  for (const d of (it.director || []).slice(0, 2)) f.push(['d:' + d, 1.4]);
+  for (const c of (it.cast || []).slice(0, 4)) f.push(['c:' + c, 0.5]);
+  if (it.year) f.push(['y:' + it.year.slice(0, 3), 0.35]);
+  if (it.anime) f.push(['anime', 1.2]);
+  f.push(['t:' + it.type, 0.4]);
+  return f;
+}
+
+function keyOf(it: Item) { return it.imdbId || it.id; }
+
+export function buildProfile(s: AppState): Profile {
+  const sig = new Map<string, { it: Item; v: number }>();
+  const add = (it: Item | undefined, v: number) => {
+    if (!it) return;
+    const k = keyOf(it);
+    const cur = sig.get(k);
+    sig.set(k, { it: cur?.it || it, v: (cur?.v || 0) + v });
+  };
+  const seen = new Set<string>();
+  const disliked = new Set<string>();
+  for (const h of Object.values(s.history)) {
+    seen.add(keyOf(h.item));
+    const finishedEps = Object.values(h.videos).filter((v) => v.finished).length;
+    if (h.item.type === 'movie') add(h.item, h.finished ? 2 : h.duration && h.position / h.duration > 0.3 ? 0.8 : 0.2);
+    else add(h.item, finishedEps >= 3 ? 2.5 : finishedEps >= 1 ? 1.2 : 0.4);
+  }
+  for (const it of s.myList) add(it, 1);
+  for (const [id, v] of Object.entries(s.ratings)) {
+    const it = s.items[id];
+    if (!it) continue;
+    add(it, v === 2 ? 5 : v === 1 ? 3 : -3);
+    if (v === -1) disliked.add(keyOf(it));
+    seen.add(keyOf(it));
+  }
+  const w = new Map<string, number>();
+  let total = 0;
+  for (const { it, v } of sig.values()) {
+    for (const [f, fw] of features(it)) {
+      w.set(f, (w.get(f) || 0) + v * fw);
+      total += Math.abs(v * fw);
+    }
+  }
+  const norm = Math.sqrt([...w.values()].reduce((s, x) => s + x * x, 0));
+  const tasteNorm = Math.sqrt([...w.entries()].filter(([k]) => !k.startsWith('t:')).reduce((s, [, x]) => s + x * x, 0));
+  return { w, signals: sig.size, total, norm, tasteNorm, seen, disliked };
+}
+
+/** Raw affinity of an item to the profile. */
+export function affinity(p: Profile, it: Item) {
+  let s = 0;
+  for (const [f, fw] of features(it)) s += (p.w.get(f) || 0) * fw;
+  return s;
+}
+
+/** Netflix-style match percentage, or null when there is too little to go on. */
+export function matchPercent(p: Profile, it: Item) {
+  if (p.signals < 2 || !p.total) return null;
+  // Cosine similarity between the title and the taste profile: how alike they are, not how much was watched.
+  // (Summing raw weights grew with every imported title, so after a big history everything read 99%.)
+  // Movie-or-series says nothing about taste and was most of the similarity, and a title with no genres
+  // can't be judged at all: it gets no percentage rather than an invented one.
+  if (!it.genres?.length) return null;
+  const f = features(it).filter(([k]) => !k.startsWith('t:'));
+  const itemNorm = Math.sqrt(f.reduce((s, [, fw]) => s + fw * fw, 0));
+  if (!itemNorm || !p.tasteNorm) return null;
+  let dot = 0;
+  for (const [k, fw] of f) dot += (p.w.get(k) || 0) * fw;
+  const cos = dot / (p.tasteNorm * itemNorm);
+  const rating = (it.imdbRating || it.tmdbRating || 6.5) - 6.5;
+  const x = (cos - MATCH_CENTER) * MATCH_SPREAD + rating * 0.3;
+  const pct = Math.round(45 + 53 / (1 + Math.exp(-x)));
+  return Math.max(40, Math.min(98, pct));
+}
+// where an average title lands (≈70%) and how quickly the score moves away from it; tuned on a real profile
+const MATCH_CENTER = 0.3;
+const MATCH_SPREAD = 9;
+
+export function recommend(p: Profile, pool: Item[], limit = 24) {
+  const out = new Map<string, { it: Item; s: number }>();
+  for (const it of pool) {
+    const k = keyOf(it);
+    if (p.seen.has(k) || p.disliked.has(k) || out.has(k)) continue;
+    const rating = (it.imdbRating || it.tmdbRating || 6.3) - 6.3;
+    const s = affinity(p, it) + rating * (p.total / Math.max(1, p.signals)) * 0.12;
+    out.set(k, { it, s });
+  }
+  return [...out.values()].sort((a, b) => b.s - a.s).slice(0, limit).map((x) => x.it);
+}
+
+export function topGenres(p: Profile, n = 3) {
+  return [...p.w.entries()]
+    .filter(([k, v]) => k.startsWith('g:') && v > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, n)
+    .map(([k]) => k.slice(2));
+}
+
+export function prefersType(p: Profile): 'movie' | 'series' {
+  return (p.w.get('t:series') || 0) > (p.w.get('t:movie') || 0) ? 'series' : 'movie';
+}
+
+/** The most recent title you liked or finished, to build "Because you liked X". */
+/** Was the seed title liked, or only watched? (decides "because you liked" vs "because you watched") */
+export function seedIsLiked(s: AppState, it: Item) { const v = s.ratings[it.id]; return v === 1 || v === 2; }
+
+export function seedTitle(s: AppState): Item | null {
+  const disliked = new Set(Object.entries(s.ratings).filter(([, v]) => v === -1).map(([id]) => id));
+  const liked = Object.entries(s.ratings).filter(([, v]) => v === 1 || v === 2).map(([id]) => s.items[id]).filter(Boolean);
+  const finished = Object.values(s.history)
+    .filter((h) => !disliked.has(h.item.id) && (h.finished || Object.values(h.videos).filter((v) => v.finished).length >= 2))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((h) => h.item);
+  return liked[liked.length - 1] || finished[0] || null;
+}

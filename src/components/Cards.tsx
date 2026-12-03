@@ -1,0 +1,223 @@
+import { useEffect, useId, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { motion } from 'framer-motion';
+import type { Item, HistoryEntry } from '../types';
+import { navigate, titleHref, watchHref } from '../router';
+import { Img } from './ui';
+import { IconCheck, IconPlay, IconX, TomatoIcon } from './Icons';
+import { useCardRatings } from '../api/ratings';
+import { usePoster } from '../api/heposters';
+import { useSeasonArt } from '../api/seasonArt';
+import { useStore } from '../store';
+import { buildProfile, matchPercent } from '../lib/recommend';
+import { useLang, useT } from '../i18n';
+import { getJson } from '../api/http';
+import {
+  HoverPreviewPortal,
+  cancelPendingHover,
+  closeHoverPreview,
+  scheduleHoverPreview,
+  updateHoverPointer,
+  useHoverPreviewActive,
+} from './HoverPreview';
+import './preview.css';
+
+// ---------- the title's name in the app's language ----------
+// Addons (and names saved while the app was in Hebrew) can hand over a Hebrew title while the app is in English:
+// then the English name comes from the item itself or from Cinemeta, once per title.
+const englishNames = new Map<string, Promise<string | null>>();
+const HEBREW = /[֐-׿]/;
+function englishName(it: Item): Promise<string | null> {
+  const tt = it.imdbId || (it.id.startsWith('tt') ? it.id : '');
+  if (!tt) return Promise.resolve(null);
+  if (!englishNames.has(tt)) {
+    englishNames.set(tt, getJson(`https://v3-cinemeta.strem.io/meta/${it.type === 'movie' ? 'movie' : 'series'}/${tt}.json`, { ttl: 7 * 86400 })
+      .then((j: any) => (j?.meta?.name && !HEBREW.test(j.meta.name) ? String(j.meta.name) : null))
+      .catch(() => null));
+  }
+  return englishNames.get(tt)!;
+}
+function useNameInLang(it: Item, active: boolean) {
+  const lang = useLang();
+  const local = lang === 'en' && HEBREW.test(it.name)
+    ? [it.originalName, it.searchName].find((n) => n && !HEBREW.test(n))
+    : undefined;
+  const [fetched, setFetched] = useState<string | null>(null);
+  const need = lang === 'en' && HEBREW.test(it.name) && !local;
+  useEffect(() => {
+    if (!need || !active) return;
+    let live = true;
+    englishName(it).then((n) => live && setFetched(n));
+    return () => { live = false; };
+  }, [need, active, it.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  return local || (need && fetched) || it.name;
+}
+
+export function useProfile() {
+  const history = useStore((s) => s.history);
+  const ratings = useStore((s) => s.ratings);
+  const myList = useStore((s) => s.myList);
+  const items = useStore((s) => s.items);
+  return useMemo(() => buildProfile({ history, ratings, myList, items } as any), [history, ratings, myList, items]);
+}
+
+// one observer for all poster cards: off-screen cards don't spend OMDb's daily quota until scrolled near
+const cardCallbacks = new WeakMap<Element, () => void>();
+let cardObserver: IntersectionObserver | null = null;
+function observeCard(el: Element, cb: () => void) {
+  if (typeof IntersectionObserver === 'undefined') { cb(); return () => {}; }
+  cardObserver ??= new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      const fn = cardCallbacks.get(e.target);
+      if (fn) { cardCallbacks.delete(e.target); cardObserver?.unobserve(e.target); fn(); }
+    }
+  }, { rootMargin: '250px' });
+  cardCallbacks.set(el, cb);
+  cardObserver.observe(el);
+  return () => { cardCallbacks.delete(el); cardObserver?.unobserve(el); };
+}
+
+export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; index?: number; showMatch?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const instanceId = useId();
+  const activeHover = useHoverPreviewActive(instanceId);
+  const isPreviewOpen = !!activeHover;
+  const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
+  useEffect(() => {
+    if (near || !ref.current) return;
+    return observeCard(ref.current, () => setNear(true));
+  }, [near]);
+  useEffect(() => {
+    if (isPreviewOpen && ref.current) ref.current.style.transform = '';
+  }, [isPreviewOpen]);
+  const profile = useProfile();
+  const h = useStore((s) => s.history[item.id]);
+  const match = showMatch ? matchPercent(profile, item) : null;
+  const progress = h && !h.finished && h.duration ? h.position / h.duration : 0;
+  const t = useT();
+  const shownName = useNameInLang(item, near);
+  const r = useCardRatings(item, near);
+  const poster = usePoster(item);
+  const hasRt = typeof r.rt === 'number' && !Number.isNaN(r.rt);
+  const showTmdb = r.imdb === undefined && !hasRt && item.tmdbRating;
+
+  const onEnter = (e: PointerEvent) => {
+    if (e.pointerType !== 'mouse') return;
+    const el = ref.current;
+    if (el) scheduleHoverPreview(instanceId, el, { x: e.clientX, y: e.clientY });
+  };
+  const onMove = (e: PointerEvent) => {
+    if (e.pointerType !== 'mouse') return;
+    const el = ref.current;
+    if (!el) return;
+    updateHoverPointer(instanceId, el, e.clientX, e.clientY);
+    if (isPreviewOpen) return;
+    const r = el.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width;
+    const y = (e.clientY - r.top) / r.height;
+    el.style.transform = `rotateY(${(x - 0.5) * 10}deg) rotateX(${(0.5 - y) * 10}deg) scale(1.06)`;
+    el.style.setProperty('--mx', `${x * 100}%`);
+    el.style.setProperty('--my', `${y * 100}%`);
+  };
+  const onLeave = () => {
+    const el = ref.current;
+    if (el) el.style.transform = '';
+    cancelPendingHover(instanceId);
+  };
+
+  return (
+    <>
+      <motion.a
+        href={'#' + titleHref(item.type, item.id)}
+        className={`card${isPreviewOpen ? ' card-preview-open' : ''}`}
+        initial={{ opacity: 0, y: 18 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.5, delay: Math.min(index, 10) * 0.04, ease: [0.22, 1, 0.36, 1] }}
+        onPointerEnter={onEnter}
+        onPointerMove={onMove}
+        onPointerLeave={onLeave}
+        onClick={() => closeHoverPreview()}
+      >
+        <div className="card-inner" ref={ref} style={{ transition: 'transform 0.35s cubic-bezier(0.22,1,0.36,1), box-shadow 0.35s' }}>
+          <Img src={poster} alt={item.name} loading="lazy" fallback={<div className="card-fallback">{item.name}</div>} />
+          <div className="card-shine" />
+          {match && match >= 70 ? <span className="card-badge">{match}%</span> : null}
+          {r.imdb !== undefined || hasRt || showTmdb ? (
+            <div className={`card-ratings ${progress > 0.02 ? 'up' : ''}`}>
+              {r.imdb ? <span className="cr"><span className="imdb">IMDb</span>{r.imdb.toFixed(1)}</span>
+                : r.imdb === null ? <span className="cr muted-cr"><span className="imdb">IMDb</span>{t('imdbNew')}</span> : null}
+              {hasRt ? <span className="cr"><TomatoIcon fresh={r.rt! >= 60} />{r.rt}%</span> : null}
+              {showTmdb ? <span className="cr"><b style={{ color: 'var(--gold)' }}>★</b>{item.tmdbRating!.toFixed(1)}</span> : null}
+            </div>
+          ) : null}
+          {progress > 0.02 ? <div className="card-progress"><span style={{ width: `${progress * 100}%` }} /></div> : null}
+          {h?.finished && item.type === 'movie' ? <span className="card-check"><IconCheck /></span> : null}
+        </div>
+        <div className="card-label" dir="auto">{shownName}</div>
+        {item.year ? <div className="card-year">{item.year}</div> : null}
+      </motion.a>
+      <HoverPreviewPortal
+        instanceId={instanceId}
+        activeHover={activeHover}
+        item={item}
+        shownName={shownName}
+        poster={poster}
+        match={match}
+      />
+    </>
+  );
+}
+
+export function ContinueCard({ entry, onRemove, index = 0 }: { entry: HistoryEntry; onRemove: () => void; index?: number }) {
+  const t = useT();
+  const it = entry.item;
+  const season = entry.season ?? (it.type === 'series' && entry.lastVideoId ? (() => {
+    const parts = entry.lastVideoId.split(':');
+    const n = parts.length >= 3 ? Number(parts[1]) : NaN;
+    return Number.isFinite(n) ? n : undefined;
+  })() : undefined);
+  const art = useSeasonArt(it, it.type === 'series' ? season : undefined, entry.episode);
+  const bg = entry.epThumb || art.background || art.poster || it.background || it.poster;
+  const isPoster = !entry.epThumb && !!bg && !!art.poster && bg === art.poster;
+  const pct = entry.duration ? entry.position / entry.duration : 0;
+  const left = entry.duration ? Math.max(1, Math.round((entry.duration - entry.position) / 60)) : 0;
+  const sub = it.type === 'series' && entry.season !== undefined
+    ? `${t('season')} ${entry.season} · ${t('episode')} ${entry.episode}${entry.epTitle ? ' · ' + entry.epTitle : ''}`
+    : left ? `${left} ${t('minutesLeft')}` : '';
+  const play = () => navigate(watchHref(it.type, it.id, entry.lastVideoId));
+  return (
+    <motion.div
+      className="wcard"
+      initial={{ opacity: 0, y: 18 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.9 }}
+      transition={{ duration: 0.45, delay: index * 0.05 }}
+      layout
+    >
+      <button className="wcard-inner" style={{ width: '100%' }} onClick={play} aria-label={it.name}>
+        <Img src={bg} alt="" loading="lazy" style={isPoster ? { objectPosition: 'center 22%' } : undefined} />
+        <div className="wcard-shade" />
+        <span className="wcard-play"><IconPlay /></span>
+        <div className="wcard-text" style={{ textAlign: 'start' }}>
+          <div className="wcard-title">{it.name}</div>
+          {sub ? <div className="wcard-sub">{sub}</div> : null}
+        </div>
+        <div className="card-progress"><span style={{ width: `${Math.max(2, pct * 100)}%` }} /></div>
+      </button>
+      <button className="wcard-x" onClick={onRemove} aria-label={t('removeFromRow')} title={t('removeFromRow')}><IconX /></button>
+    </motion.div>
+  );
+}
+
+export function SkeletonRow({ wide = false }: { wide?: boolean }) {
+  return (
+    <div className="row-track" style={{ overflow: 'hidden' }}>
+      {Array.from({ length: 9 }).map((_, i) => (
+        <div key={i} className={wide ? 'wcard' : 'card'}>
+          <div className="skel" style={{ aspectRatio: wide ? '16/9' : '2/3' }} />
+          {!wide && <div className="skel" style={{ height: 12, marginTop: 10, width: '70%' }} />}
+        </div>
+      ))}
+    </div>
+  );
+}

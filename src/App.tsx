@@ -1,0 +1,142 @@
+import { useEffect } from 'react';
+import { MotionConfig } from 'framer-motion';
+import { PageGuard } from './components/PageGuard';
+import { useState } from 'react';
+import { ProfilePicker } from './components/Profiles';
+import { useT } from './i18n';
+import { navigate, parseRoute, useRoute, watchHref } from './router';
+import { onPartyMessage } from './lib/party';
+import { fileToB64, setPending } from './lib/torrents';
+import { useStore } from './store';
+import { Nav } from './components/Nav';
+import { Toasts } from './components/ui';
+import { Browse } from './pages/Browse';
+import { Detail } from './pages/Detail';
+import { Player } from './pages/Player';
+import { Search } from './pages/Search';
+import { Diary } from './pages/Diary';
+import { MyList } from './pages/MyList';
+import { Settings } from './pages/Settings';
+import { Person } from './pages/Person';
+import { TorrentPlayerPage } from './pages/TorrentPlayer';
+import type { Kind } from './types';
+import { warmSearchIndex } from './warm';
+
+export function App() {
+  const t = useT();
+  const route = useRoute();
+  const { parts, query, path } = parseRoute(route);
+  const lang = useStore((s) => s.settings.lang);
+  const reduce = useStore((s) => s.settings.reduceMotion);
+  const profileCount = useStore((s) => s.profiles.length);
+  const [picked, setPicked] = useState(() => { try { return sessionStorage.getItem('marquee-profile-chosen') === '1'; } catch { return true; } });
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'he' ? 'rtl' : 'ltr';
+  }, [lang]);
+
+  useEffect(() => { const id = setTimeout(warmSearchIndex, 5000); return () => clearTimeout(id); }, [lang]);
+
+  // a magnet link pasted, or a .torrent file dropped, anywhere in the app plays it
+  const [dropping, setDropping] = useState(false);
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return;
+      const text = e.clipboardData?.getData('text')?.trim() || '';
+      if (/^magnet:\?/i.test(text)) { e.preventDefault(); setPending({ magnet: text }); navigate('/torrent?go=' + Date.now()); }
+    };
+    const isFile = (e: DragEvent) => [...(e.dataTransfer?.types || [])].includes('Files');
+    const over = (e: DragEvent) => { if (isFile(e)) { e.preventDefault(); setDropping(true); } };
+    const leave = (e: DragEvent) => { if (!e.relatedTarget) setDropping(false); };
+    const drop = async (e: DragEvent) => {
+      setDropping(false);
+      const f = [...(e.dataTransfer?.files || [])].find((x) => /\.torrent$/i.test(x.name));
+      if (!f) return;
+      e.preventDefault();
+      setPending({ torrentB64: await fileToB64(f) });
+      navigate('/torrent?go=' + Date.now());
+    };
+    window.addEventListener('paste', onPaste);
+    window.addEventListener('dragover', over);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('drop', drop);
+    return () => { window.removeEventListener('paste', onPaste); window.removeEventListener('dragover', over); window.removeEventListener('dragleave', leave); window.removeEventListener('drop', drop); };
+  }, []);
+
+  // every screen starts at the top; and if a screen ever comes out empty, it is rebuilt by itself
+  const [heal, setHeal] = useState(0);
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    const id = setTimeout(() => {
+      const m = document.querySelector('main');
+      if (m && (m.getBoundingClientRect().height < 150 || Number(getComputedStyle(m).opacity) < 0.5)) setHeal((h) => h + 1);
+    }, 1200);
+    return () => clearTimeout(id);
+  }, [route]);
+
+  // watch together: when someone in the room opens a title, open it here too
+  useEffect(() => onPartyMessage((m) => {
+    if (m.k !== 'title') return;
+    const target = watchHref(m.type, m.id, m.videoId);
+    if (decodeURIComponent(location.hash.slice(1)) !== decodeURIComponent(target)) navigate(target);
+  }), []);
+
+  const head = parts[0] || '';
+  // "Who's watching?" first, like Netflix, when the account has more than one profile
+  if (profileCount > 1 && !picked && head !== 'watch') {
+    return <MotionConfig reducedMotion={reduce ? 'always' : 'user'}><ProfilePicker onDone={() => setPicked(true)} /><Toasts /></MotionConfig>;
+  }
+  if (head === 'profiles') {
+    return <MotionConfig reducedMotion={reduce ? 'always' : 'user'}><ProfilePicker startManaging={query.get('manage') === '1'} onDone={() => { setPicked(true); navigate('/', true); }} /><Toasts /></MotionConfig>;
+  }
+  if (head === 'torrent-play') {
+    const name = query.get('name') || 'Torrent';
+    const url = new URL(`./api/torrent/stream/${parts[1]}?f=${parts[2]}`, location.href).href;
+    return (
+      <>
+        <Player key={parts[1] + parts[2]} type="movie" id={'torrent:' + parts[1]} videoId={'torrent:' + parts[1] + ':' + parts[2]} direct={{ url, name, torrentId: parts[1] }} />
+        <Toasts />
+      </>
+    );
+  }
+  if (head === 'watch') {
+    return (
+      <>
+        <Player key={parts[3]} type={parts[1] as Kind} id={parts[2]} videoId={parts[3]} />
+        <Toasts />
+      </>
+    );
+  }
+
+  let page: JSX.Element;
+  let key = head + '|' + lang;
+  switch (head) {
+    case 'movies': page = <Browse tab="movies" />; break;
+    case 'series': page = <Browse tab="series" />; break;
+    case 'anime': page = <Browse tab="anime" />; break;
+    case 'title': page = <Detail type={parts[1] as Kind} id={parts[2]} autoplay={query.get('play') === '1'} />; key = path + lang; break;
+    case 'search': page = <Search initial={query.get('q') || ''} />; break;
+    case 'list': page = <MyList />; break;
+    case 'diary': page = <Diary />; break;
+    case 'settings': page = <Settings />; break;
+    case 'torrent': page = <TorrentPlayerPage key={query.get('go') || 't'} />; key = 'torrent' + (query.get('go') || ''); break;
+    case 'person': page = <Person name={parts[1] || ''} />; key = path + lang; break;
+    default: page = <Browse tab="home" />;
+  }
+
+  return (
+    <MotionConfig reducedMotion={reduce ? 'always' : 'user'}>
+    <div className="app">
+      <Nav path={path} />
+      {/* a plain fade-in per page: no exit stage, so a quick second navigation can never leave an empty screen */}
+      <main key={key + ':' + heal} className="page-fade">
+        <PageGuard key={key}>{page}</PageGuard>
+      </main>
+      <Toasts />
+      {dropping ? <div className="drop-overlay"><div>{t('dropToPlay')}</div></div> : null}
+    </div>
+    </MotionConfig>
+  );
+}

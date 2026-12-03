@@ -1,0 +1,235 @@
+// Subtitle decoding and parsing (SRT, WebVTT, ASS/SSA) into [{ s, e, t }] cues (seconds).
+// Runs both in Node (the computer's server) and inside the app.
+import { gunzipSync, unzipSync } from 'fflate';
+
+export interface RawCue { s: number; e: number; t: string }
+
+/** Unpacks gzip, or takes the subtitle file out of a ZIP archive. */
+export function unpack(buf: Uint8Array): Uint8Array | null {
+  if (buf[0] === 0x1f && buf[1] === 0x8b) return gunzipSync(buf);
+  if (buf[0] === 0x50 && buf[1] === 0x4b) {
+    const files = unzipSync(buf, { filter: (f) => /\.(srt|vtt|ass|ssa|sub)$/i.test(f.name) });
+    const names = Object.keys(files);
+    const pick = names.find((n) => /\.srt$/i.test(n)) || names[0];
+    return pick ? files[pick] : null;
+  }
+  return buf;
+}
+
+export function decodeSubtitleBytes(buf: Uint8Array, lang = ''): string {
+  if (buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return new TextDecoder('utf-8').decode(buf.subarray(3));
+  if (buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf.subarray(2));
+  if (buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf.subarray(2));
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    const l = lang.toLowerCase();
+    const enc = l.startsWith('he') ? 'windows-1255'
+      : l.startsWith('ar') ? 'windows-1256'
+      : l.startsWith('ru') || l.startsWith('bg') || l.startsWith('uk') ? 'windows-1251'
+      : l.startsWith('el') || l.startsWith('gr') ? 'windows-1253'
+      : l.startsWith('tr') ? 'windows-1254'
+      : 'windows-1252';
+    try { return new TextDecoder(enc).decode(buf); } catch { return new TextDecoder('latin1').decode(buf); }
+  }
+}
+
+function toSeconds(h: string | number, m: string, s: string, ms: string) {
+  return Number(h) * 3600 + Number(m) * 60 + Number(s) + Number(String(ms).padEnd(3, '0').slice(0, 3)) / 1000;
+}
+
+export function cleanText(t: string) {
+  return t
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/\{\\[^}]*\}/g, '') // ASS override tags: {\an8}, {\i1} ...
+    .replace(/\{an?\d\}/gi, '') // {an8} without the backslash
+    // keep only <i>, <b>, <u> (any case, extra attributes dropped), strip <font ...> and the rest
+    .replace(/<(\/?)([a-z][a-z0-9]*)\b[^<>\n]*>/gi, (_m, close: string, name: string) => /^[ibu]$/i.test(name) ? `<${close}${name.toLowerCase()}>` : '')
+    .replace(/\\N/gi, '\n')
+    .replace(/\\h/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+}
+
+/**
+ * Many Hebrew subtitle files were written for players without right-to-left support, so the
+ * full stop sits at the start of the line (".שלום"). Move it back to the end.
+ */
+const PUNCT = '.,!?:;…';
+const DASH = '-–—';
+export function fixHebrewLine(line: string): string {
+  // <i>/<b>/<u> tags around the text stay where they are
+  const m = /^((?:<[ibu]>)*)([\s\S]*?)((?:<\/[ibu]>)*)$/.exec(line);
+  if (!m) return line;
+  let [, open, core, close] = m;
+  if (!/[֐-׿]/.test(core)) return line;
+  let dash = '';
+  let punct = '';
+  const lead = new RegExp(`^[${DASH}${PUNCT}\\s]+`).exec(core);
+  if (lead) {
+    punct = lead[0].replace(new RegExp(`[^${PUNCT}]`, 'g'), '');
+    if (new RegExp(`[${DASH}]`).test(lead[0])) dash = '-';
+    core = core.slice(lead[0].length);
+  }
+  // "סליחה.-": punctuation then a dash at the end of the line is a misplaced leading dash
+  const trail = new RegExp(`^([\\s\\S]*?[${PUNCT}])\\s*[${DASH}]\\s*$`).exec(core);
+  if (trail) { core = trail[1]; dash = '-'; }
+  else if (punct) { // \".לא, סליחה-\": punctuation in front means the whole line is visually reversed
+    const t2 = new RegExp(`^([\\s\\S]*?)\\s*[${DASH}]\\s*$`).exec(core);
+    if (t2) { core = t2[1]; dash = '-'; }
+  }
+  if (!punct && !trail) return line; // nothing misplaced (a normal leading dash is fine)
+  return open + dash + core + punct + close;
+}
+
+export function fixHebrewPunctuation(cues: RawCue[]): RawCue[] {
+  return cues.map((c) => ({ ...c, t: c.t.split('\n').map(fixHebrewLine).join('\n') }));
+}
+
+export function parseSubtitles(text: string): RawCue[] {
+  text = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  if (/^\s*\[Script Info\]/i.test(text) || /\n\[Events\]/i.test(text)) return parseAss(text);
+  if (/^\s*\{\d+\}\{\d*\}/.test(text)) return parseMicroDvd(text);
+  return parseSrtVtt(text);
+}
+
+// "00:01:02,500 --> 00:01:04,000"; ms may follow a comma, dot or colon; hours optional; an index may share the line
+const TS = /^\s*(?:\d+[ \t]+)?(?:(\d+):)?(\d{1,2}):(\d{2})[,.:](\d{1,3})\s*-->\s*(?:(\d+):)?(\d{1,2}):(\d{2})[,.:](\d{1,3})/;
+
+function parseSrtVtt(text: string): RawCue[] {
+  const cues: RawCue[] = [];
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const m = TS.exec(lines[i]);
+    if (!m) continue;
+    const s = toSeconds(m[1] || 0, m[2], m[3], m[4]);
+    const e = toSeconds(m[5] || 0, m[6], m[7], m[8]);
+    // text runs to a blank line or the next timestamp (some files lack the blank lines)
+    const body: string[] = [];
+    let j = i + 1;
+    for (; j < lines.length && lines[j].trim() !== '' && !TS.test(lines[j]); j++) {
+      if (/^\d+\s*$/.test(lines[j]) && j + 1 < lines.length && TS.test(lines[j + 1])) break; // next cue's index
+      body.push(lines[j]);
+    }
+    i = j - 1;
+    const t = cleanText(body.join('\n'));
+    if (t && e > s) cues.push({ s, e, t });
+  }
+  cues.sort((a, b) => a.s - b.s);
+  return cues;
+}
+
+// MicroDVD / .sub: {start}{end}text in frames, "|" breaks the line; "{1}{1}23.976" may give the frame rate
+function parseMicroDvd(text: string): RawCue[] {
+  const rows: { a: number; b: number; t: string }[] = [];
+  let fps = 23.976;
+  for (const line of text.split('\n')) {
+    const m = /^\s*\{(\d+)\}\{(\d*)\}(.*)$/.exec(line);
+    if (!m) continue;
+    const a = Number(m[1]);
+    const b = m[2] ? Number(m[2]) : a + 72;
+    if (!rows.length && a <= 1 && b <= 1 && /^\s*\d+(\.\d+)?\s*$/.test(m[3])) { fps = Number(m[3]) || fps; continue; }
+    rows.push({ a, b, t: m[3] });
+  }
+  const cues: RawCue[] = [];
+  for (const r of rows) {
+    const italic = /^\s*\{y:[^}]*i[^}]*\}/i.test(r.t);
+    let t = r.t.replace(/\{[a-z]:[^}]*\}/gi, '').replace(/\|/g, '\n');
+    if (italic) t = `<i>${t}</i>`;
+    t = cleanText(t);
+    const s = r.a / fps;
+    const e = r.b / fps;
+    if (t && e > s) cues.push({ s, e, t });
+  }
+  cues.sort((a, b) => a.s - b.s);
+  return cues;
+}
+
+function parseAss(text: string): RawCue[] {
+  const cues: RawCue[] = [];
+  let format: string[] | null = null;
+  let inEvents = false;
+  for (const line of text.split('\n')) {
+    if (/^\[Events\]/i.test(line)) { inEvents = true; continue; }
+    if (/^\[/.test(line)) { inEvents = false; continue; }
+    if (!inEvents) continue;
+    if (/^Format:/i.test(line)) { format = line.slice(7).split(',').map((x) => x.trim().toLowerCase()); continue; }
+    if (/^Dialogue:/i.test(line) && format) {
+      const f = format;
+      const parts = line.slice(9).split(',');
+      const textIdx = f.indexOf('text');
+      const fields = parts.slice(0, textIdx);
+      fields.push(parts.slice(textIdx).join(','));
+      const get = (k: string) => fields[f.indexOf(k)] || '';
+      const parseT = (v: string) => {
+        const mm = /(\d+):(\d+):(\d+)[.:](\d+)/.exec(v.trim());
+        return mm ? Number(mm[1]) * 3600 + Number(mm[2]) * 60 + Number(mm[3]) + Number(mm[4].padEnd(2, '0').slice(0, 2)) / 100 : NaN;
+      };
+      const s = parseT(get('start'));
+      const e = parseT(get('end'));
+      const t = cleanText(get('text'));
+      if (t && e > s) cues.push({ s, e, t });
+    }
+  }
+  cues.sort((a, b) => a.s - b.s);
+  return cues;
+}
+
+export interface ProgressiveVttParser {
+  push(chunk: string): RawCue[];
+  flush(): RawCue[];
+}
+
+/**
+ * Incremental WebVTT/SRT parser for streaming /api/subextract responses:
+ * emits parsed cues as soon as blank-line-terminated blocks arrive so the first minutes display immediately.
+ */
+export function createProgressiveVttParser(lang = ''): ProgressiveVttParser {
+  let buf = '';
+  let hebrew = lang.toLowerCase().startsWith('he');
+  const parseBlock = (text: string): RawCue[] => {
+    if (!text.trim()) return [];
+    if (!hebrew && /[֐-׿]/.test(text)) hebrew = true;
+    const cues = parseSrtVtt(text);
+    return hebrew && cues.length ? fixHebrewPunctuation(cues) : cues;
+  };
+  return {
+    push(chunk: string): RawCue[] {
+      if (!chunk) return [];
+      buf += chunk.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+      const cut = buf.lastIndexOf('\n\n');
+      if (cut < 0) return [];
+      const ready = buf.slice(0, cut + 2);
+      buf = buf.slice(cut + 2);
+      return parseBlock(ready);
+    },
+    flush(): RawCue[] {
+      if (!buf.trim()) { buf = ''; return []; }
+      const rest = buf;
+      buf = '';
+      return parseBlock(rest);
+    },
+  };
+}
+
+/** Bytes of a subtitle file (any packing, any encoding) to cues ready to show. */
+export function subtitleCues(raw: Uint8Array, lang: string): RawCue[] {
+  const buf = unpack(raw);
+  if (!buf) throw new Error('empty archive');
+  const text = decodeSubtitleBytes(buf, lang);
+  let cues = parseSubtitles(text);
+  if (lang.startsWith('he') || /[֐-׿]/.test(text.slice(0, 4000))) cues = fixHebrewPunctuation(cues);
+  return cues;
+}
+
+// ---------- OpenSubtitles hash ----------
+// file size + the sum of the 64-bit little-endian words of the first and last 64 KiB.
+export function osHashFromBuffers(size: number, head: Uint8Array, tail: Uint8Array) {
+  let hash = BigInt(size);
+  const mask = (BigInt(1) << BigInt(64)) - BigInt(1);
+  for (const buf of [head, tail]) {
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    for (let i = 0; i + 8 <= buf.length; i += 8) hash = (hash + dv.getBigUint64(i, true)) & mask;
+  }
+  return hash.toString(16).padStart(16, '0');
+}

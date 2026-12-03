@@ -1,0 +1,2473 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import Hls from 'hls.js';
+import { getMeta, hebrewNames, seasonEpisodes } from '../api/meta';
+import { cinemetaMeta, cinemetaSearch } from '../api/cinemeta';
+import { tmdbLocalize } from '../api/tmdb';
+import { getStreams, getSubtitles } from '../api/addons';
+import { useSeasonArt } from '../api/seasonArt';
+import {
+  debridPlaceholderKind, isDebridPlaceholder, isDebridPlaceholderUrl,
+  isUndecodableCodec, likelyUnsupportedAudio, nextSource, parseStream, rankStreams,
+} from '../lib/streams';
+import { align, applyAlignment, worthApplying } from '../lib/subsync';
+import {
+  getState, mergePlayedRanges, parseRuntimeSeconds, recordProgress,
+  seriesAudio, seriesAudioLang, setSeriesAudio, setSeriesAudioLang, setSeriesSub,
+  setSubPos, updateSettings, useStore, useSubPos,
+} from '../store';
+import {
+  filterAudioMenu, hasCjkOrKana, hasHebrew, isCommentaryAudio, isDubMatch, isDubSub, isSignsSub, isSparseSub,
+  normLang, orderSubs, pickAppTitle, pickImmediateSub, shouldSwitchToEmbedded, titleOriginalLang,
+} from '../lib/subs';
+import { playbackTime, playbackDuration } from '../lib/playerTime';
+import { useT, useLang } from '../i18n';
+import type { Cue, Episode, Kind, Meta, StreamInfo, SubtitleTrack } from '../types';
+import { back, navigate, titleHref, watchHref } from '../router';
+import {
+  IconBack, IconCheck, IconExitFull, IconForward, IconFull, IconHD, IconMute, IconNext, IconPause, IconPlay, IconRewind,
+  IconSpeed, IconSubs, IconVolume, IconAlert, IconPuzzle, IconStack, IconX,
+} from '../components/Icons';
+import { SourcesSheet, takePick } from '../components/Sources';
+import { PartyPanel, Reactions, IconPeople } from '../components/Party';
+import { EngineStats } from '../components/EngineStats';
+import { LoadingScreen } from '../components/LoadingScreen';
+import { SubtitleMenu } from '../components/SubtitleMenu';
+import { getProgress, openTorrent, saveProgress, sourceOf } from '../lib/torrents';
+import { broadcast, onPartyMessage, partyName, useParty, getParty } from '../lib/party';
+import { toast } from '../components/ui';
+import { api, runMode } from '../api/backendClient';
+import { getFranchise, fItemName, type FItem } from '../api/franchise';
+
+type Menu = null | 'subs' | 'quality' | 'speed' | 'party' | 'engine' | 'episodes';
+
+interface AudioTrackItem {
+  commentary?: boolean;
+  i: number;
+  label: string;
+  lang?: string;
+  codec?: string;
+  default?: boolean;
+  source: 'hls' | 'native' | 'probe';
+}
+
+interface ProbeAudio {
+  commentary?: boolean;
+  index: number;
+  lang?: string;
+  title?: string;
+  codec?: string;
+  default?: boolean;
+}
+
+interface RemuxState {
+  active: boolean;
+  url: string;
+  audioIdx: number;
+  start: number;
+  reason: 'none' | 'codec' | 'track';
+  prevAudioIdx: number;
+}
+
+const DEBRID_RETRY_MS = 15000;
+const DEBRID_MAX_WAIT_MS = 5 * 60 * 1000;
+
+let ffmpegPromise: Promise<boolean> | null = null;
+function checkFfmpeg(): Promise<boolean> {
+  if (runMode !== 'server') return Promise.resolve(false);
+  return (ffmpegPromise ??= fetch('./api/ffmpeg')
+    .then((r) => (r.ok ? r.json() : { ok: false }))
+    .then((j) => !!j?.ok)
+    .catch(() => false));
+}
+
+function mergeOnlineSubs(prev: SubtitleTrack[] | null, added: SubtitleTrack[]): SubtitleTrack[] {
+  const map = new Map<string, SubtitleTrack>();
+  for (const s of [...(prev || []), ...added]) {
+    if (s.lang !== 'heb' && s.lang !== 'eng') continue;
+    const key = s.url || s.id;
+    const old = map.get(key);
+    if (!old || (s.synced && !old.synced) || s.score > old.score) map.set(key, s);
+  }
+  return [...map.values()].sort((a, b) => Number(b.synced) - Number(a.synced) || b.score - a.score);
+}
+
+function titleTokens(s: string): Set<string> {
+  return new Set(s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length > 2));
+}
+
+function titlesClose(a: string, b: string): boolean {
+  const ta = titleTokens(a), tb = titleTokens(b);
+  if (!ta.size || !tb.size) return false;
+  let inter = 0;
+  ta.forEach((w) => { if (tb.has(w)) inter++; });
+  return inter / Math.min(ta.size, tb.size) >= 0.6;
+}
+
+async function fetchWizdomSubs(imdbId: string, season?: number, episode?: number): Promise<SubtitleTrack[]> {
+  if (!/^tt\d+$/.test(imdbId)) return [];
+  const qs = season !== undefined && episode !== undefined ? `&season=${season}&episode=${episode}` : '';
+  try {
+    const r = await api(`/api/wizdom?imdb=${encodeURIComponent(imdbId)}${qs}`);
+    if (!r.ok) return [];
+    const list = await r.json();
+    if (!Array.isArray(list)) return [];
+    return list.filter((x: any) => x?.url).map((x: any, idx: number) => ({
+      id: String(x.id || `wizdom-${imdbId}-${idx}`),
+      lang: 'heb',
+      url: String(x.url),
+      label: x.release ? `Wizdom · ${x.release}` : 'Wizdom',
+      synced: false,
+      score: 40,
+    }));
+  } catch { return []; }
+}
+
+async function fetchWizdomImdbByTitle(enTitle: string, year?: string): Promise<string[]> {
+  const q = enTitle.trim();
+  if (!q) return [];
+  try {
+    const u = `https://wizdom.xyz/api/search?action=by_name&query=${encodeURIComponent(q)}`;
+    const r = await api(`/api/fetch?url=${encodeURIComponent(u)}&ttl=3600`);
+    if (!r.ok) return [];
+    const list = await r.json();
+    if (!Array.isArray(list)) return [];
+    const yNum = year ? Number(year.slice(0, 4)) : 0;
+    const ids: string[] = [];
+    for (const item of list) {
+      const imdb = String(item?.imdb || item?.imdb_id || '');
+      if (!/^tt\d+$/.test(imdb) || ids.includes(imdb)) continue;
+      const candTitle = String(item?.title_en || item?.title || '');
+      const candYear = Number(String(item?.year || '').slice(0, 4)) || 0;
+      if (candTitle && !titlesClose(q, candTitle)) continue;
+      if (yNum && candYear && Math.abs(yNum - candYear) > 2) continue;
+      ids.push(imdb);
+      if (ids.length >= 2) break;
+    }
+    return ids;
+  } catch { return []; }
+}
+
+async function fetchOpenSubtitlesV3(type: Kind, imdbVideoId: string): Promise<SubtitleTrack[]> {
+  if (!imdbVideoId.startsWith('tt')) return [];
+  try {
+    const u = `https://opensubtitles-v3.strem.io/subtitles/${type}/${encodeURIComponent(imdbVideoId)}.json`;
+    const r = await api(`/api/fetch?url=${encodeURIComponent(u)}&ttl=3600`);
+    if (!r.ok) return [];
+    const j = await r.json();
+    const subs = Array.isArray(j?.subtitles) ? j.subtitles : [];
+    const mapLang = (l: string) => {
+      const c = l.toLowerCase();
+      return c === 'heb' || c === 'he' ? 'heb' : c === 'eng' || c === 'en' ? 'eng' : '';
+    };
+    return subs
+      .map((s: any, idx: number) => ({
+        id: `osv3-${s.id || idx}`,
+        lang: mapLang(String(s.lang || '')),
+        url: String(s.url || ''),
+        label: String(s.subtitleFileName || s.movieReleaseName || s.id || 'OpenSubtitles'),
+        synced: s.m === 'h' || s.hashMatch === true,
+        score: 20,
+      }))
+      .filter((s: SubtitleTrack) => s.url && (s.lang === 'heb' || s.lang === 'eng'));
+  } catch { return []; }
+}
+
+/** Streams /api/subextract WebVTT progressively so the first minutes show immediately while extraction continues. */
+async function streamEmbeddedVtt(
+  url: string,
+  lang: string,
+  parentSignal: AbortSignal,
+  onProgress: (cues: Cue[]) => void,
+): Promise<Cue[]> {
+  const req = new AbortController();
+  const stop = () => req.abort();
+  parentSignal.addEventListener('abort', stop, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const armTimer = (ms: number) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => req.abort(), ms);
+  };
+  armTimer(15000); // startup timeout until first chunk/cue arrives
+  try {
+    const r = await fetch(url, { signal: req.signal });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    if (!r.body || typeof r.body.getReader !== 'function') {
+      const { subtitleCues } = await import('../core/subtitles');
+      const list = subtitleCues(new Uint8Array(await r.arrayBuffer()), lang);
+      if (!list.length) throw new Error('empty cues');
+      onProgress(list);
+      return list;
+    }
+    const { createProgressiveVttParser } = await import('../core/subtitles');
+    const parser = createProgressiveVttParser(lang);
+    const decoder = new TextDecoder('utf-8');
+    const reader = r.body.getReader();
+    const acc: Cue[] = [];
+    let lastEmit = 0;
+    let firstCueSeen = false;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      armTimer(firstCueSeen ? 30000 : 15000);
+      const added = parser.push(decoder.decode(value, { stream: true }));
+      if (added.length) {
+        acc.push(...added);
+        if (!firstCueSeen) {
+          firstCueSeen = true;
+          armTimer(30000);
+        }
+        const now = Date.now();
+        if (!lastEmit || now - lastEmit >= 700) {
+          lastEmit = now;
+          onProgress([...acc].sort((a, b) => a.s - b.s));
+        }
+      }
+    }
+    const tail = parser.push(decoder.decode()) .concat(parser.flush());
+    if (tail.length) acc.push(...tail);
+    acc.sort((a, b) => a.s - b.s);
+    if (!acc.length) throw new Error('empty cues');
+    onProgress(acc);
+    return acc;
+  } finally {
+    clearTimeout(timer);
+    parentSignal.removeEventListener('abort', stop);
+  }
+}
+
+function fmt(s: number) {
+  if (!isFinite(s) || s < 0) s = 0;
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.floor(s % 60);
+  return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(sec).padStart(2, '0');
+}
+
+function findCue(cues: Cue[], t: number) {
+  let lo = 0, hi = cues.length - 1, idx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (cues[mid].s <= t) { idx = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  const out: string[] = [];
+  for (let i = idx; i >= 0 && i > idx - 4; i--) if (cues[i].e > t && cues[i].s <= t) out.unshift(cues[i].t);
+  return out.join('\n');
+}
+
+function formatCueHtml(text: string) {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/&lt;(\/?)(i|b|u)\s*&gt;/gi, (_, c, tag) => `<${c}${tag.toLowerCase()}>`)
+    .replace(/&lt;\/?[a-z][^&]*?&gt;|\{\\[^}]*\}/gi, '');
+}
+
+/** Cue-boundary timers: no per-frame work and no Player renders. */
+const SubtitleOverlay = memo(function SubtitleOverlay({
+  videoRef, cues, offset, rtl, playing, getTime, onDragChange,
+}: {
+  videoRef: RefObject<HTMLVideoElement>;
+  cues: Cue[];
+  offset: number;
+  rtl: boolean;
+  playing: boolean;
+  getTime: () => number;
+  onDragChange: (active: boolean) => void;
+}) {
+  const [cueText, setCueText] = useState('');
+  const position = useSubPos();
+  const [dragging, setDragging] = useState(false);
+  const drag = useRef<{ y: number; pos: number; height: number; pointer: number } | null>(null);
+  const lastRef = useRef('');
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!cues.length || !el) {
+      lastRef.current = '';
+      setCueText('');
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout>;
+    const boundaries = [...new Set(cues.flatMap((c) => [c.s, c.e]))].sort((a, b) => a - b);
+    const update = () => {
+      clearTimeout(timer);
+      const now = getTime() - offset;
+      const text = findCue(cues, now);
+      if (text !== lastRef.current) {
+        lastRef.current = text;
+        setCueText(text);
+      }
+      if (!el.paused && !el.seeking && el.readyState >= 2) {
+        let lo = 0, hi = boundaries.length;
+        while (lo < hi) { const mid = (lo + hi) >>> 1; if (boundaries[mid] <= now) lo = mid + 1; else hi = mid; }
+        if (lo < boundaries.length) timer = setTimeout(update, Math.max(16, (boundaries[lo] - now) * 1000 / (el.playbackRate || 1) + 5));
+      }
+    };
+
+    // Always evaluate immediately (covers paused seeks, sync nudges, and new cue loads).
+    update();
+    const events = ['seeked', 'playing', 'pause', 'waiting', 'ratechange', 'loadedmetadata'];
+    events.forEach((event) => el.addEventListener(event, update));
+    return () => {
+      clearTimeout(timer);
+      events.forEach((event) => el.removeEventListener(event, update));
+    };
+  }, [videoRef, cues, offset, playing, getTime]);
+
+  if (!cueText && !dragging) return null;
+  return (
+    <div className={`subtitle-layer ${dragging ? 'sub-dragging' : ''}`} dir={rtl ? 'rtl' : 'ltr'}>
+      {dragging ? <div className="sub-position-guide">{Math.round(position)}%</div> : null}
+      <div className="sub-wrap"
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation(); e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = { y: e.clientY, pos: position, height: e.currentTarget.closest('.player')!.getBoundingClientRect().height, pointer: e.pointerId };
+          onDragChange(true);
+          setDragging(true);
+        }}
+        onPointerMove={(e) => {
+          const d = drag.current;
+          if (!d || d.pointer !== e.pointerId) return;
+          e.stopPropagation();
+          setSubPos(Math.max(2, Math.min(30, d.pos + (d.y - e.clientY) / d.height * 100)));
+        }}
+        onPointerUp={(e) => { e.stopPropagation(); drag.current = null; setDragging(false); onDragChange(false); }}
+        onPointerCancel={() => { drag.current = null; setDragging(false); onDragChange(false); }}
+        onLostPointerCapture={() => { drag.current = null; setDragging(false); onDragChange(false); }}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => { e.stopPropagation(); setSubPos(8); }}>
+        <span dangerouslySetInnerHTML={{ __html: formatCueHtml(cueText) }} />
+      </div>
+    </div>
+  );
+});
+
+/** Isolated progress bar driven by DOM refs + GPU transforms (zero Player re-renders on timeupdate). */
+const ProgressBar = memo(function ProgressBar({
+  videoRef, dur, idle, remuxStartRef, remuxGen, getTime, onSeek, onDragPreview,
+}: {
+  videoRef: RefObject<HTMLVideoElement>;
+  dur: number;
+  idle: boolean;
+  remuxStartRef: MutableRefObject<number>;
+  remuxGen: number;
+  getTime: () => number;
+  onSeek: (t: number) => void;
+  onDragPreview: (t: number | null) => void;
+}) {
+  const bar = useRef<HTMLDivElement>(null);
+  const bufEl = useRef<HTMLDivElement>(null);
+  const playedEl = useRef<HTMLDivElement>(null);
+  const knobEl = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const draggingRef = useRef(false);
+  const idleRef = useRef(idle);
+  idleRef.current = idle;
+  const durRef = useRef(dur);
+  durRef.current = dur;
+  const [hover, setHover] = useState<{ x: number; t: number } | null>(null);
+
+  const paintRatio = useCallback((playR: number, bufR?: number) => {
+    const p = Math.max(0, Math.min(1, playR));
+    if (playedEl.current) playedEl.current.style.transform = `scaleX(${p})`;
+    if (knobEl.current) knobEl.current.style.transform = `translateX(${p * 100}%)`;
+    if (bufR !== undefined && bufEl.current) {
+      bufEl.current.style.transform = `scaleX(${Math.max(0, Math.min(1, bufR))})`;
+    }
+  }, []);
+
+  const sync = useCallback(() => {
+    if (draggingRef.current || idleRef.current) return;
+    const el = videoRef.current;
+    const d = durRef.current;
+    if (!el || !d) { paintRatio(0, 0); return; }
+    const start = remuxStartRef.current;
+    const t = getTime();
+    const buf = el.buffered.length ? start + el.buffered.end(el.buffered.length - 1) : t;
+    paintRatio(t / d, buf / d);
+  }, [videoRef, remuxStartRef, paintRatio, getTime]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.addEventListener('timeupdate', sync);
+    el.addEventListener('progress', sync);
+    el.addEventListener('seeked', sync);
+    el.addEventListener('loadedmetadata', sync);
+    el.addEventListener('durationchange', sync);
+    sync();
+    return () => {
+      el.removeEventListener('timeupdate', sync);
+      el.removeEventListener('progress', sync);
+      el.removeEventListener('seeked', sync);
+      el.removeEventListener('loadedmetadata', sync);
+      el.removeEventListener('durationchange', sync);
+    };
+  }, [videoRef, sync]);
+
+  useEffect(() => {
+    if (!idle) sync();
+  }, [idle, dur, remuxGen, sync]);
+
+  const posFromEvent = (clientX: number) => {
+    const r = bar.current!.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+    return { x: x * r.width, r: x, t: x * (durRef.current || 0) };
+  };
+
+  const onBarDown = (e: React.PointerEvent) => {
+    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+    draggingRef.current = true;
+    setDragging(true);
+    const p = posFromEvent(e.clientX);
+    paintRatio(p.r);
+    onDragPreview(p.t);
+  };
+  const onBarMove = (e: React.PointerEvent) => {
+    const p = posFromEvent(e.clientX);
+    setHover({ x: p.x, t: p.t });
+    if (draggingRef.current) {
+      paintRatio(p.r);
+      onDragPreview(p.t);
+    }
+  };
+  const onBarUp = (e: React.PointerEvent) => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    setDragging(false);
+    onDragPreview(null);
+    const p = posFromEvent(e.clientX);
+    paintRatio(p.r);
+    onSeek(p.t);
+  };
+
+  return (
+    <div
+      className={`pl-progress ${dragging ? 'drag' : ''}`}
+      ref={bar}
+      onPointerDown={onBarDown}
+      onPointerMove={onBarMove}
+      onPointerUp={onBarUp}
+      onPointerLeave={() => setHover(null)}
+    >
+      <div className="pl-rail">
+        <div className="pl-buf" ref={bufEl} />
+        <div className="pl-played" ref={playedEl} />
+        <div className="pl-knob-track" ref={knobEl}><div className="pl-knob" /></div>
+      </div>
+      {hover && dur ? <div className="pl-hover-time" style={{ left: hover.x }}>{fmt(hover.t)}</div> : null}
+    </div>
+  );
+});
+
+/** Isolated clock readout driven directly via textContent ref. */
+const TimeDisplay = memo(function TimeDisplay({
+  videoRef, dur, idle, getTime, remuxGen, previewSetterRef,
+}: {
+  videoRef: RefObject<HTMLVideoElement>;
+  dur: number;
+  idle: boolean;
+  getTime: () => number;
+  remuxGen: number;
+  previewSetterRef: MutableRefObject<(t: number | null) => void>;
+}) {
+  const spanRef = useRef<HTMLSpanElement>(null);
+  const idleRef = useRef(idle);
+  idleRef.current = idle;
+  const durRef = useRef(dur);
+  durRef.current = dur;
+  const previewRef = useRef<number | null>(null);
+
+  const paint = useCallback((t: number) => {
+    const text = `${fmt(playbackTime(t, 0, null, durRef.current))} / ${fmt(durRef.current)}`;
+    if (spanRef.current && spanRef.current.textContent !== text) spanRef.current.textContent = text;
+  }, []);
+
+  const sync = useCallback(() => {
+    if (idleRef.current && previewRef.current === null) return;
+    const t = previewRef.current !== null ? previewRef.current : getTime();
+    paint(t);
+  }, [getTime, paint]);
+
+  useEffect(() => {
+    previewSetterRef.current = (t: number | null) => {
+      previewRef.current = t;
+      if (t !== null) paint(t); else sync();
+    };
+  }, [previewSetterRef, paint, sync]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.addEventListener('timeupdate', sync);
+    el.addEventListener('seeked', sync);
+    el.addEventListener('loadedmetadata', sync);
+    el.addEventListener('durationchange', sync);
+    sync();
+    return () => {
+      el.removeEventListener('timeupdate', sync);
+      el.removeEventListener('seeked', sync);
+      el.removeEventListener('loadedmetadata', sync);
+      el.removeEventListener('durationchange', sync);
+    };
+  }, [videoRef, sync]);
+
+  useEffect(() => {
+    if (!idle) sync();
+  }, [idle, dur, remuxGen, sync]);
+
+  return <span className="pl-time" ref={spanRef}>0:00 / {fmt(dur)}</span>;
+});
+
+/** Polls video position once per second ONLY while the BitTorrent stats menu is open. */
+const EngineStatsBridge = memo(function EngineStatsBridge({
+  torrentId, getTime, dur,
+}: {
+  torrentId: string;
+  getTime: () => number;
+  dur: number;
+}) {
+  const [pos, setPos] = useState(getTime);
+  useEffect(() => {
+    const id = setInterval(() => setPos(getTime()), 1000);
+    return () => clearInterval(id);
+  }, [getTime]);
+  return <EngineStats torrentId={torrentId} position={pos} duration={dur} />;
+});
+
+export interface DirectPlay { url: string; name: string; torrentId?: string }
+
+/** Mounted only while open; history updates never re-render the video or its controls. */
+const EpisodePanel = memo(function EpisodePanel({ meta, videoId, season, onChoose, onClose }: {
+  meta: Meta; videoId: string; season: number; onChoose: (ep: Episode) => void; onClose: () => void;
+}) {
+  const t = useT();
+  const history = useStore((s) => s.history[meta.id]);
+  const seasons = [...new Set([...(meta.seasons || []), ...(meta.episodes || []).map((e) => e.season), season])].sort((a, b) => a - b);
+  const [selected, setSelected] = useState(season);
+  const [episodes, setEpisodes] = useState<Episode[]>([]);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let live = true;
+    setLoading(true);
+    setEpisodes([]);
+    seasonEpisodes(meta, selected).then((eps) => { if (live) setEpisodes(eps.sort((a, b) => a.episode - b.episode)); })
+      .catch(() => { if (live) setEpisodes((meta.episodes || []).filter((e) => e.season === selected)); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [meta, selected]);
+  const today = new Date().toISOString().slice(0, 10);
+  return <section aria-label={t('episodes')}>
+    <div className="pl-episodes-head">
+      <h4>{t('episodes')}</h4>
+      <button className="icon-btn" onClick={onClose} aria-label={t('back')}><IconX /></button>
+    </div>
+    <select autoFocus aria-label={t('season')} value={selected} onChange={(e) => setSelected(Number(e.target.value))}>
+      {seasons.map((s) => <option key={s} value={s}>{t('season')} {s}</option>)}
+    </select>
+    {loading ? <p role="status">{t('loading')}</p> : !episodes.length ? <p>{t('episodes')} · 0</p> : episodes.map((ep) => {
+      const progress = history?.videos[ep.id];
+      const ratio = progress?.finished ? 1 : progress?.duration ? Math.min(1, progress.position / progress.duration) : 0;
+      const upcoming = !!ep.released && ep.released.slice(0, 10) > today;
+      return <button key={ep.id} className={`pl-episode ${ep.id === videoId ? 'current' : ''}`} aria-current={ep.id === videoId ? 'true' : undefined} disabled={upcoming} onClick={() => onChoose(ep)}>
+        <span className="pl-episode-thumb">
+          {ep.thumbnail ? <img src={ep.thumbnail} loading="lazy" alt="" onError={(e) => { e.currentTarget.style.visibility = 'hidden'; }} /> : <IconPlay />}
+          {ratio > 0 ? <progress max={1} value={ratio} aria-label={t('watched')} /> : null}
+        </span>
+        <span><small>{t('episode')} {ep.episode}{progress?.finished ? ' ✓' : ''}</small><b dir="auto">{ep.title || `${t('episode')} ${ep.episode}`}</b>{upcoming ? <small>{ep.released?.slice(0, 10)}</small> : null}</span>
+      </button>;
+    })}
+  </section>;
+});
+
+export function Player({ type, id, videoId, direct }: { type: Kind; id: string; videoId: string; direct?: DirectPlay }) {
+  const t = useT();
+  const lang = useLang();
+  const settings = useStore((s) => s.settings);
+  const subPos = useSubPos();
+  const wrap = useRef<HTMLDivElement>(null);
+  const video = useRef<HTMLVideoElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
+
+  const [meta, setMeta] = useState<Meta | null>(null);
+  const [streams, setStreams] = useState<StreamInfo[] | null>(null);
+  const [noAddons, setNoAddons] = useState(false);
+  const targetQuality = useRef(getState().settings.defaultQuality || 1080);
+  const [syncNote, setSyncNote] = useState<null | { offset: number; ratio: number }>(null);
+  const [subErr, setSubErr] = useState<string | null>(null);
+  const [torrentOnly, setTorrentOnly] = useState(0);
+  const [current, setCurrent] = useState<StreamInfo | null>(null);
+  const failedUrlsRef = useRef<string[]>([]);
+  const [fatal, setFatal] = useState(false);
+  const [debridPreparing, setDebridPreparing] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const placeholderHitRef = useRef(false);
+  const debridCandidateRef = useRef<StreamInfo | null>(null);
+  const debridSinceRef = useRef(0);
+  const debridTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const debridSleepingRef = useRef(false);
+  useEffect(() => () => clearTimeout(debridTimerRef.current), []);
+  const [ffmpegOk, setFfmpegOk] = useState<boolean | null>(null);
+  const ffmpegOkRef = useRef(false);
+
+  const [playing, setPlaying] = useState(false);
+  const [waiting, setWaiting] = useState(true);
+  const [dur, setDur] = useState(0);
+  const [volume, setVolume] = useState(() => Number(localStorage.getItem('marquee-vol') || 1));
+  const [muted, setMuted] = useState(false);
+  const [rate, setRate] = useState(1);
+  const rateRef = useRef(1);
+  rateRef.current = rate;
+  const [idle, setIdle] = useState(false);
+  const [subtitleDragging, setSubtitleDragging] = useState(false);
+  const [menu, setMenu] = useState<Menu>(null);
+  const menuClosedAt = useRef(0);
+  const [osd, setOsd] = useState<string | null>(null);
+  const osdTimer = useRef<ReturnType<typeof setTimeout>>();
+  const flashOsd = useCallback((msg: string) => {
+    setOsd(msg);
+    clearTimeout(osdTimer.current);
+    osdTimer.current = setTimeout(() => setOsd(null), 1000);
+  }, []);
+  useEffect(() => () => clearTimeout(osdTimer.current), []);
+
+  // a tap anywhere outside an open panel closes it (its own button still toggles it)
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: PointerEvent) => {
+      const el = e.target as HTMLElement;
+      if (el.closest('.pl-menu') || el.closest('[data-menu-btn]')) return;
+      menuClosedAt.current = Date.now();
+      setMenu(null);
+    };
+    document.addEventListener('pointerdown', close, true);
+    return () => document.removeEventListener('pointerdown', close, true);
+  }, [menu]);
+
+  const [fs, setFs] = useState(false);
+  const [flash, setFlash] = useState<'play' | 'pause' | null>(null);
+
+  const [subTracks, setSubTracks] = useState<SubtitleTrack[] | null>(null);
+  const [embeddedSubs, setEmbeddedSubs] = useState<SubtitleTrack[]>([]);
+  const allSubTracks = useMemo(() => {
+    const raw = subTracks ? [...embeddedSubs, ...subTracks] : embeddedSubs.length ? embeddedSubs : null;
+    return raw ? raw.filter((s) => s.lang === 'heb' || s.lang === 'eng') : null;
+  }, [subTracks, embeddedSubs]);
+  const allSubTracksRef = useRef(allSubTracks);
+  allSubTracksRef.current = allSubTracks;
+  const [subSel, setSubSel] = useState<SubtitleTrack | null>(null);
+  const manualSub = useRef<{ key: string; lang: string } | null>(null);
+  const [subRetry, setSubRetry] = useState(0);
+  const failedSubsRef = useRef<Set<string>>(new Set());
+  const sparseSubsRef = useRef<Set<string>>(new Set());
+  const autoFallbackCountRef = useRef(0);
+  const localCues = useRef<Cue[]>([]);
+  const loadLocalSub = async (file: File) => {
+    const { subtitleCues } = await import('../core/subtitles');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const isHe = /heb|hebrew|[.]he[.]/i.test(file.name);
+    try {
+      localCues.current = subtitleCues(bytes, isHe ? 'heb' : '');
+      const hebText = localCues.current.some((c) => /[֐-׿]/.test(c.t));
+      const track: SubtitleTrack = { id: 'local', lang: isHe || hebText ? 'heb' : 'eng', url: '', label: file.name, synced: false, score: 0 };
+      setSubTracks((x) => [track, ...(x || []).filter((y) => y.id !== 'local')]);
+      setSubErr(null);
+      setSubSel({ ...track });
+    } catch {
+      toast(t('importUnknownFile'));
+    }
+  };
+  const [cues, setCues] = useState<Cue[]>([]);
+  const cueLanguage = useRef('');
+  const embeddedCuesCacheRef = useRef<Map<string, Cue[]>>(new Map());
+  const subSelRef = useRef<SubtitleTrack | null>(null);
+  subSelRef.current = subSel;
+  const [offset, setOffset] = useState(() => Number(localStorage.getItem('marquee-sync-' + videoId) || 0));
+
+  const [hlsLevels, setHlsLevels] = useState<{ height: number; i: number }[]>([]);
+  const [hlsLevel, setHlsLevel] = useState(-1);
+  const [audioTracks, setAudioTracks] = useState<AudioTrackItem[]>([]);
+  const [audioTrack, setAudioTrack] = useState(0);
+  const origLang = useMemo(() => titleOriginalLang(meta), [meta]);
+  const audioMenu = useMemo(() => filterAudioMenu(audioTracks, audioTrack, origLang), [audioTracks, audioTrack, origLang]);
+  const probeTracksRef = useRef<AudioTrackItem[]>([]);
+  const probeDoneRef = useRef(false);
+  const probeAudioCountRef = useRef(-1);
+  const silentCheckedRef = useRef(false);
+
+  const remuxRef = useRef<RemuxState>({ active: false, url: '', audioIdx: 0, start: 0, reason: 'none', prevAudioIdx: 0 });
+  const remuxStartRef = useRef(0);
+  const remuxNeedsStart = useRef(false);
+  const sourcePending = useRef<number | null>(null);
+  const resumeAfterLoad = useRef(false);
+  const [remuxGen, setRemuxGen] = useState(0);
+  const remuxSeekTimer = useRef<ReturnType<typeof setTimeout>>();
+  const pendingSeekRef = useRef<number | null>(null);
+  const probedDurRef = useRef(0);
+  const knownDurRef = useRef(0);
+  const playedRangesRef = useRef<Array<[number, number]>>([]);
+  const previewSetterRef = useRef<(t: number | null) => void>(() => {});
+  const onDragPreview = useCallback((t: number | null) => previewSetterRef.current(t), []);
+
+  const [nextOpen, setNextOpen] = useState(false);
+  const [nextCountdown, setNextCountdown] = useState(30);
+  const [firstFrame, setFirstFrame] = useState(false);
+  const [loadP, setLoadP] = useState(0.25);
+  useEffect(() => { setFirstFrame(false); setLoadP(0.25); }, [current?.url]);
+  const bumpLoad = (el: HTMLVideoElement) => {
+    if (firstFrame) return;
+    let p = el.readyState >= 1 ? 0.6 : 0.3;
+    if (el.buffered.length) {
+      const ahead = el.buffered.end(el.buffered.length - 1) - el.currentTime;
+      p = Math.max(p, 0.6 + Math.min(1, ahead / 5) * 0.35);
+    }
+    if (el.readyState >= 3) p = Math.max(p, 0.95);
+    setLoadP((x) => Math.max(x, p));
+  };
+  const lastTap = useRef(0);
+  const [skipFlash, setSkipFlash] = useState<null | 'back' | 'fwd'>(null);
+  const startAt = useRef(0);
+  const savedAt = useRef(0);
+
+  // Check local server ffmpeg availability once.
+  useEffect(() => {
+    let live = true;
+    checkFfmpeg().then((ok) => {
+      if (!live) return;
+      ffmpegOkRef.current = ok;
+      setFfmpegOk(ok);
+    });
+    return () => { live = false; };
+  }, []);
+
+  // ---------- meta + season art ----------
+  useEffect(() => {
+    let live = true;
+    if (direct) { setMeta({ id, type: 'movie', name: direct.name } as Meta); return () => { live = false; }; }
+    getMeta(type, id).then((m) => live && setMeta(m)).catch(() => live && setFatal(true));
+    return () => { live = false; };
+  }, [type, id, lang]);
+
+  const imdbId = useMemo(() => meta?.imdbId || (/^tt\d+$/.test(id) ? id : undefined), [meta?.imdbId, id]);
+  const anime = !!meta?.anime || (origLang === 'ja' && (meta?.genres || []).some((g) => /anim/i.test(g)));
+  const [locTitles, setLocTitles] = useState<{ key: string; he?: string; en?: string }>({ key: '' });
+  useEffect(() => {
+    if (!meta || direct) return;
+    const key = `${id}|${lang}`;
+    const needHe = lang === 'he' && !hasHebrew(meta.name) && !!imdbId;
+    const needEn = hasCjkOrKana(meta.name) || hasHebrew(meta.name) || anime || origLang === 'ja';
+    if (!needHe && !needEn) {
+      setLocTitles({ key });
+      return;
+    }
+    let live = true;
+    (async () => {
+      const [heName, enFromTmdb] = await Promise.all([
+        needHe && imdbId
+          ? hebrewNames([imdbId]).then((m) => m.get(imdbId)?.name || undefined).catch(() => undefined)
+          : Promise.resolve(undefined),
+        needEn && settings.tmdbKey && meta.tmdbId
+          ? tmdbLocalize(settings.tmdbKey, 'en', type, meta.tmdbId).then((r) => r?.name).catch(() => undefined)
+          : Promise.resolve(undefined),
+      ]);
+      let enName = enFromTmdb && !hasCjkOrKana(enFromTmdb) && !hasHebrew(enFromTmdb) ? enFromTmdb : undefined;
+      if (needEn && !enName && imdbId) {
+        const cm = await cinemetaMeta(type, imdbId).then((m) => m?.name).catch(() => undefined);
+        if (cm && !hasCjkOrKana(cm) && !hasHebrew(cm)) enName = cm;
+      }
+      if (!live) return;
+      setLocTitles({ key, he: heName, en: enName });
+    })();
+    return () => { live = false; };
+  }, [meta, id, type, lang, imdbId, anime, origLang, direct, settings.tmdbKey]);
+
+  const locTitleMatch = locTitles.key === `${id}|${lang}` ? locTitles : undefined;
+  const englishTitle = useMemo(
+    () => [locTitleMatch?.en, meta?.searchName, meta?.name, meta?.originalName]
+      .find((s) => s && !hasCjkOrKana(s) && !hasHebrew(s)) || '',
+    [locTitleMatch?.en, meta?.searchName, meta?.name, meta?.originalName],
+  );
+  const episode: Episode | undefined = useMemo(() => meta?.episodes?.find((e) => e.id === videoId), [meta, videoId]);
+  const parsedVid = useMemo(() => {
+    if (type !== 'series' || !videoId) return { season: undefined as number | undefined, episode: undefined as number | undefined };
+    const parts = videoId.split(':');
+    const s = parts.length >= 3 ? Number(parts[1]) : NaN;
+    const e = parts.length >= 3 ? Number(parts[2]) : NaN;
+    return { season: Number.isFinite(s) ? s : undefined, episode: Number.isFinite(e) ? e : undefined };
+  }, [type, videoId]);
+  const seasonNum = episode?.season ?? parsedVid.season;
+  const epNum = episode?.episode ?? parsedVid.episode;
+  const seasonArt = useSeasonArt(meta, type === 'series' ? seasonNum : undefined, epNum);
+
+  const nextEp: Episode | undefined = useMemo(() => {
+    if (!meta?.episodes || !episode) return undefined;
+    const list = meta.episodes.filter((e) => e.season > 0);
+    const i = list.findIndex((e) => e.id === videoId);
+    const n = list[i + 1];
+    const today = new Date().toISOString().slice(0, 10);
+    return n && (!n.released || n.released.slice(0, 10) <= today) ? n : undefined;
+  }, [meta, episode, videoId]);
+
+  const metaRuntimeSec = useMemo(() => parseRuntimeSeconds(meta?.runtime), [meta?.runtime]);
+  const metaRuntimeRef = useRef(metaRuntimeSec);
+  metaRuntimeRef.current = metaRuntimeSec;
+
+  const getRealTime = useCallback(() => {
+    const el = video.current;
+    if (!el) return 0;
+    return playbackTime(el.currentTime, remuxStartRef.current, sourcePending.current, probedDurRef.current || knownDurRef.current);
+  }, []);
+
+  const getEffDuration = useCallback(() => {
+    const el = video.current;
+    const elDur = el?.duration;
+    const directDur = !remuxRef.current.active && elDur && isFinite(elDur) ? elDur : 0;
+    return playbackDuration(probedDurRef.current, directDur, knownDurRef.current, metaRuntimeRef.current);
+  }, []);
+
+  const syncDur = useCallback(() => {
+    const d = getEffDuration();
+    knownDurRef.current = d;
+    setDur((prev) => (Math.abs(prev - d) > 0.5 ? d : prev));
+  }, [getEffDuration]);
+
+  useEffect(() => {
+    if (metaRuntimeSec > 0) syncDur();
+  }, [metaRuntimeSec, syncDur]);
+
+  const capturePlayedRanges = useCallback(() => {
+    const el = video.current;
+    if (!el?.played?.length || sourcePending.current !== null) return;
+    const shift = remuxStartRef.current;
+    const cur: Array<[number, number]> = [];
+    for (let i = 0; i < el.played.length; i++) {
+      const s = shift + el.played.start(i);
+      const e = shift + el.played.end(i);
+      if (isFinite(s) && isFinite(e) && e > s) cur.push([s, e]);
+    }
+    if (cur.length) playedRangesRef.current = mergePlayedRanges(playedRangesRef.current, cur);
+  }, []);
+
+  // Reset per-video tracking on videoId change.
+  useEffect(() => {
+    playedRangesRef.current = [];
+    probedDurRef.current = 0;
+    knownDurRef.current = 0;
+    clearTimeout(debridTimerRef.current);
+    debridSleepingRef.current = false;
+    debridCandidateRef.current = null;
+    debridSinceRef.current = 0;
+    placeholderHitRef.current = false;
+    failedUrlsRef.current = [];
+    setDebridPreparing(false);
+    setSourcesOpen(false);
+    setDur(0);
+    setNextOpen(false);
+    setFilmOpen(false);
+  }, [videoId]);
+
+  // ---------- streams ----------
+  useEffect(() => {
+    if (!meta) return;
+    let live = true;
+    clearTimeout(debridTimerRef.current);
+    debridSleepingRef.current = false;
+    debridCandidateRef.current = null;
+    debridSinceRef.current = 0;
+    placeholderHitRef.current = false;
+    failedUrlsRef.current = [];
+    setDebridPreparing(false);
+    setSourcesOpen(false);
+    setStreams(null); setCurrent(null); setFatal(false);
+    if (direct) {
+      const s = { ...parseStream({ name: 'BitTorrent', title: direct.name, url: direct.url, behaviorHints: { filename: direct.name } }, 'BitTorrent', 'en', false), torrentId: direct.torrentId };
+      const fileIdx = Number(new URL(direct.url).searchParams.get('f') || 0);
+      const p = direct.torrentId ? getProgress(direct.torrentId, fileIdx) : undefined;
+      startAt.current = p && p.duration && p.position / p.duration < 0.95 && p.position > 30 ? p.position - 3 : 0;
+      (async () => {
+        const src = direct.torrentId ? sourceOf(direct.torrentId) : undefined;
+        if (src) await openTorrent(src).catch(() => {});
+        if (!live) return;
+        setStreams([s]);
+        setCurrent(s);
+      })();
+      return () => { live = false; };
+    }
+    Promise.all([
+      getStreams(type, videoId, { originalLang: meta.originalLanguage, anime }),
+      checkFfmpeg(),
+    ]).then(([r, hasFfmpeg]) => {
+      if (!live) return;
+      ffmpegOkRef.current = hasFfmpeg;
+      setFfmpegOk(hasFfmpeg);
+      setNoAddons(!r.streamAddons);
+      setTorrentOnly(r.streams.filter((s) => !s.url).length);
+      const playable = rankStreams(r.streams.filter((s) => s.url), {
+        audio: anime ? seriesAudio(id) : undefined,
+        quality: targetQuality.current,
+        hasFfmpeg,
+      });
+      setStreams(playable);
+      const picked = takePick(videoId);
+      const first = picked && picked.url ? playable.find((s) => s.url === picked.url) || picked : playable[0];
+      if (first) setCurrent(first);
+    }).catch(() => live && setStreams([]));
+    // resume point
+    const h = getState().history[id];
+    const v = h?.videos[videoId];
+    startAt.current = v && !v.finished && v.position > 30 ? v.position - 3 : 0;
+    return () => { live = false; };
+  }, [meta, videoId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------- remux helpers ----------
+  const startRemux = useCallback((sourceUrl: string, audioIdx: number, startSec: number, reason: 'codec' | 'track', prevAudioIdx: number) => {
+    const el = video.current;
+    if (!el) return;
+    capturePlayedRanges();
+    clearTimeout(remuxSeekTimer.current);
+    pendingSeekRef.current = null;
+    const duration = probedDurRef.current || knownDurRef.current;
+    const tStart = Math.floor(playbackTime(startSec, 0, null, duration ? Math.max(0, duration - 0.1) : 0));
+    const resume = sourcePending.current !== null ? resumeAfterLoad.current : !el.paused;
+    const absUrl = new URL(sourceUrl, location.href).href;
+    const remuxUrl = `./api/remux?url=${encodeURIComponent(absUrl)}&a=${audioIdx}&t=${tStart}`;
+    remuxRef.current = { active: true, url: absUrl, audioIdx, start: tStart, reason, prevAudioIdx };
+    remuxStartRef.current = tStart;
+    sourcePending.current = tStart;
+    resumeAfterLoad.current = resume;
+    remuxNeedsStart.current = true;
+    setRemuxGen((n) => n + 1);
+    setWaiting(true);
+    setAudioTrack(audioIdx);
+    el.src = remuxUrl;
+    el.load();
+    el.playbackRate = rateRef.current;
+    if (resume) el.play().catch(() => {});
+  }, [capturePlayedRanges]);
+
+  const stopRemuxToDirect = useCallback((sourceUrl: string, startSec: number, targetIdx: number) => {
+    const el = video.current;
+    if (!el) return;
+    const resume = sourcePending.current !== null ? resumeAfterLoad.current : !el.paused;
+    capturePlayedRanges();
+    clearTimeout(remuxSeekTimer.current);
+    pendingSeekRef.current = null;
+    remuxRef.current = { active: false, url: '', audioIdx: targetIdx, start: 0, reason: 'none', prevAudioIdx: targetIdx };
+    remuxStartRef.current = 0;
+    remuxNeedsStart.current = false;
+    setRemuxGen((n) => n + 1);
+    startAt.current = Math.max(0, startSec);
+    sourcePending.current = startAt.current;
+    resumeAfterLoad.current = resume;
+    setWaiting(true);
+    setAudioTrack(targetIdx);
+    el.src = sourceUrl;
+    el.load();
+    el.playbackRate = rateRef.current;
+    if (resume) el.play().catch(() => {});
+  }, [capturePlayedRanges]);
+
+  const seekTo = useCallback((targetSec: number, immediate = true) => {
+    const el = video.current;
+    if (!el) return;
+    const d = getEffDuration();
+    const clamped = Math.max(0, d ? Math.min(d, targetSec) : targetSec);
+    if (!remuxRef.current.active) {
+      el.currentTime = clamped;
+      return;
+    }
+    const rel = clamped - remuxStartRef.current;
+    if (rel >= 0) {
+      for (let i = 0; i < el.buffered.length; i++) {
+        if (rel >= el.buffered.start(i) && rel <= el.buffered.end(i)) {
+          clearTimeout(remuxSeekTimer.current);
+          pendingSeekRef.current = null;
+          el.currentTime = rel;
+          return;
+        }
+      }
+    }
+    if (immediate) {
+      const remuxReason = remuxRef.current.reason === 'codec' ? 'codec' : 'track';
+      startRemux(remuxRef.current.url, remuxRef.current.audioIdx, clamped, remuxReason, remuxRef.current.prevAudioIdx);
+      return;
+    }
+    pendingSeekRef.current = clamped;
+    flashOsd(fmt(clamped));
+    clearTimeout(remuxSeekTimer.current);
+    remuxSeekTimer.current = setTimeout(() => {
+      const target = pendingSeekRef.current;
+      pendingSeekRef.current = null;
+      if (target !== null && remuxRef.current.active) {
+        const remuxReason = remuxRef.current.reason === 'codec' ? 'codec' : 'track';
+        startRemux(remuxRef.current.url, remuxRef.current.audioIdx, target, remuxReason, remuxRef.current.prevAudioIdx);
+      }
+    }, 280);
+  }, [getEffDuration, startRemux]);
+
+  useEffect(() => () => clearTimeout(remuxSeekTimer.current), []);
+
+  // ---------- debrid placeholder & source failover ----------
+  const scheduleDebridRetry = useCallback((target: StreamInfo) => {
+    if (!debridSinceRef.current) debridSinceRef.current = Date.now();
+    if (Date.now() - debridSinceRef.current >= DEBRID_MAX_WAIT_MS) {
+      debridSleepingRef.current = false;
+      setDebridPreparing(false);
+      setSourcesOpen(true);
+      setFatal(true);
+      return;
+    }
+    debridSleepingRef.current = true;
+    setDebridPreparing(true);
+    setFirstFrame(false);
+    setWaiting(true);
+    clearTimeout(debridTimerRef.current);
+    debridTimerRef.current = setTimeout(() => {
+      debridSleepingRef.current = false;
+      setCurrent(target);
+      setRetryNonce((n) => n + 1);
+    }, DEBRID_RETRY_MS);
+  }, []);
+
+  const handleDebridPlaceholder = useCallback((source: StreamInfo, detectedUrl?: string) => {
+    if (placeholderHitRef.current) return;
+    placeholderHitRef.current = true;
+    const el = video.current;
+    if (el) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
+    setFirstFrame(false);
+    setWaiting(true);
+    setDebridPreparing(true);
+
+    const kind = debridPlaceholderKind(detectedUrl);
+    if (!debridCandidateRef.current && kind !== 'error') {
+      debridCandidateRef.current = source;
+    }
+    const failed = source.url && !failedUrlsRef.current.includes(source.url)
+      ? [...failedUrlsRef.current, source.url]
+      : failedUrlsRef.current;
+    failedUrlsRef.current = failed;
+
+    const next = nextSource(source, streams || [], failed, { preferCached: true });
+    if (next && failed.length < 10) {
+      setCurrent(next);
+      return;
+    }
+    const retryTarget = debridCandidateRef.current || (kind !== 'error' ? source : null);
+    if (retryTarget) {
+      scheduleDebridRetry(retryTarget);
+    } else {
+      setDebridPreparing(false);
+      setSourcesOpen(true);
+      setFatal(true);
+    }
+  }, [streams, scheduleDebridRetry]);
+
+  const onSourceError = useCallback((reason: 'error' | 'slow' = 'error') => {
+    if (placeholderHitRef.current || debridSleepingRef.current) return;
+    if (!current?.url || !streams) return;
+    // If a manual audio-track remux failed, revert to direct/previous track instead of discarding the stream.
+    if (reason === 'error' && remuxRef.current.active && remuxRef.current.reason === 'track') {
+      const curPos = getRealTime();
+      const prevIdx = remuxRef.current.prevAudioIdx;
+      const prevTrack = probeTracksRef.current.find((a) => a.i === prevIdx);
+      toast(t('audioSwitchFailed'));
+      if (prevTrack && isUndecodableCodec(prevTrack.codec)) {
+        startRemux(current.url, prevIdx, curPos, 'codec', prevIdx);
+      } else {
+        stopRemuxToDirect(current.url, curPos, prevIdx);
+      }
+      return;
+    }
+    capturePlayedRanges();
+    const failed = failedUrlsRef.current.includes(current.url)
+      ? failedUrlsRef.current
+      : [...failedUrlsRef.current, current.url];
+    failedUrlsRef.current = failed;
+    const next = nextSource(current, streams, failed, { preferCached: debridPreparing });
+    if (next && failed.length < 6) {
+      const at = getRealTime();
+      startAt.current = at > 1 ? at : startAt.current;
+      if (!debridPreparing) toast(reason === 'slow' ? t('slowSource') : t('playError'));
+      setCurrent(next);
+    } else if (debridCandidateRef.current) {
+      scheduleDebridRetry(debridCandidateRef.current);
+    } else {
+      setDebridPreparing(false);
+      setFatal(true);
+    }
+  }, [current, streams, debridPreparing, t, getRealTime, startRemux, stopRemuxToDirect, capturePlayedRanges, scheduleDebridRetry]);
+
+  // ---------- attach the source + probe audio tracks ----------
+  useEffect(() => {
+    const el = video.current;
+    if (!el || !current?.url) return;
+    clearTimeout(debridTimerRef.current);
+    debridSleepingRef.current = false;
+    placeholderHitRef.current = false;
+    const keepTime = startAt.current;
+    setWaiting(true);
+    setHlsLevels([]); setAudioTracks([]); setAudioTrack(0); setHlsLevel(-1);
+    setEmbeddedSubs([]);
+    hlsRef.current?.destroy();
+    hlsRef.current = null;
+    clearTimeout(remuxSeekTimer.current);
+    pendingSeekRef.current = null;
+    remuxRef.current = { active: false, url: '', audioIdx: 0, start: 0, reason: 'none', prevAudioIdx: 0 };
+    remuxStartRef.current = 0;
+    remuxNeedsStart.current = false;
+    sourcePending.current = null;
+    probedDurRef.current = 0;
+    knownDurRef.current = 0;
+    probeTracksRef.current = [];
+    probeDoneRef.current = false;
+    probeAudioCountRef.current = -1;
+    silentCheckedRef.current = false;
+
+    const url = current.url;
+    if (!direct && isDebridPlaceholderUrl(url)) {
+      handleDebridPlaceholder(current, url);
+      return;
+    }
+    let cancelled = false;
+
+    const wantSeriesLang = anime ? seriesAudio(id) : (type === 'series' ? seriesAudioLang(id) : undefined);
+
+    const probeNonHls = async (sourceUrl: string) => {
+      const hasFf = await checkFfmpeg();
+      if (cancelled || !hasFf) return;
+      const absUrl = new URL(sourceUrl, location.href).href;
+      try {
+        const r = await fetch(`./api/probe?url=${encodeURIComponent(absUrl)}`);
+        if (cancelled) return;
+        if (r.status === 501) {
+          ffmpegOkRef.current = false;
+          setFfmpegOk(false);
+          return;
+        }
+        if (!r.ok) return;
+        const j: {
+          duration?: number;
+          placeholder?: boolean;
+          finalUrl?: string;
+          audio?: ProbeAudio[];
+          subtitles?: { index: number; lang?: string; title?: string; codec?: string; forced?: boolean; hearing_impaired?: boolean }[];
+        } = await r.json();
+        if (cancelled) return;
+        if (!direct && (j.placeholder || isDebridPlaceholder({
+          duration: j.duration,
+          expectedRuntimeSec: metaRuntimeRef.current,
+          url: j.finalUrl || sourceUrl,
+        }))) {
+          handleDebridPlaceholder(current, j.finalUrl || sourceUrl);
+          return;
+        }
+        setEmbeddedSubs((j.subtitles || [])
+          .filter((s) => /^(subrip|srt|ass|ssa|webvtt|mov_text|text|ttml)$/.test(s.codec || ''))
+          .map((s) => {
+            const rawLang = normLang(s.lang, s.title) || (!s.lang || s.lang === 'und' ? (isDubSub({ label: s.title || '' }) ? 'en' : undefined) : undefined);
+            const subLang = rawLang === 'en' ? 'eng' : rawLang === 'he' ? 'heb' : '';
+            const baseLabel = s.title || s.lang || '';
+            const label = s.hearing_impaired && !/\bsdh\b/i.test(baseLabel) ? `${baseLabel} SDH`.trim() : baseLabel;
+            return {
+              id: `embedded-${s.index}`,
+              embedded: true,
+              forced: s.forced,
+              lang: subLang,
+              label,
+              url: `./api/subextract?url=${encodeURIComponent(absUrl)}&s=${s.index}`,
+              synced: true,
+              score: 100,
+            };
+          })
+          .filter((s) => s.lang === 'heb' || s.lang === 'eng'));
+        probeDoneRef.current = true;
+        if (j.duration && isFinite(j.duration) && j.duration > 0) {
+          probedDurRef.current = j.duration;
+          syncDur();
+        }
+        const probed: AudioTrackItem[] = (j.audio || []).map((a) => ({
+          i: a.index,
+          label: a.title || a.lang || `#${a.index + 1}`,
+          lang: a.lang,
+          codec: a.codec,
+          default: a.default,
+          commentary: a.commentary,
+          source: 'probe',
+        }));
+        probeAudioCountRef.current = probed.length;
+        probeTracksRef.current = probed;
+        if (!probed.length) return;
+
+        const defaultIdx = probed.find((a) => a.default)?.i ?? probed[0].i;
+        const wantTrack = wantSeriesLang
+          ? probed.find((a) => !isCommentaryAudio(a) && normLang(a.lang, a.label) === wantSeriesLang)
+          : undefined;
+        const target = wantTrack || probed.find((a) => a.i === defaultIdx) || probed[0];
+
+        // Check if browser exposes native HTMLMediaElement.audioTracks (Electron / Safari).
+        const nativeList = (el as any).audioTracks as ArrayLike<any> | undefined;
+        const hasNativeSwitch = !!nativeList && nativeList.length > 1;
+        const targetUndecodable = isUndecodableCodec(target.codec);
+
+        if (hasNativeSwitch && !targetUndecodable) {
+          const merged: AudioTrackItem[] = Array.from(nativeList).map((nt: any, idx) => ({
+            i: idx,
+            label: nt.label || probed[idx]?.label || nt.language || `#${idx + 1}`,
+            lang: nt.language || probed[idx]?.lang,
+            codec: probed[idx]?.codec,
+            default: probed[idx]?.default,
+            commentary: probed[idx]?.commentary,
+            source: 'native',
+          }));
+          setAudioTracks(merged);
+          const pickIdx = wantSeriesLang
+            ? merged.findIndex((a) => !isCommentaryAudio(a) && normLang(a.lang, a.label) === wantSeriesLang)
+            : -1;
+          const activeIdx = pickIdx >= 0 ? pickIdx : Math.max(0, Array.from(nativeList).findIndex((a: any) => a.enabled));
+          Array.from(nativeList).forEach((a: any, idx) => { a.enabled = idx === activeIdx; });
+          setAudioTrack(activeIdx);
+          return;
+        }
+
+        setAudioTracks(probed);
+        const needRemux = targetUndecodable || target.i !== defaultIdx;
+        if (needRemux) {
+          const at = el.currentTime > 1 ? el.currentTime : keepTime;
+          if (targetUndecodable && target.i === defaultIdx) toast(t('audioRemuxing'));
+          startRemux(absUrl, target.i, at, targetUndecodable ? 'codec' : 'track', defaultIdx);
+        } else {
+          setAudioTrack(defaultIdx);
+        }
+      } catch {
+        /* probe unavailable or timed out: direct playback + silent-audio fallback remain active */
+      }
+    };
+
+    if (current.magnet && !current.isHls) {
+      openTorrent({ magnet: current.magnet }).catch(() => {}).finally(() => {
+        if (cancelled) return;
+        el.src = url;
+        el.currentTime = keepTime;
+        el.playbackRate = rateRef.current;
+        el.play().catch(() => {});
+        probeNonHls(url);
+      });
+      return () => { cancelled = true; };
+    }
+
+    if (current.isHls && Hls.isSupported()) {
+      const hls = new Hls({
+        enableWorker: true,
+        startPosition: keepTime || -1,
+        backBufferLength: 60,
+        maxBufferHole: 0.5,
+        enableCEA708Captions: false,
+        enableWebVTT: false,
+        enableIMSC1: false,
+      });
+      hlsRef.current = hls;
+      hls.loadSource(url);
+      hls.attachMedia(el);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        const best = new Map<number, { height: number; i: number; br: number }>();
+        hls.levels.forEach((l, i) => {
+          const cur = best.get(l.height);
+          if (l.height && (!cur || l.bitrate > cur.br)) best.set(l.height, { height: l.height, i, br: l.bitrate });
+        });
+        setHlsLevels([...best.values()].sort((a, b) => b.height - a.height));
+        el.playbackRate = rateRef.current;
+        el.play().catch(() => {});
+      });
+      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+        const list: AudioTrackItem[] = hls.audioTracks.map((a, i) => ({
+          i, label: a.name || a.lang || `#${i + 1}`, lang: a.lang, source: 'hls',
+        }));
+        setAudioTracks(list);
+        const idx = wantSeriesLang ? list.findIndex((a) => !isCommentaryAudio(a) && normLang(a.lang, a.label) === wantSeriesLang) : -1;
+        if (idx >= 0) { hls.audioTrack = idx; setAudioTrack(idx); }
+        else setAudioTrack(hls.audioTrack);
+      });
+      hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_e, data) => {
+        if (typeof data?.id === 'number') setAudioTrack(data.id);
+      });
+      let mediaRecoveries = 0;
+      let netRecoveries = 0;
+      hls.on(Hls.Events.ERROR, (_e, data) => {
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 2) {
+          mediaRecoveries++;
+          hls.recoverMediaError();
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRecoveries < 1) {
+          netRecoveries++;
+          hls.startLoad();
+          return;
+        }
+        onSourceError('error');
+      });
+    } else {
+      el.src = url;
+      el.currentTime = keepTime;
+      el.playbackRate = rateRef.current;
+      el.play().catch(() => {});
+      probeNonHls(url);
+    }
+
+    return () => {
+      cancelled = true;
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+    };
+  }, [current?.url, retryNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // slow-source watchdog
+  const startedAt = useRef(0);
+  useEffect(() => { startedAt.current = 0; }, [current?.url, retryNonce]);
+  useEffect(() => {
+    if (!current?.url || fatal || sourcesOpen || debridSleepingRef.current) return;
+    const isRemux = remuxRef.current.active;
+    const limit = startedAt.current ? 25000 : current.torrentId ? 45000 : isRemux ? 25000 : 12000;
+    if (!waiting && startedAt.current) return;
+    const timer = setTimeout(() => {
+      if (debridSleepingRef.current || placeholderHitRef.current) return;
+      const el = video.current;
+      if (!el || (el.paused && el.readyState >= 3)) return;
+      onSourceError('slow');
+    }, limit);
+    return () => clearTimeout(timer);
+  }, [current?.url, waiting, fatal, sourcesOpen, retryNonce, remuxGen, onSourceError]);
+
+  // native audio tracks (Safari, Electron with AudioVideoTracks, or Chromium with flag)
+  const refreshNativeAudio = () => {
+    const el = video.current as any;
+    if (!el?.audioTracks || hlsRef.current || remuxRef.current.active) return;
+    const raw = Array.from(el.audioTracks as ArrayLike<any>);
+    if (raw.length <= 1) return;
+    const probed = probeTracksRef.current;
+    const list: AudioTrackItem[] = raw.map((a: any, i) => ({
+      i,
+      label: a.label || probed[i]?.label || a.language || `#${i + 1}`,
+      lang: a.language || probed[i]?.lang,
+      codec: probed[i]?.codec,
+      default: probed[i]?.default,
+      commentary: probed[i]?.commentary,
+      source: 'native',
+    }));
+    setAudioTracks(list);
+    const want = anime ? seriesAudio(id) : (type === 'series' ? seriesAudioLang(id) : undefined);
+    const idx = want ? list.findIndex((a) => !isCommentaryAudio(a) && normLang(a.lang, a.label) === want) : -1;
+    const pick = idx >= 0 ? idx : Math.max(0, raw.findIndex((a: any) => a.enabled));
+    if (!isUndecodableCodec(list[pick]?.codec)) {
+      raw.forEach((a: any, i) => { a.enabled = i === pick; });
+      setAudioTrack(pick);
+    }
+  };
+
+  // ---------- audio switching ----------
+  const selectAudioTrack = useCallback((a: AudioTrackItem) => {
+    const norm = normLang(a.lang, a.label);
+    if (type === 'series' && norm) setSeriesAudioLang(id, norm);
+    if (anime && (norm === 'ja' || norm === 'en')) {
+      setSeriesAudio(id, norm);
+      autoSubKey.current = '';
+    }
+
+    if (hlsRef.current) {
+      hlsRef.current.audioTrack = a.i;
+      setAudioTrack(a.i);
+      return;
+    }
+
+    const el = video.current as any;
+    const canNative = a.source === 'native' && el?.audioTracks?.length > a.i && !isUndecodableCodec(a.codec) && !remuxRef.current.active;
+    if (canNative) {
+      const at = el.currentTime;
+      const resume = !el.paused;
+      Array.from(el.audioTracks as ArrayLike<any>).forEach((x: any, i) => { x.enabled = i === a.i; });
+      // Chromium keeps decoded frames from the previous track until its pipeline is flushed by a seek.
+      el.currentTime = at + 0.001;
+      if (resume) el.play().catch(() => {});
+      setAudioTrack(a.i);
+      return;
+    }
+
+    if (!current?.url || !ffmpegOkRef.current) return;
+    const curPos = getRealTime();
+    const defaultIdx = probeTracksRef.current.find((x) => x.default)?.i ?? 0;
+    const badCodec = isUndecodableCodec(a.codec);
+    if (a.i === defaultIdx && !badCodec) {
+      if (remuxRef.current.active) stopRemuxToDirect(current.url, curPos, a.i);
+      else setAudioTrack(a.i);
+      return;
+    }
+    if (remuxRef.current.active && remuxRef.current.audioIdx === a.i) return;
+    startRemux(current.url, a.i, curPos, badCodec ? 'codec' : 'track', audioTrack);
+  }, [id, type, anime, current?.url, audioTrack, getRealTime, startRemux, stopRemuxToDirect]);
+
+  // ---------- subtitles ----------
+  const imdbVideoId = useMemo(() => {
+    if (!imdbId) return videoId;
+    if (type === 'movie') return imdbId;
+    if (videoId.startsWith('tt')) return videoId;
+    if (seasonNum !== undefined && epNum !== undefined) return `${imdbId}:${seasonNum}:${epNum}`;
+    return videoId;
+  }, [imdbId, type, videoId, seasonNum, epNum]);
+
+  // Reset subtitle state on new stream / video.
+  useEffect(() => {
+    if (!current?.url) return;
+    setSubTracks(null);
+    setSubSel(null);
+    setCues([]);
+    cueLanguage.current = '';
+    embeddedCuesCacheRef.current.clear();
+    failedSubsRef.current.clear();
+    sparseSubsRef.current.clear();
+    autoFallbackCountRef.current = 0;
+    autoSubKey.current = '';
+    setSubErr(null);
+  }, [current?.url, videoId]);
+
+  // Start ONLINE subtitles immediately (by IMDb id via addons + Wizdom + OpenSubtitles v3 fallback).
+  useEffect(() => {
+    if (!current?.url) return;
+    let live = true;
+    const push = (list: SubtitleTrack[]) => {
+      if (!live || !list.length) return;
+      setSubTracks((prev) => mergeOnlineSubs(prev, list));
+    };
+    (async () => {
+      if (direct) {
+        const ts = await torrentSubs(direct);
+        if (live) setSubTracks(mergeOnlineSubs(null, ts));
+        return;
+      }
+      let hash: string | null = null, size: number | null = null;
+      if (!current.isHls) {
+        try {
+          // Never stall online subtitles for 20 s waiting for a range hash; cap at 1.5 s.
+          const r = await Promise.race([
+            api(`/api/hash?url=${encodeURIComponent(current.url!)}`).then((x) => x.json()),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+          ]);
+          if (r) { hash = r.hash; size = r.size; }
+        } catch { /* no hash: subtitles by title/id */ }
+      }
+      if (!live) return;
+      const fn = current.filename || englishTitle || undefined;
+      const jobs: Promise<SubtitleTrack[]>[] = [
+        getSubtitles(type, imdbVideoId, { hash, size, filename: fn }).catch(() => [] as SubtitleTrack[]),
+      ];
+      if (videoId !== imdbVideoId) {
+        jobs.push(getSubtitles(type, videoId, { hash, size, filename: fn }).catch(() => [] as SubtitleTrack[]));
+      }
+      if (imdbId) {
+        jobs.push(fetchWizdomSubs(imdbId, type === 'series' ? seasonNum : undefined, type === 'series' ? epNum : undefined));
+      }
+      if (current.torrentId) {
+        jobs.push(torrentSubs({ url: current.url!, name: current.filename || '', torrentId: current.torrentId }));
+      }
+      // Publish each fast source immediately as it resolves so subtitles show without waiting for slow addons.
+      const collected: SubtitleTrack[] = [];
+      await Promise.all(jobs.map((p) => p.then((res) => {
+        collected.push(...res);
+        push(res);
+      })));
+      if (!live) return;
+      const hasHe = collected.some((s) => s.lang === 'heb');
+      const hasEn = collected.some((s) => s.lang === 'eng');
+      if ((!hasHe || !hasEn) && imdbVideoId.startsWith('tt')) {
+        const os = await fetchOpenSubtitlesV3(type, imdbVideoId);
+        push(os);
+      }
+      if (live) setSubTracks((prev) => prev || []);
+    })();
+    return () => { live = false; };
+  }, [current?.url, videoId, imdbVideoId, imdbId, type, seasonNum, epNum, direct]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // For anime films, ALSO search online subtitles by English title (Ktuvit/Wizdom/OpenSubtitles).
+  useEffect(() => {
+    if (!current?.url || direct || type !== 'movie' || !englishTitle) return;
+    if (!anime && origLang !== 'ja') return;
+    let live = true;
+    const push = (list: SubtitleTrack[]) => {
+      if (!live || !list.length) return;
+      setSubTracks((prev) => mergeOnlineSubs(prev, list));
+    };
+    (async () => {
+      const jobs: Promise<void>[] = [];
+      // Query installed subtitle addons (Ktuvit/Wizdom/OpenSubtitles) explicitly with the English title.
+      jobs.push(
+        getSubtitles('movie', imdbVideoId, { filename: englishTitle })
+          .then(push)
+          .catch(() => {}),
+      );
+      // Search Wizdom by English title (catches anime films / compilation specials with alternate IMDb ids).
+      jobs.push(
+        fetchWizdomImdbByTitle(englishTitle, meta?.year).then(async (ids) => {
+          if (!live || !ids.length) return;
+          const extraIds = ids.filter((x) => x !== imdbId);
+          for (const alt of extraIds) {
+            if (!live) return;
+            const [wz, addonSubs, os] = await Promise.all([
+              fetchWizdomSubs(alt),
+              getSubtitles('movie', alt, { filename: englishTitle }).catch(() => [] as SubtitleTrack[]),
+              fetchOpenSubtitlesV3('movie', alt),
+            ]);
+            push([...wz, ...addonSubs, ...os]);
+          }
+        }).catch(() => {}),
+      );
+      // If the film had no IMDb id on meta, resolve via Cinemeta English search and fetch subtitles for it.
+      if (!imdbId) {
+        jobs.push(
+          cinemetaSearch(englishTitle).then(async (items) => {
+            if (!live) return;
+            const hit = items.find((it) => it.type === 'movie' && it.imdbId && titlesClose(englishTitle, it.name));
+            if (!hit?.imdbId) return;
+            const [wz, addonSubs, os] = await Promise.all([
+              fetchWizdomSubs(hit.imdbId),
+              getSubtitles('movie', hit.imdbId, { filename: englishTitle }).catch(() => [] as SubtitleTrack[]),
+              fetchOpenSubtitlesV3('movie', hit.imdbId),
+            ]);
+            push([...wz, ...addonSubs, ...os]);
+          }).catch(() => {}),
+        );
+      }
+      await Promise.all(jobs);
+    })();
+    return () => { live = false; };
+  }, [current?.url, direct, type, englishTitle, anime, origLang, imdbVideoId, imdbId, meta?.year]);
+
+  // Actual audio language being heard right now (never lies based on a saved pref that wasn't applied).
+  const audioLang = useMemo(() => {
+    const activeTrack = audioTracks.find((a) => a.i === audioTrack) || audioTracks[audioTrack];
+    if (activeTrack) {
+      const n = normLang(activeTrack.lang, activeTrack.label);
+      if (n) return n;
+    }
+    if (current?.audio === 'dub' || (current?.audioLangs.includes('en') && !current.audioLangs.includes('ja'))) return 'en';
+    return anime ? 'ja' : current?.audioLangs[0] || origLang || 'orig';
+  }, [anime, audioTracks, audioTrack, current, origLang]);
+
+  // Dub-matching subtitle ranking applies when English audio is a dub (original language is not English).
+  const isEnglishDubAudio = audioLang === 'en' && (
+    anime
+    || (!!origLang && origLang !== 'en')
+    || audioTracks.some((a) => !isCommentaryAudio(a) && normLang(a.lang, a.label) === 'ja')
+  );
+  const subAudioLang = isEnglishDubAudio ? 'en' : (audioLang === 'en' ? 'orig' : audioLang);
+  const subAudioLangRef = useRef(subAudioLang);
+  subAudioLangRef.current = subAudioLang;
+
+  const chooseSub = useCallback((s: SubtitleTrack | null) => {
+    manualSub.current = { key: current?.url || '', lang: s?.lang || 'off' };
+    setSubErr(null);
+    autoFallbackCountRef.current = 0;
+    if (s) {
+      for (const x of allSubTracks || []) if (x.lang === s.lang) failedSubsRef.current.delete(x.id);
+      failedSubsRef.current.delete(s.id);
+      setSubSel({ ...s });
+      setSubRetry((n) => n + 1);
+    } else {
+      setSubSel(null);
+    }
+    if (anime && (audioLang === 'ja' || audioLang === 'en')) {
+      setSeriesSub(id, audioLang, s ? { lang: s.lang, dub: isDubMatch(s, allSubTracks) } : { lang: 'off' });
+    }
+  }, [anime, audioLang, id, allSubTracks, current?.url]);
+
+  const autoSubKey = useRef('');
+  useEffect(() => {
+    if (!allSubTracks) return;
+    const key = (current?.url || '') + '|' + subAudioLang + '|' + (subTracks !== null ? '1' : '0') + '|' + allSubTracks.map((s) => s.id).join(',');
+    if (autoSubKey.current === key) return;
+    autoSubKey.current = key;
+    autoFallbackCountRef.current = 0;
+    const usable = allSubTracks.filter((s) => !failedSubsRef.current.has(s.id) && !sparseSubsRef.current.has(s.id));
+    const manualLang = manualSub.current && manualSub.current.key === current?.url ? manualSub.current.lang : undefined;
+    const saved = anime && (audioLang === 'ja' || audioLang === 'en') ? getState().seriesPrefs[id]?.subs?.[audioLang] : undefined;
+    const picked = pickImmediateSub(usable, {
+      audio: subAudioLang,
+      anime,
+      saved,
+      preferred: settings.preferredSub,
+      uiLang: lang,
+      manualLang,
+      allowEmbedded: subTracks !== null,
+    });
+    const cur = subSelRef.current;
+    // Keep already-working online subtitles in the same language instead of flickering when more tracks arrive.
+    if (cur && picked && !cur.embedded && !picked.embedded && cur.lang === picked.lang
+      && cueLanguage.current === cur.lang && !failedSubsRef.current.has(cur.id) && !sparseSubsRef.current.has(cur.id)) {
+      return;
+    }
+    // Keep already-working embedded dub track when online tracks merge later.
+    if (cur && cur.embedded && picked && cur.lang === picked.lang
+      && shouldSwitchToEmbedded(picked, cur, subAudioLang, usable, settings.preferredSub)
+      && cueLanguage.current === cur.lang && !failedSubsRef.current.has(cur.id) && !sparseSubsRef.current.has(cur.id)) {
+      return;
+    }
+    if (picked || subTracks !== null) setSubSel(picked);
+  }, [allSubTracks, subTracks, audioLang, subAudioLang]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Background embedded extraction: ONLY when embedded is a better match (dub case, or embedded Hebrew when online lacked Hebrew).
+  useEffect(() => {
+    if (!subSel || subSel.embedded || subSel.id === 'local' || !embeddedSubs.length || !allSubTracks?.length) return;
+    const manualLang = manualSub.current && manualSub.current.key === current?.url ? manualSub.current.lang : undefined;
+    if (manualLang === 'off') return;
+    const wantedLang = manualLang === 'heb' || manualLang === 'eng' ? manualLang : settings.preferredSub;
+    const embCandidates = orderSubs(
+      embeddedSubs.filter((x) => !failedSubsRef.current.has(x.id) && !sparseSubsRef.current.has(x.id) && !isSignsSub(x)),
+      subAudioLang,
+    );
+    const bestEmb = embCandidates.find((cand) => shouldSwitchToEmbedded(subSel, cand, subAudioLang, allSubTracks, wantedLang));
+    if (!bestEmb) return;
+
+    const cached = embeddedCuesCacheRef.current.get(bestEmb.url);
+    if (cached && cached.length) {
+      setSubSel({ ...bestEmb });
+      return;
+    }
+
+    let live = true;
+    const abort = new AbortController();
+    streamEmbeddedVtt(bestEmb.url, bestEmb.lang, abort.signal, () => {}).then((finalCues) => {
+      if (!live) return;
+      const effDur = getEffDuration();
+      if (isSparseSub(finalCues.length, effDur)) {
+        sparseSubsRef.current.add(bestEmb.id);
+        setEmbeddedSubs((list) => list.map((x) => (x.id === bestEmb.id ? { ...x, forced: true } : x)));
+        return;
+      }
+      embeddedCuesCacheRef.current.set(bestEmb.url, finalCues);
+      // Primary effect reads embeddedCuesCacheRef immediately with zero restart.
+      setSubSel({ ...bestEmb });
+    }).catch(() => {
+      if (!live) return;
+      failedSubsRef.current.add(bestEmb.id);
+    });
+
+    return () => { live = false; abort.abort(); };
+  }, [subSel?.id, subSel?.embedded, embeddedSubs, allSubTracks, subAudioLang, settings.preferredSub, current?.url, getEffDuration]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Fetch cues for the selected subtitle track (online JSON or streaming progressive WebVTT); auto-fallback on error/sparse.
+  useEffect(() => {
+    if (!subSel || cueLanguage.current !== subSel.lang) setCues([]);
+    setSyncNote(null);
+    if (!subSel) { setSubErr(null); return; }
+    let live = true; const abort = new AbortController();
+    setSubErr(null);
+    if (subSel.id === 'local') { cueLanguage.current = subSel.lang; setCues(localCues.current); return () => { live = false; abort.abort(); }; }
+
+    if (subSel.embedded) {
+      const cached = embeddedCuesCacheRef.current.get(subSel.url);
+      if (cached && cached.length) {
+        cueLanguage.current = subSel.lang;
+        setCues(cached);
+        return () => { live = false; abort.abort(); };
+      }
+    }
+
+    const fetchOnlineCues = async (track: SubtitleTrack, signal: AbortSignal): Promise<Cue[]> => {
+      const path = `/api/subtitle?url=${encodeURIComponent(track.url)}&lang=${track.lang}`;
+      const r = await (runMode === 'server' ? fetch(path, { signal }) : api(path));
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      const list = Array.isArray(j?.cues) ? (j.cues as Cue[]) : [];
+      if (!list.length) throw new Error('empty cues');
+      return list;
+    };
+    const loadOnline = async (track: SubtitleTrack): Promise<Cue[]> => {
+      const request = new AbortController();
+      const stop = () => request.abort();
+      abort.signal.addEventListener('abort', stop, { once: true });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          fetchOnlineCues(track, request.signal),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => { request.abort(); reject(new Error('subtitle timeout')); }, 12000); }),
+        ]);
+      } finally { clearTimeout(timer); abort.signal.removeEventListener('abort', stop); }
+    };
+
+    const run = subSel.embedded
+      ? streamEmbeddedVtt(subSel.url, subSel.lang, abort.signal, (partial) => {
+          if (!live) return;
+          setSubErr(null);
+          cueLanguage.current = subSel.lang;
+          setCues(partial);
+        })
+      : loadOnline(subSel);
+
+    run.then(async (mine) => {
+      if (!live) return;
+      const effDur = getEffDuration();
+      if (subSel.id !== 'local' && isSparseSub(mine.length, effDur)) {
+        const remaining = orderSubs(
+          (allSubTracksRef.current || []).filter(
+            (x) => x.lang === subSel.lang && x.id !== subSel.id && !failedSubsRef.current.has(x.id) && !sparseSubsRef.current.has(x.id),
+          ),
+          subAudioLangRef.current,
+        );
+        const nextFull = remaining.find((x) => !isSignsSub(x));
+        if (nextFull && autoFallbackCountRef.current < 5) {
+          sparseSubsRef.current.add(subSel.id);
+          if (subSel.embedded) {
+            setEmbeddedSubs((list) => list.map((x) => (x.id === subSel.id ? { ...x, forced: true } : x)));
+          } else {
+            setSubTracks((list) => (list ? list.map((x) => (x.id === subSel.id ? { ...x, forced: true } : x)) : list));
+          }
+          autoFallbackCountRef.current++;
+          setSubSel({ ...nextFull });
+          return;
+        }
+      }
+      if (subSel.embedded) embeddedCuesCacheRef.current.set(subSel.url, mine);
+      autoFallbackCountRef.current = 0;
+      setSubErr(null);
+      cueLanguage.current = subSel.lang;
+      setCues(mine);
+      if (subSel.synced) return;
+      const ref = (allSubTracksRef.current || []).find((x) => !x.embedded && x.synced && !isSignsSub(x) && x.id !== subSel.id && !failedSubsRef.current.has(x.id) && !sparseSubsRef.current.has(x.id));
+      if (!ref) return;
+      const refCues = await loadOnline(ref).catch(() => [] as Cue[]);
+      if (!live || !refCues.length) return;
+      const a = align(mine, refCues);
+      if (worthApplying(a, mine, refCues)) {
+        setCues(applyAlignment(mine, a));
+        setSyncNote({ offset: a.offset, ratio: a.ratio });
+      }
+    }).catch(() => {
+      if (!live) return;
+      failedSubsRef.current.add(subSel.id);
+      const sameLang = orderSubs(
+        (allSubTracksRef.current || []).filter((x) => x.lang === subSel.lang && !sparseSubsRef.current.has(x.id)),
+        subAudioLangRef.current,
+      );
+      const fallback = autoFallbackCountRef.current < 5
+        ? sameLang.find((x) => x.id !== subSel.id && !failedSubsRef.current.has(x.id))
+        : undefined;
+      if (fallback) {
+        autoFallbackCountRef.current++;
+        setSubSel({ ...fallback });
+      } else {
+        setSubErr(t('subLoadFailed'));
+      }
+    });
+
+    return () => { live = false; abort.abort(); };
+  }, [subSel, subRetry]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { localStorage.setItem('marquee-sync-' + videoId, String(offset)); }, [offset, videoId]);
+
+  // ---------- progress ----------
+  const save = useCallback(() => {
+    const el = video.current;
+    if (!el || !meta || sourcePending.current !== null) return;
+    capturePlayedRanges();
+    const pos = getRealTime();
+    const effDur = getEffDuration();
+    if (!effDur || !isFinite(effDur) || pos < 5) return;
+    if (direct) {
+      if (direct.torrentId) {
+        saveProgress({
+          id: direct.torrentId,
+          file: Number(new URL(direct.url).searchParams.get('f') || 0),
+          name: direct.name,
+          position: pos,
+          duration: effDur,
+          at: Date.now(),
+        });
+      }
+      savedAt.current = Date.now();
+      return;
+    }
+    recordProgress({
+      item: meta,
+      videoId,
+      season: seasonNum,
+      episode: epNum,
+      epTitle: episode?.title,
+      epThumb: episode?.thumbnail,
+      position: pos,
+      duration: effDur,
+      runtimeSec: metaRuntimeRef.current || probedDurRef.current || undefined,
+      playedRanges: playedRangesRef.current,
+    });
+    savedAt.current = Date.now();
+  }, [meta, videoId, seasonNum, epNum, episode, direct, capturePlayedRanges, getRealTime, getEffDuration]);
+
+  useEffect(() => {
+    const on = () => save();
+    window.addEventListener('beforeunload', on);
+    return () => { window.removeEventListener('beforeunload', on); save(); };
+  }, [save]);
+
+  // ---------- watch together ----------
+  const party = useParty();
+  const remoteUntil = useRef(0);
+  const shareState = useCallback(() => {
+    const el = video.current;
+    if (!el || sourcePending.current !== null || getParty().status !== 'open' || Date.now() < remoteUntil.current) return;
+    broadcast({ k: 'state', playing: !el.paused, time: getRealTime(), videoId, by: partyName() });
+  }, [videoId, getRealTime]);
+
+  useEffect(() => {
+    if (party.status === 'open' && meta && !direct) broadcast({ k: 'title', type, id, videoId, name: meta.name });
+  }, [party.status, party.people.length, meta, type, id, videoId, direct]);
+
+  useEffect(() => onPartyMessage((m) => {
+    const el = video.current;
+    if (!el || m.k !== 'state' || m.videoId !== videoId) return;
+    remoteUntil.current = Date.now() + 900;
+    if (Math.abs(getRealTime() - m.time) > 1.5) seekTo(m.time, true);
+    if (m.playing && el.paused) el.play().catch(() => {});
+    if (!m.playing && !el.paused) { el.pause(); toast(`${m.by} ${t('partyPaused')}`); }
+  }), [videoId, t, getRealTime, seekTo]);
+
+  useEffect(() => {
+    if (party.status !== 'open' || party.role !== 'host') return;
+    const timer = setInterval(() => { const el = video.current; if (el && !el.paused) shareState(); }, 5000);
+    return () => clearInterval(timer);
+  }, [party.status, party.role, shareState]);
+
+  // ---------- idle controls ----------
+  const idleTimer = useRef<ReturnType<typeof setTimeout>>();
+  const poke = useCallback(() => {
+    setIdle(false);
+    clearTimeout(idleTimer.current);
+    idleTimer.current = setTimeout(() => setIdle(true), 3200);
+  }, []);
+  useEffect(() => { poke(); return () => clearTimeout(idleTimer.current); }, [poke]);
+  useEffect(() => { if (!playing || menu) { setIdle(false); clearTimeout(idleTimer.current); } else poke(); }, [playing, menu, poke]);
+
+  // ---------- actions ----------
+  const togglePlay = useCallback(() => {
+    const el = video.current;
+    if (!el) return;
+    if (el.paused) { el.play().catch(() => {}); setFlash('play'); } else { el.pause(); setFlash('pause'); }
+    setTimeout(() => setFlash(null), 500);
+  }, []);
+
+  const seekBy = useCallback((d: number) => {
+    const base = pendingSeekRef.current ?? getRealTime();
+    seekTo(base + d, !remuxRef.current.active);
+    poke();
+  }, [getRealTime, seekTo, poke]);
+
+  const toggleFs = useCallback(() => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else wrap.current?.requestFullscreen().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const on = () => setFs(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', on);
+    return () => document.removeEventListener('fullscreenchange', on);
+  }, []);
+  useEffect(() => {
+    const el = video.current;
+    if (!el) return;
+    el.volume = volume; el.muted = muted;
+    localStorage.setItem('marquee-vol', String(volume));
+  }, [volume, muted]);
+  useEffect(() => { if (video.current) video.current.playbackRate = rate; }, [rate]);
+
+  const switchStream = (s: StreamInfo) => {
+    if (!s.url) { setMenu(null); return; }
+    clearTimeout(debridTimerRef.current);
+    debridSleepingRef.current = false;
+    debridCandidateRef.current = null;
+    debridSinceRef.current = 0;
+    placeholderHitRef.current = false;
+    setDebridPreparing(false);
+    setSourcesOpen(false);
+    setFatal(false);
+    if (s.url === current?.url && !fatal) { setMenu(null); return; }
+    capturePlayedRanges();
+    if (s.quality) targetQuality.current = s.quality;
+    if (streams) {
+      setStreams(rankStreams(streams, {
+        audio: anime ? seriesAudio(id) : undefined,
+        quality: targetQuality.current,
+        hasFfmpeg: ffmpegOkRef.current,
+      }));
+    }
+    startAt.current = getRealTime();
+    save();
+    setCurrent(s);
+    if (s.url === current?.url) setRetryNonce((n) => n + 1);
+    setMenu(null);
+  };
+
+  // a film in a series: the next film, offered near the end like a next episode
+  const [nextFilm, setNextFilm] = useState<FItem | null>(null);
+  const [filmOpen, setFilmOpen] = useState(false);
+  useEffect(() => {
+    setNextFilm(null); setFilmOpen(false);
+    const tt = meta?.imdbId || (id.startsWith('tt') ? id : '');
+    if (type !== 'movie' || !tt) return;
+    let live = true;
+    getFranchise(tt, 'movie').then((f) => live && setNextFilm(f.next)).catch(() => {});
+    return () => { live = false; };
+  }, [type, id, meta?.imdbId]);
+
+  const goNextFilm = useCallback(() => {
+    if (!nextFilm) return;
+    save();
+    navigate(watchHref('movie', nextFilm.imdb, nextFilm.imdb), true);
+  }, [nextFilm, save]);
+
+  const goNext = useCallback(() => {
+    if (!nextEp) return;
+    save();
+    navigate(watchHref(type, id, nextEp.id), true);
+  }, [nextEp, save, type, id]);
+
+  const leave = useCallback(() => {
+    save();
+    // back always lands on the title's page (to pick another episode), not wherever the history happens to lead
+    if (direct) { if (history.length > 1) back(); else navigate('/', true); }
+    else navigate(titleHref(type, id), true);
+  }, [save, type, id, direct]);
+
+  // Single persistent keydown listener delegating to latest handler ref (no listener churn).
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    if (['INPUT', 'SELECT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
+    const k = e.key.toLowerCase();
+    if (k === ' ' || k === 'k' || (k === 'enter' && !menu && !(e.target as HTMLElement)?.closest?.('button'))) { e.preventDefault(); togglePlay(); }
+    else if (k === 'mediaplaypause') togglePlay();
+    else if (k === 'arrowright') seekBy(10);
+    else if (k === 'arrowleft') seekBy(-10);
+    else if (k === 'arrowup') { e.preventDefault(); setVolume((v) => Math.min(1, v + 0.1)); setMuted(false); }
+    else if (k === 'arrowdown') { e.preventDefault(); setVolume((v) => Math.max(0, v - 0.1)); }
+    else if (k === 'f') toggleFs();
+    else if (k === 'm') setMuted((m) => !m);
+    else if (k === 'c') {
+      const pref = settings.preferredSub === 'off' ? null : settings.preferredSub;
+      const pool = allSubTracks || [];
+      const pick = (pref && orderSubs(pool.filter((x) => x.lang === pref), subAudioLang)[0]) || orderSubs(pool, subAudioLang)[0] || null;
+      chooseSub(subSel ? null : pick);
+    }
+    else if (k === 'g') {
+      const next = Math.round((offset - 0.25) * 100) / 100;
+      setOffset(next);
+      flashOsd(`${t('subSync')} ${next > 0 ? '+' : ''}${next.toFixed(2)}s`);
+    }
+    else if (k === 'h') {
+      const next = Math.round((offset + 0.25) * 100) / 100;
+      setOffset(next);
+      flashOsd(`${t('subSync')} ${next > 0 ? '+' : ''}${next.toFixed(2)}s`);
+    }
+    else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === '+' || e.key === '=')) {
+      e.preventDefault();
+      const next = Math.min(1.8, Math.round((settings.subtitleSize + 0.05) * 100) / 100);
+      updateSettings({ subtitleSize: next });
+      flashOsd(`${t('subSize')} ${Math.round(next * 100)}%`);
+    }
+    else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === '-' || e.key === '_')) {
+      e.preventDefault();
+      const next = Math.max(0.5, Math.round((settings.subtitleSize - 0.05) * 100) / 100);
+      updateSettings({ subtitleSize: next });
+      flashOsd(`${t('subSize')} ${Math.round(next * 100)}%`);
+    }
+    else if (k === 'n') goNext();
+    else if (k === 'escape') { if (menu) setMenu(null); else if (!document.fullscreenElement) leave(); }
+    poke();
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // ---------- derived ----------
+  const qualities = useMemo(() => {
+    if (!streams || !current) return [];
+    const sameAudio = streams.filter((s) => s.url && (!anime || s.audioLangs.join() === current.audioLangs.join() || s.audio === current.audio));
+    const pool = sameAudio.length ? sameAudio : streams;
+    const by = new Map<number, StreamInfo>();
+    for (const s of pool) if (!by.has(s.quality)) by.set(s.quality, s);
+    return [...by.entries()].sort((a, b) => b[0] - a[0]).map(([q, s]) => ({ q, s }));
+  }, [streams, current, anime]);
+
+  // Source-switch fallback for anime ONLY when internal multi-track switching is unavailable.
+  const altAudio = useMemo(() => {
+    if (!anime || !streams || !current || audioTracks.length > 1) return [];
+    const opts: { key: 'ja' | 'en'; s: StreamInfo }[] = [];
+    for (const key of ['ja', 'en'] as const) {
+      const candidates = streams.filter((s) => s.url && s.audioLangs.includes(key));
+      // Without internal track selection (no ffmpeg/native tracks), prefer single-language dub for 'en'
+      // because a dual-audio file plays its default Japanese track 0.
+      const exact = key === 'en'
+        ? candidates.filter((s) => s.audio === 'dub')
+        : candidates.filter((s) => s.audio === 'original');
+      const pool = exact.length ? exact : candidates;
+      const sameQ = pool.find((s) => s.quality === current.quality) || pool[0];
+      if (sameQ) opts.push({ key, s: sameQ });
+    }
+    // Never offer two choices that resolve to the exact same stream URL.
+    if (opts.length === 2 && opts[0].s.url === opts[1].s.url) return [];
+    return opts;
+  }, [anime, streams, current, audioTracks.length]);
+
+  // Check next-episode / next-film prompts directly on timeupdate (no per-tick React state).
+  const checkEndPrompts = useCallback(() => {
+    const d = getEffDuration();
+    if (!d) return;
+    const rem = d - getRealTime();
+    if (nextEp && settings.autoplayNext && d > 120 && rem < 30 && rem > 0 && !nextOpen) {
+      setNextCountdown(Math.max(1, rem));
+      setNextOpen(true);
+    } else if (rem > 40 && nextOpen) {
+      setNextOpen(false);
+    }
+    const tail = Math.min(480, Math.max(120, d * 0.04));
+    if (nextFilm && d > 1200 && rem < tail && rem > 0 && !filmOpen) setFilmOpen(true);
+    else if (rem > tail + 30 && filmOpen) setFilmOpen(false);
+  }, [getEffDuration, getRealTime, nextEp, nextFilm, nextOpen, filmOpen, settings.autoplayNext]);
+
+  // Safety-net silent-audio detector for undecodable 4K audio if probe missed or timed out.
+  const checkSilentAudio = useCallback((el: HTMLVideoElement) => {
+    if (silentCheckedRef.current || !current?.url || current.isHls || remuxRef.current.active || !ffmpegOkRef.current) return;
+    if (el.paused || el.muted || el.volume === 0) return;
+    if (el.currentTime < startAt.current + 2.5) return;
+    if (probeDoneRef.current && probeAudioCountRef.current === 0) { silentCheckedRef.current = true; return; }
+    const v = el as any;
+    const hasVideo = typeof v.webkitVideoDecodedByteCount !== 'number' || v.webkitVideoDecodedByteCount > 10000;
+    const zeroAudio = typeof v.webkitAudioDecodedByteCount === 'number' && v.webkitAudioDecodedByteCount === 0 && hasVideo;
+    const mozSilent = v.mozHasAudio === false;
+    if (zeroAudio || mozSilent) {
+      silentCheckedRef.current = true;
+      toast(t('audioRemuxing'));
+      startRemux(current.url, audioTrack || 0, el.currentTime, 'codec', audioTrack || 0);
+    } else if (typeof v.webkitAudioDecodedByteCount === 'number' && v.webkitAudioDecodedByteCount > 0) {
+      silentCheckedRef.current = true;
+    }
+  }, [current?.url, current?.isHls, audioTrack, startRemux, t]);
+
+  const title = pickAppTitle({
+    lang,
+    metaName: meta?.name,
+    heName: locTitleMatch?.he,
+    enName: locTitleMatch?.en,
+    originalName: meta?.originalName,
+    searchName: meta?.searchName,
+  });
+  const loadTitle = seasonArt.name && !hasCjkOrKana(seasonArt.name) && !(lang === 'en' && hasHebrew(seasonArt.name))
+    ? seasonArt.name
+    : title;
+  const seasonPrefix = seasonArt.name && seasonArt.name !== title && !hasCjkOrKana(seasonArt.name) ? `${seasonArt.name} · ` : '';
+  const subtitle = episode
+    ? `${seasonPrefix}${t('season')} ${episode.season} · ${t('episode')} ${episode.episode}${episode.title ? ' · ' + episode.title : ''}`
+    : meta?.year || '';
+  const rtlSub = subSel?.lang === 'heb';
+  const loadBg = seasonArt.background || episode?.thumbnail || meta?.background;
+  const loadIsPoster = !!loadBg && !!seasonArt.poster && loadBg === seasonArt.poster;
+  const subBgOpacity = settings.subBackground || 0;
+
+  const settleRemux = (el: HTMLVideoElement) => {
+    if (!remuxNeedsStart.current || !el.buffered.length) return;
+    // MP4 timestamps can start at a nonzero keyframe. Normalize that origin exactly once.
+    const origin = el.buffered.start(0);
+    remuxStartRef.current = remuxRef.current.start - origin;
+    remuxNeedsStart.current = false;
+    sourcePending.current = null;
+    if (el.currentTime < origin) el.currentTime = origin + 0.001;
+    if (resumeAfterLoad.current) el.play().catch(() => {});
+  };
+
+  return (
+    <div
+      ref={wrap}
+      className={`player ${idle && playing && !subtitleDragging ? 'idle' : ''}`}
+      onMouseMove={poke}
+      onTouchStart={poke}
+      style={{
+        ['--sub-scale' as any]: settings.subtitleSize,
+        ['--sub-bottom' as any]: `${subPos}%`,
+        ['--sub-color' as any]: settings.subColor === 'yellow' ? '#ffe14d' : '#fff',
+        ['--sub-bg' as any]: subBgOpacity > 0 ? `rgba(0,0,0,${subBgOpacity})` : 'transparent',
+        ['--sub-pad' as any]: subBgOpacity > 0 ? '0.08em 0.35em' : '0',
+      }}
+    >
+      <video
+        ref={video}
+        playsInline
+        autoPlay
+        onPointerUp={(e) => {
+          if (menu) { setMenu(null); return; }
+          if (Date.now() - menuClosedAt.current < 500) return;
+          if (e.pointerType !== 'touch') { togglePlay(); return; }
+          const now = Date.now();
+          const third = e.clientX / window.innerWidth;
+          if (now - lastTap.current < 300 && (third < 0.35 || third > 0.65)) {
+            seekBy(third < 0.35 ? -10 : 10);
+            setSkipFlash(third < 0.35 ? 'back' : 'fwd');
+            setTimeout(() => setSkipFlash(null), 600);
+            lastTap.current = 0;
+            return;
+          }
+          lastTap.current = now;
+          if (idle) poke(); else setIdle(true);
+        }}
+        onDoubleClick={toggleFs}
+        onPlay={() => { setPlaying(true); shareState(); }}
+        onPause={() => { setPlaying(false); save(); shareState(); }}
+        onSeeked={() => shareState()}
+        onWaiting={() => setWaiting(true)}
+        onPlaying={(e) => {
+          if (placeholderHitRef.current) { e.currentTarget.pause(); return; }
+          settleRemux(e.currentTarget);
+          clearTimeout(debridTimerRef.current);
+          debridSleepingRef.current = false;
+          debridCandidateRef.current = null;
+          debridSinceRef.current = 0;
+          setDebridPreparing(false);
+          setWaiting(false);
+          setFirstFrame(true);
+          startedAt.current = startedAt.current || Date.now();
+        }}
+        onCanPlay={(e) => {
+          if (placeholderHitRef.current) return;
+          settleRemux(e.currentTarget);
+          setWaiting(false);
+          bumpLoad(e.currentTarget);
+        }}
+        onProgress={(e) => {
+          if (placeholderHitRef.current) return;
+          const el = e.currentTarget;
+          // Fragmented MP4 may begin after zero; enter its first buffered range once, rather than waiting for a manual seek.
+          settleRemux(el);
+          bumpLoad(el);
+        }}
+        onLoadedMetadata={(e) => {
+          const el = e.currentTarget;
+          if (!direct && current && isDebridPlaceholder({
+            duration: el.duration,
+            expectedRuntimeSec: metaRuntimeRef.current,
+            url: el.currentSrc || current.url,
+            isRemux: remuxRef.current.active,
+          })) {
+            handleDebridPlaceholder(current, el.currentSrc || current.url);
+            return;
+          }
+          bumpLoad(el);
+          syncDur();
+          refreshNativeAudio();
+          if (startAt.current && !hlsRef.current && !remuxRef.current.active && Math.abs(el.currentTime - startAt.current) > 2) {
+            el.currentTime = startAt.current;
+          }
+          if (!remuxRef.current.active && sourcePending.current !== null) {
+            el.currentTime = sourcePending.current;
+            sourcePending.current = null;
+            if (resumeAfterLoad.current) el.play().catch(() => {});
+          }
+        }}
+        onDurationChange={() => syncDur()}
+        onTimeUpdate={(e) => {
+          if (sourcePending.current !== null) return;
+          checkEndPrompts();
+          checkSilentAudio(e.currentTarget);
+          if (Date.now() - savedAt.current > 10000) save();
+        }}
+        onEnded={() => {
+          save();
+          const d = getEffDuration();
+          const nearEnd = !remuxRef.current.active || !d || getRealTime() >= d - 60;
+          if (nearEnd && nextEp && settings.autoplayNext) goNext();
+        }}
+        onError={() => onSourceError('error')}
+      />
+
+      <Reactions />
+      <SubtitleOverlay videoRef={video} cues={cues} offset={offset} rtl={rtlSub} playing={playing} getTime={getRealTime} onDragChange={setSubtitleDragging} />
+
+      <AnimatePresence>
+        {!sourcesOpen && ((!fatal && streams?.length !== 0 && !firstFrame) || debridPreparing) ? (
+          <LoadingScreen
+            key="load"
+            name={loadTitle}
+            logo={seasonArt.logo}
+            background={loadBg}
+            isPoster={loadIsPoster}
+            torrentId={current?.torrentId}
+            phase={debridPreparing ? 'debrid' : !streams ? 'sources' : 'loading'}
+            progress={debridPreparing ? 0.35 : !streams ? 0.08 : !current ? 0.15 : loadP}
+          />
+        ) : null}
+      </AnimatePresence>
+      {firstFrame && waiting && !fatal ? <div className="pl-spinner" /> : null}
+      {osd ? <div className="pl-osd" dir="auto">{osd}</div> : null}
+
+      {streams && !streams.length && !fatal ? (
+        <div className="pl-status">
+          <div className="box">
+            {noAddons ? <IconPuzzle width={48} height={48} /> : <IconAlert width={48} height={48} />}
+            <h3>{noAddons ? t('noAddons') : torrentOnly ? `${t('foundTorrents1')} ${torrentOnly} ${t('foundTorrents2')}` : t('noStreams')}</h3>
+            <p>{noAddons ? t('addAddonHint') : torrentOnly ? t('torrentsHint') : ''}</p>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+              {noAddons ? <button className="btn btn-primary" onClick={() => navigate('/settings', true)}>{t('goSettings')}</button> : null}
+              <button className="btn btn-glass" onClick={leave}>{t('back')}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {fatal && !sourcesOpen ? (
+        <div className="pl-status">
+          <div className="box">
+            <IconAlert width={48} height={48} />
+            <h3>{t('playError')}</h3>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+              {!direct ? <button className="btn btn-primary" onClick={() => setSourcesOpen(true)}>{t('sources')}</button> : null}
+              <button className="btn btn-glass" onClick={leave}>{t('back')}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {!direct ? (
+        <SourcesSheet
+          open={sourcesOpen}
+          onClose={() => setSourcesOpen(false)}
+          type={type}
+          videoId={videoId}
+          seriesId={id}
+          title={title}
+          anime={anime}
+          originalLang={meta?.originalLanguage}
+          onPick={(s) => switchStream(s)}
+        />
+      ) : null}
+
+      <AnimatePresence>
+        {skipFlash && (
+          <motion.div className={`pl-skipflash ${skipFlash}`} initial={{ opacity: 0.9, scale: 0.8 }} animate={{ opacity: 0, scale: 1.1 }} exit={{ opacity: 0 }} transition={{ duration: 0.6 }}>
+            {skipFlash === 'back' ? <IconRewind /> : <IconForward />}
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {flash && (
+          <motion.div className="pl-center" initial={{ opacity: 0.9, scale: 0.7 }} animate={{ opacity: 0, scale: 1.3 }} exit={{ opacity: 0 }} transition={{ duration: 0.5 }}>
+            {flash === 'play' ? <IconPlay /> : <IconPause />}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <div className="pl-layer">
+        <div className="pl-top">
+          <button className="icon-btn" onClick={leave} aria-label={t('back')}>{lang === 'he' ? <IconBack style={{ transform: 'scaleX(-1)' }} /> : <IconBack />}</button>
+          <div className="titles">
+            <div className="t1">{title}</div>
+            <div className="t2">{subtitle}</div>
+          </div>
+          {current ? (
+            <span className="tag" style={{ fontSize: 12 }}>{current.qualityLabel || 'SD'}{current.hdr ? ' · ' + current.hdr : ''}</span>
+          ) : null}
+        </div>
+
+        <div className="pl-bottom" onClick={(e) => e.stopPropagation()}>
+          <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getRealTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} />
+          <div className="pl-controls">
+            <button className="icon-btn" onClick={togglePlay} aria-label={t('play')}>{playing ? <IconPause /> : <IconPlay />}</button>
+            <button className="icon-btn pl-seek" onClick={() => seekBy(-10)} aria-label="-10"><IconRewind /></button>
+            <button className="icon-btn pl-seek" onClick={() => seekBy(10)} aria-label="+10"><IconForward /></button>
+            <div className="pl-volwrap">
+              <button className="icon-btn" onClick={() => setMuted((m) => !m)} aria-label={t('mute')}>{muted || volume === 0 ? <IconMute /> : <IconVolume />}</button>
+              <input className="pl-vol" type="range" min={0} max={1} step={0.02} value={muted ? 0 : volume} onChange={(e) => { setVolume(Number(e.target.value)); setMuted(false); }} aria-label="volume" />
+            </div>
+            <TimeDisplay videoRef={video} dur={dur} idle={idle && playing} getTime={getRealTime} remuxGen={remuxGen} previewSetterRef={previewSetterRef} />
+            <div className="pl-grow" />
+            {type === 'series' && meta ? <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'episodes' ? null : 'episodes')} title={t('episodes')} aria-label={t('episodes')} aria-expanded={menu === 'episodes'}><IconStack /></button> : null}
+            {nextEp ? <button className="icon-btn" onClick={goNext} title={t('nextEpisode')} aria-label={t('nextEpisode')}><IconNext /></button> : null}
+            {current?.torrentId ? (
+              <button className="icon-btn engine-btn" data-menu-btn onClick={() => setMenu(menu === 'engine' ? null : 'engine')} title={t('engineStats')} aria-label={t('engineStats')}>
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="18" r="2.5" /><circle cx="19" cy="18" r="2.5" /><path d="M11 7.2 6.2 15.8M13 7.2l4.8 8.6M7.5 18h9" /></svg>
+              </button>
+            ) : null}
+            <button className={`icon-btn ${party.status === 'open' ? 'party-on' : ''}`} data-menu-btn onClick={() => setMenu(menu === 'party' ? null : 'party')} title={t('watchTogether')} aria-label={t('watchTogether')}>
+              <IconPeople width={24} height={24} />
+              {party.status === 'open' && party.people.length > 1 ? <span className="party-count">{party.people.length}</span> : null}
+            </button>
+            <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'subs' ? null : 'subs')} title={`${t('subtitles')} / ${t('audio')}`} aria-label={t('subtitles')}><IconSubs /></button>
+            <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'quality' ? null : 'quality')} title={t('quality')} aria-label={t('quality')}><IconHD /></button>
+            <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'speed' ? null : 'speed')} title={t('speed')} aria-label={t('speed')}><IconSpeed /></button>
+            <button className="icon-btn" onClick={toggleFs} title={t('fullscreen')} aria-label={t('fullscreen')}>{fs ? <IconExitFull /> : <IconFull />}</button>
+          </div>
+        </div>
+
+        <AnimatePresence>
+          {menu && (
+            <motion.div
+              className={`pl-menu ${menu === 'episodes' ? 'pl-episodes' : ''}`}
+              dir={lang === 'he' ? 'rtl' : 'ltr'}
+              onClick={(e) => e.stopPropagation()}
+              initial={{ opacity: 0, y: 16, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 10, scale: 0.98 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+            >
+              {menu === 'episodes' && meta && <EpisodePanel meta={meta} videoId={videoId} season={seasonNum ?? 1} onClose={() => setMenu(null)} onChoose={(ep) => {
+                save(); setMenu(null);
+                if (ep.id !== videoId) navigate(watchHref(type, id, ep.id), true);
+              }} />}
+              {menu === 'subs' && (
+                <>
+                  {(altAudio.length > 1 || audioMenu.length > 0) && <h4>{t('audio')}</h4>}
+                  {audioMenu.length > 0 ? audioMenu.map((a) => {
+                    const activeObj = audioTracks.find((x) => x.i === audioTrack);
+                    const activeCode = (activeObj && normLang(activeObj.lang, activeObj.label)) || normLang(origLang);
+                    const itemCode = normLang(a.lang, a.label) || normLang(origLang);
+                    const checked = activeCode ? activeCode === itemCode : a.i === audioTrack;
+                    return (
+                      <button key={a.i} className="pl-opt" onClick={() => selectAudioTrack(a)}>
+                        <span className="ck">{checked ? <IconCheck /> : null}</span>
+                        <span className="grow">{langName(a.lang, a.label, t, origLang)}</span>
+                      </button>
+                    );
+                  }) : altAudio.length > 1 ? altAudio.map((a) => {
+                    // Checkmark reflects what is actually playing (dual-audio without internal switching plays JA track 0).
+                    const on = audioLang === a.key;
+                    return (
+                      <button key={a.key} className="pl-opt" onClick={() => { setSeriesAudio(id, a.key); autoSubKey.current = ''; switchStream(a.s); }}>
+                        <span className="ck">{on ? <IconCheck /> : null}</span>
+                        <span className="grow">{a.key === 'ja' ? t('japanese') : t('english')}</span>
+
+                      </button>
+                    );
+                  }) : null}
+
+                  <SubtitleMenu
+                    tracks={allSubTracks}
+                    selected={subSel}
+                    choose={chooseSub}
+                    audio={subAudioLang}
+                    anime={anime}
+                    syncNote={syncNote}
+                    subErr={subErr}
+                    offset={offset}
+                    setOffset={setOffset}
+                    size={settings.subtitleSize}
+                    setSize={(v) => updateSettings({ subtitleSize: v })}
+                    position={subPos}
+                    setPosition={setSubPos}
+                    onLocalFile={loadLocalSub}
+                  />
+                </>
+              )}
+              {menu === 'quality' && (
+                <>
+                  <h4>{t('quality')}</h4>
+                  {hlsLevels.length > 1 ? (
+                    <>
+                      <button className="pl-opt" onClick={() => { if (hlsRef.current) hlsRef.current.currentLevel = -1; setHlsLevel(-1); setMenu(null); }}>
+                        <span className="ck">{hlsLevel === -1 ? <IconCheck /> : null}</span><span className="grow">Auto</span>
+                      </button>
+                      {hlsLevels.map((l) => (
+                        <button key={l.i} className="pl-opt" onClick={() => { if (hlsRef.current) hlsRef.current.currentLevel = l.i; setHlsLevel(l.i); setMenu(null); }}>
+                          <span className="ck">{hlsLevel === l.i ? <IconCheck /> : null}</span><span className="grow">{l.height >= 2160 ? '4K' : `${l.height}p`}</span>
+                        </button>
+                      ))}
+                    </>
+                  ) : qualities.map(({ q, s }) => (
+                    <button key={q} className="pl-opt" onClick={() => switchStream(s)}>
+                      <span className="ck">{current?.quality === q ? <IconCheck /> : null}</span>
+                      <span className="grow">{q === 2160 ? '4K' : q ? `${q}p` : 'SD'}</span>
+                      <small>{[s.sizeLabel, s.hdr, s.codec, ffmpegOk === false && likelyUnsupportedAudio(s) ? t('noAudioInBrowser') : ''].filter(Boolean).join(' · ')}</small>
+                    </button>
+                  ))}
+                </>
+              )}
+              {menu === 'party' && <PartyPanel />}
+              {menu === 'engine' && current?.torrentId && (
+                <EngineStatsBridge torrentId={current.torrentId} getTime={getRealTime} dur={dur} />
+              )}
+              {menu === 'speed' && (
+                <>
+                  <h4>{t('speed')}</h4>
+                  {[0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => (
+                    <button key={r} className="pl-opt" onClick={() => { setRate(r); setMenu(null); }}>
+                      <span className="ck">{rate === r ? <IconCheck /> : null}</span><span className="grow" dir="ltr" style={{ textAlign: 'start' }}>{r}×</span>
+                    </button>
+                  ))}
+                </>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      <AnimatePresence>
+        {filmOpen && nextFilm && (
+          <motion.div className="pl-next" initial={{ opacity: 0, x: 40 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 40 }} transition={{ type: 'spring', stiffness: 300, damping: 30 }}>
+            <img src={`https://images.metahub.space/background/medium/${nextFilm.imdb}/img`} alt="" onError={(e) => ((e.target as HTMLImageElement).style.display = 'none')} />
+            <div className="in">
+              <div className="muted" style={{ fontSize: 12.5 }}>{t('nextInSeries')}</div>
+              <div style={{ fontWeight: 700, marginBottom: 10 }} dir="auto">{fItemName(nextFilm, lang)}{nextFilm.year ? ` (${nextFilm.year})` : ''}</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn btn-primary btn-sm" onClick={goNextFilm}><IconPlay />{t('play')}</button>
+                <button className="btn btn-glass btn-sm" onClick={() => setFilmOpen(false)}>{t('back')}</button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {nextOpen && nextEp && (
+          <motion.div className="pl-next" initial={{ opacity: 0, x: 40 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 40 }} transition={{ type: 'spring', stiffness: 300, damping: 30 }}>
+            {nextEp.thumbnail ? <img src={nextEp.thumbnail} alt="" /> : null}
+            <motion.div className="bar" initial={{ scaleX: 0 }} animate={{ scaleX: 1 }} transition={{ duration: nextCountdown, ease: 'linear' }} />
+            <div className="in">
+              <div className="muted" style={{ fontSize: 12.5 }}>{t('nextEpisode')}</div>
+              <div style={{ fontWeight: 700, marginBottom: 10 }}>{t('season')} {nextEp.season} · {t('episode')} {nextEp.episode}{nextEp.title ? ' · ' + nextEp.title : ''}</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn btn-primary btn-sm" onClick={goNext}><IconPlay />{t('play')}</button>
+                <button className="btn btn-glass btn-sm" onClick={() => setNextOpen(false)}>{t('back')}</button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/** Display only the localized language, never release or codec labels. Unnamed tracks use the title's original language. */
+function langName(code: string | undefined, label: string, t: ReturnType<typeof useT>, origLang?: string) {
+  const c = normLang(code, label) || normLang(origLang);
+  if (!c) return t('audio');
+  if (c === 'ja') return t('japanese');
+  if (c === 'en') return t('english');
+  if (c === 'he') return t('hebrew');
+  try {
+    const name = new Intl.DisplayNames([document.documentElement.lang || 'he'], { type: 'language' }).of(c);
+    if (name && name !== c) return name;
+  } catch { /* unknown code */ }
+  return label || code || c;
+}
+
+/** The subtitle files inside a torrent, as tracks (language from the file name: .he. / .heb. / .en. …). */
+async function torrentSubs(direct: DirectPlay): Promise<SubtitleTrack[]> {
+  if (!direct.torrentId) return [];
+  try {
+    const list: { i: number; name: string }[] = await fetch(`./api/torrent/subs/${direct.torrentId}`).then((r) => r.json());
+    if (!Array.isArray(list)) return [];
+    const langOf = (n: string) => /[._ -](he|heb|hebrew)[._ -]/i.test(n) ? 'heb' : /[._ -](en|eng|english)[._ -]/i.test(n) ? 'eng' : '';
+    return list
+      .map((f) => ({ id: 'tsub-' + f.i, lang: langOf(f.name), url: new URL(`./api/torrent/stream/${direct.torrentId}?f=${f.i}`, location.href).href, label: f.name, synced: true, score: 50 }))
+      .filter((s) => s.lang) as SubtitleTrack[];
+  } catch {
+    return [];
+  }
+}

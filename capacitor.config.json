@@ -1,0 +1,15 @@
+{
+  "appId": "app.marquee.player",
+  "appName": "Marquee",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#07070b"
+  },
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "CapacitorHttp": { "enabled": false }
+  }
+}

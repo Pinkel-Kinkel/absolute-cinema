@@ -1,0 +1,25 @@
+# personal data and local state — never published
+data/
+.team/
+*.log
+.env
+.env.*
+
+# dependencies and build output
+node_modules/
+dist/
+release/
+electron/core/
+
+# Android build files and the machine-specific SDK path
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/.idea/
+android/capacitor-cordova-android-plugins/build/
+
+# desktop app build output (the WebView2 DLLs in desktop/bin stay, the build needs them)
+desktop/bin/*.exe
+desktop/bin/*.pdb
+desktop/node/

@@ -1,0 +1,359 @@
+/* Bigger browse rows (item 35) & Netflix/YouTube-style hover preview panel (item 37) */
+
+/* ---------- bigger poster & continue-watching rows ---------- */
+.browse-rows {
+  gap: 40px;
+}
+
+.row {
+  --row-card-w: clamp(204px, 15.5vw, 260px);
+  --row-wcard-w: clamp(300px, 26vw, 448px);
+}
+
+.row .row-head {
+  margin-bottom: 14px;
+}
+
+.row .row-title {
+  font-size: clamp(19px, 1.6vw, 24px);
+}
+
+.row .row-track {
+  gap: clamp(12px, 1vw, 18px);
+  padding: 16px var(--gutter) 24px;
+  margin: -16px 0 -24px;
+}
+
+.row .row-arrow {
+  top: 40px;
+}
+
+.row .card {
+  width: var(--row-card-w);
+}
+
+.row .card-inner {
+  border-radius: 14px;
+}
+
+.row .card-label {
+  margin-top: 10px;
+  font-size: 14.5px;
+}
+
+.row .card-year {
+  font-size: 12.5px;
+}
+
+.row .wcard {
+  width: var(--row-wcard-w);
+}
+
+.row .wcard-inner {
+  border-radius: 14px;
+}
+
+.row .wcard-play {
+  width: 60px;
+  height: 60px;
+}
+
+.row .wcard-play svg {
+  width: 26px;
+  height: 26px;
+}
+
+.row .wcard-text {
+  inset: auto 14px 18px 14px;
+}
+
+.row .wcard-title {
+  font-size: 16.5px;
+}
+
+.row .wcard-sub {
+  font-size: 13px;
+}
+
+@media (max-width: 760px) {
+  .browse-rows {
+    gap: 30px;
+  }
+  .row {
+    --row-card-w: clamp(148px, 41vw, 196px);
+    --row-wcard-w: clamp(250px, 74vw, 320px);
+  }
+  .row .card-label {
+    font-size: 13.5px;
+  }
+  .row .wcard-title {
+    font-size: 15px;
+  }
+}
+
+/* Keep the underlying card steady while the expanded hover preview sits above it */
+.card.card-preview-open .card-shine {
+  opacity: 0;
+}
+
+/* ---------- hover preview panel ---------- */
+.hp-panel {
+  position: fixed;
+  z-index: 60;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #13131c;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 28px 74px rgba(0, 0, 0, 0.8),
+    0 8px 24px rgba(0, 0, 0, 0.55);
+  color: var(--text);
+  user-select: none;
+  will-change: transform, opacity;
+}
+
+.hp-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: #0a0a10;
+  cursor: pointer;
+}
+
+.hp-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+}
+
+.hp-backdrop.is-poster {
+  object-position: center 20%;
+}
+
+.hp-backdrop.zoom {
+  animation: hpKenBurns 14s ease-out forwards;
+  will-change: transform;
+}
+
+@keyframes hpKenBurns {
+  from { transform: scale(1); }
+  to { transform: scale(1.12); }
+}
+
+.hp-video-wrap {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.45s var(--ease);
+}
+
+.hp-video-wrap.ready {
+  opacity: 1;
+}
+
+/* Overscan hides YouTube's top title bar and black letterbox bars cleanly */
+.hp-video {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 118%;
+  height: 152%;
+  transform: translate(-50%, -50%);
+  border: 0;
+  pointer-events: none;
+}
+
+.hp-shade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    to top,
+    #13131c 0%,
+    rgba(19, 19, 28, 0.52) 28%,
+    rgba(19, 19, 28, 0) 68%
+  );
+}
+
+.hp-muted {
+  position: absolute;
+  bottom: 10px;
+  inset-inline-end: 10px;
+  z-index: 2;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(10, 10, 16, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+}
+
+.hp-muted svg {
+  width: 15px;
+  height: 15px;
+}
+
+.hp-body {
+  padding: 12px 16px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  text-align: start;
+}
+
+.hp-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.hp-title:hover {
+  color: #fff;
+}
+
+.hp-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.hp-match {
+  color: var(--good);
+  font-weight: 800;
+}
+
+.hp-meta-item {
+  font-weight: 600;
+  color: #d6d6e0;
+}
+
+.hp-dot {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--faint);
+  flex: none;
+}
+
+.hp-genres {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hp-genre {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #dcdce6;
+}
+
+.hp-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 3px;
+}
+
+.hp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background 0.18s, transform 0.15s var(--ease), border-color 0.18s;
+}
+
+.hp-btn svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.hp-btn:active {
+  transform: scale(0.95);
+}
+
+.hp-btn-play {
+  background: #fff;
+  color: #0b0b0f;
+  padding: 0 16px;
+}
+
+.hp-btn-play:hover {
+  background: #e9e9ee;
+}
+
+.hp-btn-ghost {
+  background: rgba(255, 255, 255, 0.11);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+}
+
+.hp-btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.hp-btn-list.on {
+  background: rgba(61, 220, 132, 0.18);
+  border-color: rgba(61, 220, 132, 0.45);
+  color: var(--good);
+}
+
+.hp-btn-info {
+  margin-inline-start: auto;
+}
+
+/* Reduced motion: disable Ken Burns zoom and transitions */
+.hp-panel.reduced .hp-backdrop.zoom {
+  animation: none;
+}
+
+.hp-panel.reduced .hp-video-wrap {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hp-backdrop.zoom {
+    animation: none;
+  }
+  .hp-video-wrap,
+  .hp-btn {
+    transition: none;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .hp-panel {
+    display: none;
+  }
+}

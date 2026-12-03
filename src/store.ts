@@ -1,0 +1,569 @@
+import { useSyncExternalStore } from 'react';
+import type { AppState, Item, Meta, HistoryEntry, WatchLogEntry, Settings, IndexEntry, AudioLang, SubPref, Rating, ProfileMeta, ProfileData } from './types';
+import { PROFILE_PREFS } from './types.ts';
+
+let apiFn: typeof import('./api/backendClient').api | null = null;
+async function getApi() {
+  return (apiFn ??= (await import('./api/backendClient')).api);
+}
+
+export const OPENSUBTITLES_ADDON = 'https://opensubtitles-v3.strem.io/manifest.json';
+
+const defaults: AppState = {
+  settings: {
+    lang: 'he',
+    tmdbKey: '',
+    omdbKey: '',
+    mdblistKey: '',
+    addons: [OPENSUBTITLES_ADDON],
+    subtitleSize: 1,
+    preferredSub: 'heb',
+    animeAudio: 'ja',
+    autoplayNext: true,
+    defaultQuality: 1080,
+    subColor: 'white',
+    subBackground: 0,
+    reduceMotion: false,
+    appName: '',
+    appLogo: '',
+    appNameColor: 'gradient',
+    appNameFont: 'sans',
+    spotlightOn: true,
+    spotlightCatalogs: [],
+    spotlightRows: false,
+  },
+  myList: [],
+  history: {},
+  watchLog: [],
+  ratings: {},
+  items: {},
+  seriesPrefs: {},
+  profiles: [{ id: 'p1', name: 'אני', color: '#e50914' }],
+  activeProfile: 'p1',
+  otherProfiles: {},
+};
+
+let state: AppState = load();
+const listeners = new Set<() => void>();
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let serverLoaded = false;
+
+function load(): AppState {
+  try {
+    const raw = localStorage.getItem('marquee-state');
+    if (raw) return merge(JSON.parse(raw));
+  } catch { /* ignore */ }
+  return structuredClone(defaults);
+}
+
+// image.tmdb.org times out on some networks, so saved image addresses switch to the wsrv.nl proxy (see api/tmdb.ts).
+const TMDB_IMG = /https:\/\/image\.tmdb\.org\//g;
+function viaImageProxy<T>(s: T): T {
+  const text = JSON.stringify(s);
+  return text.includes('https://image.tmdb.org/') ? JSON.parse(text.replace(TMDB_IMG, 'https://wsrv.nl/?url=image.tmdb.org/')) : s;
+}
+
+function merge(saved: Partial<AppState>): AppState {
+  const s = viaImageProxy(saved);
+  const out = {
+    ...structuredClone(defaults),
+    ...s,
+    settings: { ...defaults.settings, ...(s.settings || {}) },
+  };
+  // Migrate untouched legacy default box opacity (0.42) to transparent outline-only subtitles.
+  if (out.settings.subBackground === 0.42) out.settings.subBackground = 0;
+  delete (out as any).searchIndex; // older copies kept the index here
+  return out;
+}
+
+export async function loadFromServer() {
+  try {
+    const call = await getApi();
+    const r = await call('/api/state');
+    const s = await r.json();
+    const localAt = (state as any).savedAt || 0;
+    if (s && s.settings && (s.savedAt || 0) >= localAt) {
+      state = merge(s);
+      emit(false);
+    } else {
+      serverLoaded = true;
+      flush(); // first run, or this browser has newer changes: put them on disk
+    }
+  } catch { /* server not reachable: localStorage only */ }
+  serverLoaded = true;
+}
+
+let dirty = false;
+let localDirty = false;
+let localIdleId = 0;
+function writeLocal() {
+  localDirty = false;
+  try { localStorage.setItem('marquee-state', JSON.stringify(state)); } catch { /* full */ }
+}
+function flush() {
+  if (localDirty) writeLocal();
+  if (!serverLoaded || !dirty || !apiFn) return;
+  dirty = false;
+  clearTimeout(saveTimer);
+  const body = JSON.stringify(state);
+  apiFn('/api/state', { method: 'PUT', body, headers: { 'Content-Type': 'application/json' }, keepalive: body.length < 60000 }).catch(() => { dirty = true; });
+}
+if (typeof window !== 'undefined') window.addEventListener('pagehide', flush);
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+
+function persist() {
+  state = { ...state, savedAt: Date.now() } as AppState;
+  dirty = true;
+  localDirty = true;
+  if (typeof window === 'undefined') return;
+  // Defer JSON.stringify + localStorage write off the video playback frame.
+  if (!localIdleId) {
+    const ric = (window as any).requestIdleCallback as ((cb: () => void, opts?: { timeout: number }) => number) | undefined;
+    if (ric) localIdleId = ric(() => { localIdleId = 0; if (localDirty) writeLocal(); }, { timeout: 1500 });
+    else localIdleId = window.setTimeout(() => { localIdleId = 0; if (localDirty) writeLocal(); }, 50);
+  }
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flush, 600);
+}
+
+function emit(save = true) {
+  if (save) persist();
+  listeners.forEach((l) => l());
+}
+
+export function getState() { return state; }
+
+export function setState(fn: (s: AppState) => AppState) {
+  state = fn(state);
+  emit();
+}
+
+export function useStore<T>(selector: (s: AppState) => T): T {
+  return useSyncExternalStore(
+    (cb) => { listeners.add(cb); return () => listeners.delete(cb); },
+    () => selector(state),
+  );
+}
+
+// ---------- actions ----------
+export function updateSettings(patch: Partial<Settings>) {
+  setState((s) => ({ ...s, settings: { ...s.settings, ...patch } }));
+}
+
+function snapshot(item: Item): Item {
+  const { id, type, name, poster, background, year, genres, imdbRating, imdbId, tmdbId, cast, director, country, anime, logo, heArticle } = item;
+  return { id, type, name, poster, background, year, genres, imdbRating, imdbId, tmdbId, cast: cast?.slice(0, 6), director, country, anime, logo, heArticle };
+}
+
+export function rememberItem(item: Item) {
+  setState((s) => ({ ...s, items: { ...s.items, [item.id]: snapshot(item) } }));
+}
+
+export function toggleMyList(item: Item) {
+  setState((s) => {
+    const has = s.myList.some((x) => x.id === item.id);
+    return {
+      ...s,
+      myList: has ? s.myList.filter((x) => x.id !== item.id) : [snapshot(item), ...s.myList],
+      items: { ...s.items, [item.id]: snapshot(item) },
+    };
+  });
+}
+
+export function rate(item: Item, value: Rating) {
+  setState((s) => {
+    const ratings = { ...s.ratings };
+    if (ratings[item.id] === value) delete ratings[item.id];
+    else ratings[item.id] = value;
+    return { ...s, ratings, items: { ...s.items, [item.id]: snapshot(item) } };
+  });
+}
+
+export function localDate(ts = Date.now()) {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export interface TimeRangesLike {
+  readonly length: number;
+  start(index: number): number;
+  end(index: number): number;
+}
+
+/** Parse a metadata runtime string ("180 min", "1h 42m", "45") into seconds. */
+export function parseRuntimeSeconds(runtime?: string | number): number {
+  if (typeof runtime === 'number') return Number.isFinite(runtime) && runtime > 0 ? runtime : 0;
+  if (!runtime || typeof runtime !== 'string') return 0;
+  const hm = /(\d+)\s*(?:h|hr|hrs|hours?|שע[׳']?)\s*(?:(\d+)\s*(?:m|min|mins|minutes?|דק[׳']?))?/i.exec(runtime);
+  if (hm) return Number(hm[1]) * 3600 + (hm[2] ? Number(hm[2]) * 60 : 0);
+  const m = /(\d+)/.exec(runtime);
+  return m && Number(m[1]) > 0 ? Number(m[1]) * 60 : 0;
+}
+
+/** Merge overlapping/adjacent [start, end] playback intervals. */
+export function mergePlayedRanges(
+  ...inputs: Array<TimeRangesLike | Array<[number, number]> | null | undefined>
+): Array<[number, number]> {
+  const raw: Array<[number, number]> = [];
+  for (const src of inputs) {
+    if (!src) continue;
+    if (Array.isArray(src)) {
+      for (const pair of src) {
+        if (!pair) continue;
+        const s = Math.max(0, pair[0]), e = pair[1];
+        if (Number.isFinite(s) && Number.isFinite(e) && e > s) raw.push([s, e]);
+      }
+    } else if (typeof src.length === 'number') {
+      for (let i = 0; i < src.length; i++) {
+        const s = Math.max(0, src.start(i)), e = src.end(i);
+        if (Number.isFinite(s) && Number.isFinite(e) && e > s) raw.push([s, e]);
+      }
+    }
+  }
+  if (!raw.length) return [];
+  raw.sort((a, b) => a[0] - b[0]);
+  const out: Array<[number, number]> = [[raw[0][0], raw[0][1]]];
+  for (let i = 1; i < raw.length; i++) {
+    const prev = out[out.length - 1];
+    if (raw[i][0] <= prev[1] + 0.5) prev[1] = Math.max(prev[1], raw[i][1]);
+    else out.push([raw[i][0], raw[i][1]]);
+  }
+  return out;
+}
+
+/** Total distinct seconds covered by played ranges. */
+export function sumPlayedRanges(
+  ranges: TimeRangesLike | Array<[number, number]> | null | undefined,
+): number {
+  let total = 0;
+  for (const [s, e] of mergePlayedRanges(ranges)) total += e - s;
+  return total;
+}
+
+const MIN_WATCH_SEC = 600; // 10 minutes
+const MIN_WATCH_RATIO = 0.2; // 20%
+const FINISHED_WATCH_RATIO = 0.7; // 70%
+const MOVIE_CREDITS_TAIL = 600; // last 10 minutes
+
+/** True only when real watched time proves the viewer actually watched the movie/episode. */
+export function isWatchFinished(args: {
+  type: Item['type'];
+  position: number;
+  duration: number;
+  watchedSec: number;
+}): boolean {
+  const { type, duration, watchedSec } = args;
+  if (!Number.isFinite(duration) || duration <= 0) return false;
+  if (!Number.isFinite(watchedSec) || watchedSec <= 0) return false;
+  const watched = Math.min(watchedSec, duration);
+  if (watched < MIN_WATCH_SEC || watched / duration < MIN_WATCH_RATIO) return false;
+  if (watched / duration >= FINISHED_WATCH_RATIO) return true;
+  if (type === 'movie' && duration > MOVIE_CREDITS_TAIL && watched >= duration - MOVIE_CREDITS_TAIL) return true;
+  return false;
+}
+
+// Per-video played ranges merged across sessions so multi-session watches still finish accurately
+// without counting seek-only peeks.
+const RANGES_KEY = 'marquee-watched-ranges';
+let watchedRangesMap: Record<string, Array<[number, number]>> = (() => {
+  try { return JSON.parse(localStorage.getItem(RANGES_KEY) || '{}') || {}; } catch { return {}; }
+})();
+function saveWatchedRanges() {
+  if (typeof window === 'undefined') return;
+  try {
+    const keys = Object.keys(watchedRangesMap);
+    if (keys.length > 200) for (const k of keys.slice(0, keys.length - 200)) delete watchedRangesMap[k];
+    localStorage.setItem(RANGES_KEY, JSON.stringify(watchedRangesMap));
+  } catch { /* ignore */ }
+}
+
+export function recordProgress(args: {
+  item: Item;
+  videoId: string;
+  season?: number;
+  episode?: number;
+  epTitle?: string;
+  epThumb?: string;
+  position: number;
+  duration: number;
+  runtimeSec?: number;
+  watchedSec?: number;
+  playedRanges?: TimeRangesLike | Array<[number, number]>;
+}) {
+  const { item, videoId, position, duration } = args;
+  const runtimeSec = args.runtimeSec ?? parseRuntimeSeconds((item as Meta).runtime);
+  const elDur = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const rtDur = Number.isFinite(runtimeSec) && runtimeSec > 0 ? runtimeSec : 0;
+  const effDuration = Math.max(elDur, rtDur);
+  if (!effDuration || !Number.isFinite(effDuration)) return;
+  const safePos = Math.max(0, Math.min(effDuration, Number.isFinite(position) ? position : 0));
+
+  let watchedSec = 0;
+  if (args.playedRanges) {
+    const merged = mergePlayedRanges(watchedRangesMap[videoId], args.playedRanges);
+    watchedRangesMap[videoId] = merged;
+    saveWatchedRanges();
+    watchedSec = sumPlayedRanges(merged);
+  }
+  if (args.watchedSec !== undefined && Number.isFinite(args.watchedSec)) {
+    watchedSec = Math.max(watchedSec, args.watchedSec);
+  }
+
+  const finished = isWatchFinished({
+    type: item.type,
+    position: safePos,
+    duration: effDuration,
+    watchedSec,
+  });
+
+  setState((s) => {
+    const prev: HistoryEntry | undefined = s.history[item.id];
+    const videos = { ...(prev?.videos || {}) };
+    const wasFinished = videos[videoId]?.finished;
+    videos[videoId] = { position: safePos, duration: effDuration, finished: finished || !!wasFinished, updatedAt: Date.now() };
+    const entry: HistoryEntry = {
+      item: snapshot(item),
+      lastVideoId: videoId,
+      season: args.season,
+      episode: args.episode,
+      epTitle: args.epTitle,
+      epThumb: args.epThumb ?? (prev?.lastVideoId === videoId ? prev.epThumb : undefined),
+      position: safePos,
+      duration: effDuration,
+      updatedAt: Date.now(),
+      finished: item.type === 'movie' ? (finished || !!wasFinished) : false,
+      videos,
+    };
+    let watchLog = s.watchLog;
+    if (finished && !wasFinished) watchLog = addLog(watchLog, item, videoId, args.season, args.episode);
+    return { ...s, history: { ...s.history, [item.id]: entry }, watchLog, items: { ...s.items, [item.id]: snapshot(item) } };
+  });
+}
+
+function addLog(log: WatchLogEntry[], item: Item, videoId: string, season?: number, episode?: number, at = Date.now()) {
+  const date = localDate(at);
+  if (log.some((e) => e.videoId === videoId && e.date === date)) return log;
+  return [...log, { date, at, itemId: item.id, videoId, type: item.type, name: item.name, poster: item.poster, season, episode }];
+}
+
+export function markWatched(item: Item, videoId: string, season?: number, episode?: number, watched = true) {
+  setState((s) => {
+    const prev = s.history[item.id];
+    const videos = { ...(prev?.videos || {}) };
+    if (watched) videos[videoId] = { position: 0, duration: 0, finished: true, updatedAt: Date.now() };
+    else delete videos[videoId];
+    const entry: HistoryEntry = prev
+      ? { ...prev, videos, finished: item.type === 'movie' ? watched : prev.finished, updatedAt: Date.now() }
+      : { item: snapshot(item), lastVideoId: videoId, season, episode, position: 0, duration: 0, updatedAt: Date.now(), finished: item.type === 'movie' && watched, videos };
+    const watchLog = watched
+      ? addLog(s.watchLog, item, videoId, season, episode)
+      : s.watchLog.filter((e) => e.videoId !== videoId);
+    return { ...s, history: { ...s.history, [item.id]: entry }, watchLog, items: { ...s.items, [item.id]: snapshot(item) } };
+  });
+}
+
+export function removeFromContinue(itemId: string) {
+  setState((s) => {
+    const h = s.history[itemId];
+    if (!h) return s;
+    return { ...s, history: { ...s.history, [itemId]: { ...h, position: 0, finished: true } } };
+  });
+}
+
+export function removeLogEntry(entry: WatchLogEntry) {
+  setState((s) => ({ ...s, watchLog: s.watchLog.filter((e) => !(e.videoId === entry.videoId && e.date === entry.date)) }));
+}
+
+// ---------- "did you mean" index: this browser only, not part of the saved state ----------
+let searchIndex: IndexEntry[] = (() => {
+  try { return JSON.parse(localStorage.getItem('marquee-index') || '[]'); } catch { return []; }
+})();
+let indexTimer: ReturnType<typeof setTimeout> | undefined;
+export function getSearchIndex() { return searchIndex; }
+
+export function addToSearchIndex(items: Item[]) {
+  const seen = new Set(searchIndex.map((e) => e.n + '|' + e.id));
+  const add: IndexEntry[] = [];
+  for (const it of items) {
+    for (const n of [it.name, it.originalName]) {
+      if (!n || seen.has(n + '|' + it.id)) continue;
+      seen.add(n + '|' + it.id);
+      add.push({ n, id: it.id, t: it.type, y: it.year, p: it.poster });
+    }
+  }
+  if (!add.length) return;
+  const arr = [...searchIndex, ...add];
+  searchIndex = arr.slice(Math.max(0, arr.length - 8000));
+  clearTimeout(indexTimer);
+  indexTimer = setTimeout(() => {
+    try { localStorage.setItem('marquee-index', JSON.stringify(searchIndex)); } catch { /* full */ }
+  }, 2000);
+}
+
+// ---------- per-series choices (audio, and anime subtitles for each audio) ----------
+const SERIES_AUDIO_KEY = 'marquee-series-audio';
+let seriesAudioMap: Record<string, string> = (() => {
+  try { return JSON.parse(localStorage.getItem(SERIES_AUDIO_KEY) || '{}') || {}; } catch { return {}; }
+})();
+
+export function setSeriesAudioLang(seriesId: string, lang: string) {
+  const norm = lang.toLowerCase().trim();
+  if (!norm) return;
+  seriesAudioMap = { ...seriesAudioMap, [seriesId]: norm };
+  try { localStorage.setItem(SERIES_AUDIO_KEY, JSON.stringify(seriesAudioMap)); } catch { /* ignore */ }
+  if (norm === 'ja' || norm === 'en') setSeriesAudio(seriesId, norm);
+}
+export function seriesAudioLang(seriesId: string): string | undefined {
+  return seriesAudioMap[seriesId] || state.seriesPrefs[seriesId]?.audio;
+}
+
+export function setSeriesAudio(seriesId: string, audio: AudioLang) {
+  seriesAudioMap = { ...seriesAudioMap, [seriesId]: audio };
+  try { localStorage.setItem(SERIES_AUDIO_KEY, JSON.stringify(seriesAudioMap)); } catch { /* ignore */ }
+  setState((s) => ({ ...s, seriesPrefs: { ...s.seriesPrefs, [seriesId]: { ...s.seriesPrefs[seriesId], audio } } }));
+}
+export function setSeriesSub(seriesId: string, audio: AudioLang, pref: SubPref) {
+  setState((s) => {
+    const cur = s.seriesPrefs[seriesId] || {};
+    return { ...s, seriesPrefs: { ...s.seriesPrefs, [seriesId]: { ...cur, subs: { ...cur.subs, [audio]: pref } } } };
+  });
+}
+export function seriesAudio(seriesId: string): AudioLang {
+  return state.seriesPrefs[seriesId]?.audio || state.settings.animeAudio;
+}
+
+// ---------- global subtitle vertical position (% from bottom, 2..30, default 8) ----------
+const SUB_POS_KEY = 'marquee-sub-pos';
+let subPos: number = (() => {
+  try {
+    const raw = localStorage.getItem(SUB_POS_KEY);
+    if (raw !== null) {
+      const v = Number(raw);
+      if (Number.isFinite(v)) return Math.max(2, Math.min(30, Math.round(v)));
+    }
+  } catch { /* ignore */ }
+  return 8;
+})();
+const subPosListeners = new Set<() => void>();
+export function getSubPos() { return subPos; }
+export function setSubPos(v: number) {
+  const next = Math.max(2, Math.min(30, Math.round(v)));
+  if (next === subPos) return;
+  subPos = next;
+  try { localStorage.setItem(SUB_POS_KEY, String(subPos)); } catch { /* ignore */ }
+  subPosListeners.forEach((l) => l());
+}
+export function useSubPos() {
+  return useSyncExternalStore(
+    (cb) => { subPosListeners.add(cb); return () => subPosListeners.delete(cb); },
+    () => subPos,
+  );
+}
+
+// ---------- imported history (Netflix / Stremio) ----------
+export interface ImportedWatch { item: Item; videoId: string; season?: number; episode?: number; at: number; finished: boolean; playable: boolean }
+
+export function applyImport(watches: ImportedWatch[], ratings: { item: Item; value: Rating }[]) {
+  setState((s) => {
+    const history = { ...s.history };
+    const items = { ...s.items };
+    const seen = new Set(s.watchLog.map((e) => e.videoId + '|' + e.date));
+    const log = [...s.watchLog];
+    for (const w of [...watches].sort((a, b) => a.at - b.at)) {
+      const snap = snapshot(w.item);
+      items[w.item.id] = items[w.item.id] || snap;
+      const prev = history[w.item.id];
+      const videos = { ...(prev?.videos || {}) };
+      if (w.playable) videos[w.videoId] = { position: 0, duration: 0, finished: w.finished || !!videos[w.videoId]?.finished, updatedAt: w.at };
+      const newer = !prev || w.at >= prev.updatedAt;
+      history[w.item.id] = {
+        item: prev?.item || snap,
+        lastVideoId: newer && w.playable ? w.videoId : prev?.lastVideoId || (w.item.type === 'movie' ? w.videoId : ''),
+        season: newer && w.playable ? w.season : prev?.season,
+        episode: newer && w.playable ? w.episode : prev?.episode,
+        position: prev?.position || 0,
+        duration: prev?.duration || 0,
+        updatedAt: Math.max(prev?.updatedAt || 0, w.at),
+        finished: w.item.type === 'movie' ? (prev?.finished || w.finished) : false,
+        videos,
+      };
+      if (w.finished) {
+        const date = localDate(w.at);
+        const k = w.videoId + '|' + date;
+        if (!seen.has(k)) {
+          seen.add(k);
+          log.push({ date, at: w.at, itemId: w.item.id, videoId: w.videoId, type: w.item.type, name: w.item.name, poster: w.item.poster, season: w.season, episode: w.episode });
+        }
+      }
+    }
+    const ratingsOut = { ...s.ratings };
+    for (const r of ratings) {
+      ratingsOut[r.item.id] = r.value;
+      items[r.item.id] = items[r.item.id] || snapshot(r.item);
+    }
+    return { ...s, history, items, watchLog: log, ratings: ratingsOut };
+  });
+}
+
+// ---------- profiles (like Netflix: one account, several people) ----------
+const PROFILE_COLORS = ['#e50914', '#2f80ed', '#f2c94c', '#27ae60', '#9b51e0', '#f2994a', '#eb5757', '#56ccf2'];
+
+function extractProfile(s: AppState): ProfileData {
+  const prefs: Record<string, unknown> = {};
+  for (const k of PROFILE_PREFS) prefs[k] = s.settings[k];
+  return { myList: s.myList, history: s.history, watchLog: s.watchLog, ratings: s.ratings, items: s.items, seriesPrefs: s.seriesPrefs, prefs };
+}
+
+export function switchProfile(id: string) {
+  setState((s) => {
+    if (id === s.activeProfile || !s.profiles.some((p) => p.id === id)) return s;
+    const others = { ...s.otherProfiles, [s.activeProfile]: extractProfile(s) };
+    const next = others[id] || { myList: [], history: {}, watchLog: [], ratings: {}, items: {}, seriesPrefs: {}, prefs: {} };
+    delete others[id];
+    return {
+      ...s,
+      myList: next.myList, history: next.history, watchLog: next.watchLog, ratings: next.ratings, items: next.items, seriesPrefs: next.seriesPrefs,
+      settings: { ...s.settings, ...next.prefs },
+      activeProfile: id,
+      otherProfiles: others,
+    };
+  });
+}
+
+export function addProfile(name: string, photo?: string, kids = false): string {
+  const id = 'p' + Date.now().toString(36);
+  setState((s) => {
+    const color = PROFILE_COLORS[s.profiles.length % PROFILE_COLORS.length];
+    const lang = s.settings.lang;
+    return {
+      ...s,
+      profiles: [...s.profiles, { id, name, color, photo, kids }],
+      otherProfiles: { ...s.otherProfiles, [id]: { myList: [], history: {}, watchLog: [], ratings: {}, items: {}, seriesPrefs: {}, prefs: { lang, preferredSub: lang === 'he' ? 'heb' : 'eng' } } },
+    };
+  });
+  return id;
+}
+
+export function updateProfile(id: string, patch: Partial<ProfileMeta>) {
+  setState((s) => ({ ...s, profiles: s.profiles.map((p) => (p.id === id ? { ...p, ...patch } : p)) }));
+}
+
+export function removeProfile(id: string) {
+  setState((s) => {
+    if (s.profiles.length < 2 || id === s.activeProfile) return s;
+    const others = { ...s.otherProfiles };
+    delete others[id];
+    return { ...s, profiles: s.profiles.filter((p) => p.id !== id), otherProfiles: others };
+  });
+}
+
+export function activeProfile(): ProfileMeta {
+  return state.profiles.find((p) => p.id === state.activeProfile) || state.profiles[0];
+}
+
+/** Clears this profile's history and diary (keeps the list and likes). */
+export function clearHistory() {
+  watchedRangesMap = {};
+  saveWatchedRanges();
+  setState((s) => ({ ...s, history: {}, watchLog: [] }));
+}

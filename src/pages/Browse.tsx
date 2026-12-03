@@ -1,0 +1,253 @@
+import { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence } from 'framer-motion';
+import { fetchRow, knownItems, recommendationsFor, localizeSaved, type RowSource } from '../api/meta';
+import { getState, removeFromContinue, useStore } from '../store';
+import { genreLabel, useLang, useT, type TKey } from '../i18n';
+import type { HistoryEntry, Item, Kind } from '../types';
+import { Hero } from '../components/Hero';
+import { Row, RowShell } from '../components/Row';
+import { ContinueCard, useProfile } from '../components/Cards';
+import { prefersType, recommend, seedIsLiked, seedTitle, topGenres } from '../lib/recommend';
+import { freeFilmItems } from '../api/freeFilms';
+import {
+  discoverTypeLabel,
+  fetchSpotlightCatalogItems,
+  interleaveSpotlight,
+  loadSpotlightCatalogs,
+  loadSpotlightRowItems,
+  resolveActiveSpotlightEntries,
+  resolveSpotlightHeroLists,
+  spotlightKeyStr,
+  type SpotlightCatalogEntry,
+} from '../components/SpotlightPicker';
+
+export type Tab = 'home' | 'movies' | 'series' | 'anime';
+
+type RowDef = { key: string; title: string; src: RowSource };
+
+function rowsFor(tab: Tab, t: (k: TKey) => string, lang: 'he' | 'en'): RowDef[] {
+  const g = (type: Kind, genre: string, suffix = false): RowDef => ({
+    key: `${type}-${genre}`,
+    title: genreLabel(genre, lang) + (suffix ? ` · ${type === 'movie' ? t('movies') : t('series')}` : ''),
+    src: { kind: 'genre', type, genre },
+  });
+  if (tab === 'movies') return [
+    { key: 'm-new', title: t('newReleases'), src: { kind: 'new', type: 'movie' } },
+    { key: 'm-pop', title: t('popularMovies'), src: { kind: 'popular', type: 'movie' } },
+    { key: 'm-top', title: t('topMovies'), src: { kind: 'top', type: 'movie' } },
+    ...['Action', 'Comedy', 'Thriller', 'Sci-Fi', 'Drama', 'Horror', 'Romance', 'Animation', 'Crime', 'Documentary'].map((x) => g('movie', x)),
+  ];
+  if (tab === 'series') return [
+    { key: 's-new', title: t('newReleases'), src: { kind: 'new', type: 'series' } },
+    { key: 's-pop', title: t('popularSeries'), src: { kind: 'popular', type: 'series' } },
+    { key: 's-top', title: t('topSeries'), src: { kind: 'top', type: 'series' } },
+    ...['Crime', 'Drama', 'Comedy', 'Sci-Fi', 'Action', 'Mystery', 'Documentary', 'Animation', 'Reality-TV'].map((x) => g('series', x)),
+  ];
+  if (tab === 'anime') return [
+    { key: 'a-series', title: t('popularAnime'), src: { kind: 'anime', type: 'series' } },
+    { key: 'a-movies', title: t('animeMovies'), src: { kind: 'anime', type: 'movie' } },
+  ];
+  return [
+    { key: 'h-tm', title: t('trendingMovies'), src: { kind: 'trending', type: 'movie' } },
+    { key: 'h-ts', title: t('trendingSeries'), src: { kind: 'trending', type: 'series' } },
+    { key: 'h-top', title: t('topMovies'), src: { kind: 'top', type: 'movie' } },
+    { key: 'h-anime', title: t('popularAnime'), src: { kind: 'anime', type: 'series' } },
+    g('movie', 'Action', true),
+    g('series', 'Crime', true),
+    g('movie', 'Comedy', true),
+    g('series', 'Sci-Fi', true),
+    { key: 'h-topS', title: t('topSeries'), src: { kind: 'top', type: 'series' } },
+    g('movie', 'Animation', true),
+  ];
+}
+
+function heroSource(tab: Tab): RowSource {
+  if (tab === 'series') return { kind: 'trending', type: 'series' };
+  if (tab === 'anime') return { kind: 'anime', type: 'series' };
+  return { kind: 'trending', type: 'movie' };
+}
+
+function loadFreeFilms() {
+  return localizeSaved(freeFilmItems(), getState().settings.lang);
+}
+
+export function Browse({ tab }: { tab: Tab }) {
+  const t = useT();
+  const lang = useLang();
+  const keys = useStore((s) => s.settings.tmdbKey);
+  const addons = useStore((s) => s.settings.addons);
+  const spotlightOn = useStore((s) => s.settings.spotlightOn);
+  const spotlightCatalogs = useStore((s) => s.settings.spotlightCatalogs);
+  const spotlightRows = useStore((s) => s.settings.spotlightRows);
+
+  const [hero, setHero] = useState<Item[] | null>(null);
+  const [spotEntries, setSpotEntries] = useState<SpotlightCatalogEntry[] | null>(null);
+  const [spotHeroLists, setSpotHeroLists] = useState<Item[][] | null>(null);
+  const [spotFallback, setSpotFallback] = useState<Item[] | null>(null);
+
+  const addonsKey = addons.join('|');
+  const spotKey = spotlightCatalogs.map(spotlightKeyStr).join('|');
+  const isHome = tab === 'home';
+
+  // Load chosen Spotlight catalogs for Home (used by Hero and optional Spotlight rows)
+  useEffect(() => {
+    if (!isHome || (!spotlightOn && !spotlightRows)) {
+      setSpotEntries(null);
+      return;
+    }
+    let live = true;
+    setSpotEntries(null);
+    loadSpotlightCatalogs(addons, lang)
+      .then((all) => {
+        if (!live) return;
+        setSpotEntries(resolveActiveSpotlightEntries(spotlightCatalogs, all));
+      })
+      .catch(() => {
+        if (live) setSpotEntries([]);
+      });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isHome, spotlightOn, spotlightRows, addonsKey, spotKey, lang]);
+
+  // Hero items: Spotlight interleaved catalogs on Home, standard trending row on other tabs
+  useEffect(() => {
+    let live = true;
+    if (!isHome) {
+      setHero(null);
+      fetchRow(heroSource(tab)).then((x) => live && setHero(x)).catch(() => live && setHero([]));
+      return () => { live = false; };
+    }
+    if (!spotlightOn) {
+      setSpotHeroLists(null);
+      setSpotFallback(null);
+      return () => { live = false; };
+    }
+    if (spotEntries === null) {
+      setSpotHeroLists(null);
+      setSpotFallback(null);
+      return () => { live = false; };
+    }
+    setSpotHeroLists(null);
+    setSpotFallback(null);
+    (async () => {
+      if (spotEntries.length > 0) {
+        const rawLists = await Promise.all(spotEntries.map((e) => fetchSpotlightCatalogItems(e, lang)));
+        if (!live) return;
+        const resolvedLists = await resolveSpotlightHeroLists(rawLists, addons);
+        if (!live) return;
+        if (interleaveSpotlight(resolvedLists).length > 0) {
+          setSpotHeroLists(resolvedLists);
+          return;
+        }
+      }
+      const fb = await fetchRow(heroSource('home')).catch(() => [] as Item[]);
+      if (live) setSpotFallback(fb);
+    })();
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, isHome, spotlightOn, spotEntries, lang, keys, addonsKey]);
+
+  const rows = useMemo(() => rowsFor(tab, t, lang), [tab, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  const showHero = !isHome || spotlightOn;
+
+  return (
+    <div className="page">
+      {showHero ? (
+        isHome ? (
+          spotFallback ? <Hero items={spotFallback} /> : <Hero catalogs={spotHeroLists} />
+        ) : (
+          <Hero items={hero} />
+        )
+      ) : null}
+      <div className={`rows browse-rows${showHero ? '' : ' flat spotlight-off-rows'}`}>
+        <ContinueRow tab={tab} />
+        <ForYouRow tab={tab} />
+        <BecauseRow tab={tab} />
+        {isHome && spotlightRows && spotEntries?.map((entry) => (
+          <Row
+            key={'spot:' + entry.keyStr + '|' + lang}
+            title={`${entry.catalog.label} · ${discoverTypeLabel(entry.discoverType, lang)}`}
+            sub={entry.catalog.source === 'addon' ? entry.addonName : undefined}
+            load={() => loadSpotlightRowItems(entry, lang, addons)}
+            deps={[entry.keyStr, lang, addonsKey]}
+          />
+        ))}
+        {rows.map((r) => (
+          <Row key={r.key + lang + keys} title={r.title} load={() => fetchRow(r.src)} deps={[lang, keys]} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function tabFilter(tab: Tab) {
+  return (it: Item) => tab === 'home' || (tab === 'movies' && it.type === 'movie' && !it.anime) || (tab === 'series' && it.type === 'series' && !it.anime) || (tab === 'anime' && !!it.anime);
+}
+
+function ContinueRow({ tab }: { tab: Tab }) {
+  const t = useT();
+  const lang = useLang();
+  const history = useStore((s) => s.history);
+  const list = useMemo(() => Object.values(history)
+    .filter((h) => !h.finished && h.position > 30 && (!h.duration || h.position / h.duration < 0.95))
+    .filter((h) => tabFilter(tab)(h.item))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 20), [history, tab]);
+  const [names, setNames] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let live = true;
+    localizeSaved(list.map((h) => h.item), lang).then((items) => {
+      if (!live) return;
+      const m: Record<string, string> = {};
+      items.forEach((x) => (m[x.id] = x.name));
+      setNames(m);
+    });
+    return () => { live = false; };
+  }, [list.length, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!list.length) return null;
+  return (
+    <RowShell title={t('continueWatching')} count={list.length}>
+      <AnimatePresence>
+        {list.map((h: HistoryEntry, i) => (
+          <ContinueCard key={h.item.id} entry={{ ...h, item: { ...h.item, name: names[h.item.id] || h.item.name } }} index={i} onRemove={() => removeFromContinue(h.item.id)} />
+        ))}
+      </AnimatePresence>
+    </RowShell>
+  );
+}
+
+function ForYouRow({ tab }: { tab: Tab }) {
+  const t = useT();
+  const lang = useLang();
+  const profile = useProfile();
+  if (profile.signals < 2) return null;
+  const load = async () => {
+    const type: Kind = tab === 'movies' ? 'movie' : tab === 'series' ? 'series' : prefersType(profile);
+    const genres = topGenres(profile, 3);
+    const tasks: Promise<Item[]>[] = genres.map((g) => fetchRow({ kind: 'genre', type, genre: g }).catch(() => []));
+    if (tab === 'anime' || (profile.w.get('anime') || 0) > 2) tasks.push(fetchRow({ kind: 'anime', type: 'series' }).catch(() => []));
+    tasks.push(fetchRow({ kind: 'top', type }).catch(() => []));
+    await Promise.all(tasks);
+    return recommend(profile, knownItems().filter(tabFilter(tab)), 24);
+  };
+  return <Row title={t('forYou')} load={load} deps={[lang, profile.signals, tab]} />;
+}
+
+function BecauseRow({ tab }: { tab: Tab }) {
+  const t = useT();
+  const lang = useLang();
+  const profile = useProfile();
+  const seed = useMemo(() => seedTitle(getState()), [profile]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!seed || !tabFilter(tab)(seed)) return null;
+  const load = async () => {
+    const items = await recommendationsFor(seed);
+    return items.filter((x) => !profile.seen.has(x.imdbId || x.id) && !profile.disliked.has(x.imdbId || x.id));
+  };
+  return <SeedRow seed={seed} lang={lang} title={seedIsLiked(getState(), seed) ? t('becauseYouLiked') : t('becauseYouWatched')} load={load} />;
+}
+
+function SeedRow({ seed, lang, title, load }: { seed: Item; lang: 'he' | 'en'; title: string; load: () => Promise<Item[]> }) {
+  const [name, setName] = useState(seed.name);
+  useEffect(() => { localizeSaved([seed], lang).then(([x]) => setName(x.name)); }, [seed.id, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <Row title={`${title} ${name}`} load={load} deps={[seed.id, lang]} />;
+}

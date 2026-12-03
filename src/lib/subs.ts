@@ -1,0 +1,427 @@
+// Which subtitles and audio languages to show, given the title and what is being heard.
+import type { SubtitleTrack } from '../types';
+
+const LANG_NORM: Record<string, string> = {
+  sp: 'es', spa: 'es', es: 'es',
+  jap: 'ja', jpn: 'ja', ja: 'ja',
+  eng: 'en', en: 'en',
+  heb: 'he', he: 'he', iw: 'he',
+  ger: 'de', deu: 'de', de: 'de',
+  fre: 'fr', fra: 'fr', fr: 'fr',
+  ita: 'it', it: 'it',
+  rus: 'ru', ru: 'ru',
+  kor: 'ko', ko: 'ko',
+  chi: 'zh', zho: 'zh', cmn: 'zh', yue: 'zh', cn: 'zh', zh: 'zh',
+  por: 'pt', pt: 'pt',
+  ara: 'ar', ar: 'ar',
+  hin: 'hi', hi: 'hi',
+  pol: 'pl', pl: 'pl',
+  tur: 'tr', tr: 'tr',
+  ukr: 'uk', uk: 'uk',
+  dut: 'nl', nld: 'nl', nl: 'nl',
+  swe: 'sv', sv: 'sv',
+  dan: 'da', da: 'da',
+  nor: 'no', nob: 'no', nno: 'no', nb: 'no', nn: 'no', no: 'no',
+  fin: 'fi', fi: 'fi',
+  gre: 'el', ell: 'el', el: 'el',
+  hun: 'hu', hu: 'hu',
+  cze: 'cs', ces: 'cs', cs: 'cs',
+  rum: 'ro', ron: 'ro', ro: 'ro',
+  tha: 'th', th: 'th',
+  vie: 'vi', vi: 'vi',
+  ind: 'id', id: 'id',
+  per: 'fa', fas: 'fa', fa: 'fa',
+  may: 'ms', msa: 'ms', ms: 'ms',
+  tam: 'ta', ta: 'ta',
+  tel: 'te', te: 'te',
+  ben: 'bn', bn: 'bn',
+  cat: 'ca', ca: 'ca',
+  hrv: 'hr', hr: 'hr',
+  srp: 'sr', sr: 'sr',
+  bul: 'bg', bg: 'bg',
+  slk: 'sk', slo: 'sk', sk: 'sk',
+  slv: 'sl', sl: 'sl',
+  ice: 'is', isl: 'is', is: 'is',
+};
+
+const COUNTRY_LANG: Array<[RegExp, string]> = [
+  [/\bjapan\b/i, 'ja'],
+  [/\b(united\s*states|usa|u\.s\.a?\.|united\s*kingdom|uk|u\.k\.|great\s*britain|england|canada|australia|new\s*zealand|ireland)\b/i, 'en'],
+  [/\b(south\s*korea|korea)\b/i, 'ko'],
+  [/\bfrance\b/i, 'fr'],
+  [/\b(spain|mexico|argentina|colombia|chile|peru|venezuela|uruguay|cuba)\b/i, 'es'],
+  [/\b(germany|west\s*germany|east\s*germany|austria)\b/i, 'de'],
+  [/\bitaly\b/i, 'it'],
+  [/\bisrael\b/i, 'he'],
+  [/\b(china|hong\s*kong|taiwan)\b/i, 'zh'],
+  [/\bindia\b/i, 'hi'],
+  [/\b(russia|soviet\s*union|ussr)\b/i, 'ru'],
+  [/\b(brazil|portugal)\b/i, 'pt'],
+  [/\bsweden\b/i, 'sv'],
+  [/\bdenmark\b/i, 'da'],
+  [/\bnorway\b/i, 'no'],
+  [/\bfinland\b/i, 'fi'],
+  [/\bpoland\b/i, 'pl'],
+  [/\bturkey\b/i, 'tr'],
+  [/\bnetherlands\b/i, 'nl'],
+  [/\biran\b/i, 'fa'],
+  [/\bthailand\b/i, 'th'],
+  [/\bgreece\b/i, 'el'],
+  [/\b(czech|czechoslovakia)\b/i, 'cs'],
+  [/\bhungary\b/i, 'hu'],
+  [/\bromania\b/i, 'ro'],
+  [/\bukraine\b/i, 'uk'],
+  [/\b(egypt|lebanon|saudi|morocco|jordan|tunisia|algeria|syria|iraq)\b/i, 'ar'],
+  [/\bindonesia\b/i, 'id'],
+  [/\bvietnam\b/i, 'vi'],
+  [/\biceland\b/i, 'is'],
+];
+
+/** Normalise an ISO-639-1/2 language code or track label to a canonical 2-letter code. */
+export function normLang(code?: string, label?: string): string | undefined {
+  if (code) {
+    const base = code.toLowerCase().trim().split(/[-_]/)[0];
+    if (base && base !== 'und' && base !== 'xx') return LANG_NORM[base] || base;
+  }
+  if (label) {
+    const l = label.toLowerCase();
+    if (/\b(english|eng|dub|dubbed|dubtitles?)\b/.test(l)) return 'en';
+    if (/\b(japanese|jpn|jap)\b/.test(l)) return 'ja';
+    if (/\b(hebrew|heb)\b|[֐-׿]/.test(l)) return 'he';
+    if (/\b(spanish|spa|latino|castellano)\b/.test(l)) return 'es';
+    if (/\b(french|fra|fre|vff|vfq)\b/.test(l)) return 'fr';
+    if (/\b(german|ger|deu|deutsch)\b/.test(l)) return 'de';
+    if (/\b(russian|rus)\b/.test(l)) return 'ru';
+    if (/\b(italian|ita)\b/.test(l)) return 'it';
+    if (/\b(korean|kor)\b/.test(l)) return 'ko';
+    if (/\b(portuguese|por)\b/.test(l)) return 'pt';
+    if (/\b(chinese|mandarin|cantonese|zho|chi)\b/.test(l)) return 'zh';
+    if (/\b(arabic|ara)\b/.test(l)) return 'ar';
+    if (/\b(hindi|hin)\b/.test(l)) return 'hi';
+    if (/\b(polish|pol)\b/.test(l)) return 'pl';
+    if (/\b(turkish|tur)\b/.test(l)) return 'tr';
+  }
+  return undefined;
+}
+
+const HAS_HEB_RE = /[\u0590-\u05ff]/;
+const HAS_CJK_KANA_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+const HAS_KANA_RE = /[\u3040-\u30ff]/;
+
+export function hasHebrew(s?: string | null): boolean {
+  return !!s && HAS_HEB_RE.test(s);
+}
+
+export function hasCjkOrKana(s?: string | null): boolean {
+  return !!s && HAS_CJK_KANA_RE.test(s);
+}
+
+/**
+ * Pick the title shown in the player in the app's UI language:
+ * - he: Hebrew title if available, else English/Latin title, never the Japanese/CJK original when another exists.
+ * - en: English/Latin title (never Hebrew or Japanese/CJK when an English title exists).
+ */
+export function pickAppTitle(opts: {
+  lang: 'he' | 'en';
+  metaName?: string;
+  heName?: string;
+  enName?: string;
+  originalName?: string;
+  searchName?: string;
+}): string {
+  const clean = (s?: string) => (s || '').trim();
+  const cands = [opts.heName, opts.enName, opts.searchName, opts.metaName, opts.originalName].map(clean).filter(Boolean);
+  if (opts.lang === 'he') {
+    const he = [clean(opts.heName), clean(opts.metaName)].find((s) => s && hasHebrew(s));
+    if (he) return he;
+    const latin = [clean(opts.enName), clean(opts.searchName), clean(opts.metaName), clean(opts.originalName)]
+      .find((s) => s && !hasCjkOrKana(s));
+    if (latin) return latin;
+  } else {
+    const en = [clean(opts.enName), clean(opts.searchName), clean(opts.metaName), clean(opts.originalName)]
+      .find((s) => s && !hasHebrew(s) && !hasCjkOrKana(s));
+    if (en) return en;
+    const nonCjk = [clean(opts.metaName), clean(opts.originalName)].find((s) => s && !hasCjkOrKana(s));
+    if (nonCjk) return nonCjk;
+  }
+  return clean(opts.metaName) || cands[0] || '';
+}
+
+/** Resolve a title's original audio language from metadata (anime -> Japanese, else originalLanguage -> country). */
+export function titleOriginalLang(meta?: { anime?: boolean; originalLanguage?: string; country?: string; originalName?: string; name?: string } | null): string | undefined {
+  if (!meta) return undefined;
+  if (meta.anime) return 'ja';
+  const fromLang = normLang(meta.originalLanguage);
+  if (fromLang) return fromLang;
+  if (meta.country) {
+    for (const part of meta.country.split(/[,;/]/)) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      for (const [rx, lang] of COUNTRY_LANG) {
+        if (rx.test(trimmed)) return lang;
+      }
+    }
+  }
+  if (HAS_KANA_RE.test(`${meta.originalName || ''} ${meta.name || ''}`)) return 'ja';
+  return undefined;
+}
+
+export function isCommentaryAudio(a: { commentary?: boolean; label?: string }): boolean {
+  return !!a.commentary || /commentary|director|commentaire|kommentar|audio\s*desc|descriptive|visually\s*impaired/i.test(a.label || '');
+}
+
+/** Keep ONLY the title's original language + English, hiding commentary and all other languages. Unnamed tracks inherit the title's original language. */
+export function filterAudioMenu<T extends { i: number; lang?: string; label: string; default?: boolean; commentary?: boolean }>(
+  tracks: T[],
+  activeIndex: number,
+  origLang?: string,
+): T[] {
+  const normOrig = normLang(origLang);
+  const nonComm = tracks.filter((a) => !isCommentaryAudio(a));
+  const effectiveOrig = normOrig || (() => {
+    const def = nonComm.find((a) => a.default && normLang(a.lang, a.label)) || nonComm.find((a) => normLang(a.lang, a.label));
+    return def ? normLang(def.lang, def.label) : undefined;
+  })();
+  const allowed = new Set<string>(['en']);
+  if (effectiveOrig) allowed.add(effectiveOrig);
+
+  const groups = new Map<string, { item: T; explicit: boolean }>();
+  for (const a of nonComm) {
+    const explicitKey = normLang(a.lang, a.label);
+    const key = explicitKey || effectiveOrig;
+    if (!key || !allowed.has(key)) continue;
+    const explicit = !!explicitKey;
+    const old = groups.get(key);
+    const beat = !old
+      || a.i === activeIndex
+      || (old.item.i !== activeIndex && ((explicit && !old.explicit) || (explicit === old.explicit && a.default)));
+    if (beat) groups.set(key, { item: a, explicit });
+  }
+
+  if (!groups.size && nonComm.length) {
+    const fallback = nonComm.find((a) => a.i === activeIndex) || nonComm.find((a) => a.default) || nonComm[0];
+    return [fallback];
+  }
+
+  const order = effectiveOrig && effectiveOrig !== 'en' ? [effectiveOrig, 'en'] : ['en'];
+  const out: T[] = [];
+  for (const key of order) {
+    const entry = groups.get(key);
+    if (entry) out.push(entry.item);
+  }
+  return out;
+}
+
+/** Signs/songs-only, forced, or commentary tracks — never dialogue subtitles. */
+export function isSignsSub(s: { label?: string; forced?: boolean; embedded?: boolean }): boolean {
+  if (s.forced) return true;
+  const label = s.label || '';
+  if (/\b(signs?[\s._-]*(?:&|and|\/|\+|\.)[\s._-]*songs?|songs?[\s._-]*(?:&|and|\/|\+|\.)[\s._-]*signs?|signs?[\s._-]*only|songs?[\s._-]*only|forced|foreign[\s._-]*parts?(?:[\s._-]*only)?|non[\s._-]*english[\s._-]*parts?|op\s*\/?\s*ed|karaoke|typeset(?:ting)?|titles?\s*only|commentary)\b/i.test(label)) {
+    return true;
+  }
+  if (s.embedded && /\b(signs?|songs?|lyrics?)\b/i.test(label)) return true;
+  return false;
+}
+
+/** Very few cues for the video's length indicates a signs/songs-only or forced track. */
+export function isSparseSub(cueCount: number, durationSec: number): boolean {
+  if (cueCount <= 0) return true;
+  if (!durationSec || !isFinite(durationSec) || durationSec < 300) return false;
+  const minCues = Math.min(120, Math.max(15, Math.round((durationSec / 60) * 2.5)));
+  return cueCount < minCues;
+}
+
+/** English subtitles explicitly labelled for an English dub ("dubtitles", dub CC/SDH, English (Dub), Full (Dub)). */
+export function isDubSub(s: { label: string; forced?: boolean; embedded?: boolean }): boolean {
+  if (isSignsSub(s)) return false;
+  return /(?<!un)dub(?:bed|titles?)?(?![a-z])|(?<![a-z0-9])(?:cc|sdh)(?![a-z])|(?<![a-z0-9])hi(?![a-z0-9])|closed[\s._-]?captions?|hearing[\s._-]?impaired/i.test(s.label);
+}
+
+function embeddedStreamIndex(t: SubtitleTrack, fallbackIndex: number): number {
+  const m = /^embedded-(\d+)$/.exec(t.id);
+  return m ? Number(m[1]) : fallbackIndex;
+}
+
+/** Identify full embedded English tracks that are NOT the default/first full track when no embedded track has a clear dub label. */
+function secondaryEmbeddedIds(list: SubtitleTrack[]): Set<string> {
+  const fullEng = list
+    .map((t, idx) => ({ t, order: embeddedStreamIndex(t, idx) }))
+    .filter(({ t }) => t.embedded && t.lang === 'eng' && !isSignsSub(t))
+    .sort((a, b) => a.order - b.order);
+  const out = new Set<string>();
+  if (fullEng.length < 2 || fullEng.some(({ t }) => isDubSub(t))) return out;
+  for (let i = 1; i < fullEng.length; i++) out.add(fullEng[i].t.id);
+  return out;
+}
+
+/** True when an English track is a dub-matching choice (explicit dub/CC/SDH, or a secondary full embedded track). */
+export function isDubMatch(track: SubtitleTrack | null | undefined, allTracks: SubtitleTrack[] | null | undefined): boolean {
+  if (!track || track.lang !== 'eng' || isSignsSub(track)) return false;
+  if (isDubSub(track)) return true;
+  if (!track.embedded || !allTracks?.length) return false;
+  return secondaryEmbeddedIds(allTracks).has(track.id);
+}
+
+/**
+ * Rank subtitle candidates for the active audio:
+ * - English dub audio ('en'):
+ *   0) embedded explicit dub/dubtitle/cc/sdh/closed caption/hearing impaired
+ *   1) secondary (non-first) full embedded English tracks when several unlabeled full embedded tracks exist
+ *   2) online explicit dub/cc/sdh
+ *   3) regular full tracks (embedded first, then score)
+ *   4) signs/songs/forced (never picked over full tracks)
+ * - Japanese / original audio (non-'en'):
+ *   0) regular full tracks (first full embedded first, then score)
+ *   1) explicit dub/cc/sdh
+ *   2) signs/songs/forced
+ */
+export function orderSubs(list: SubtitleTrack[], audio: string): SubtitleTrack[] {
+  const secondary = secondaryEmbeddedIds(list);
+  const orderMap = new Map<string, number>();
+  list.forEach((t, idx) => orderMap.set(t.id, embeddedStreamIndex(t, idx)));
+
+  const tier = (t: SubtitleTrack): number => {
+    if (isSignsSub(t)) return 4;
+    if (audio === 'en' && t.lang === 'eng') {
+      if (t.embedded && isDubSub(t)) return 0;
+      if (t.embedded && secondary.has(t.id)) return 1;
+      if (!t.embedded && isDubSub(t)) return 2;
+      return 3;
+    }
+    if (t.lang === 'eng' && isDubSub(t)) return 1;
+    return 0;
+  };
+
+  return [...list].sort((a, b) => {
+    const ta = tier(a), tb = tier(b);
+    if (ta !== tb) return ta - tb;
+    if (audio === 'en' && ta === 1) {
+      // Among multiple non-first unlabeled embedded tracks, prefer later ones (anime puts Full Sub first, Dub later).
+      const diff = (orderMap.get(b.id) ?? 0) - (orderMap.get(a.id) ?? 0);
+      if (diff) return diff;
+    }
+    if (audio !== 'en' && ta === 0 && a.lang === 'eng' && b.lang === 'eng') {
+      // On original/Japanese audio, prefer the default/first full embedded track over secondary embedded tracks.
+      const sa = secondary.has(a.id) ? 1 : 0, sb = secondary.has(b.id) ? 1 : 0;
+      if (sa !== sb) return sa - sb;
+    }
+    const embDiff = Number(!!b.embedded) - Number(!!a.embedded);
+    if (embDiff) return embDiff;
+    if (a.embedded && b.embedded) {
+      const idxDiff = (orderMap.get(a.id) ?? 0) - (orderMap.get(b.id) ?? 0);
+      if (idxDiff) return idxDiff;
+    }
+    return b.score - a.score;
+  });
+}
+
+/**
+ * Anime subtitles follow the audio:
+ * - what was chosen before for this series and this audio, when it exists here;
+ * - Japanese audio: a regular full translation (Hebrew or English, by the default setting), not dub captions;
+ * - English audio: prefer dub-matching English captions, then a full translation if none exist.
+ */
+export function pickAnimeSub(tracks: SubtitleTrack[], audio: 'ja' | 'en', saved: { lang: string; dub?: boolean } | undefined, preferred: 'heb' | 'eng' | 'off', uiLang: string): SubtitleTrack | null {
+  const allowed = tracks.filter((t) => t.lang === 'heb' || t.lang === 'eng');
+  const pick = (lang: string, dub: boolean | undefined) => {
+    const candidates = allowed.filter((t) => t.lang === lang);
+    const full = candidates.filter((t) => !isSignsSub(t));
+    const ofLang = orderSubs(full.length ? full : candidates, audio);
+    if (!ofLang.length) return null;
+    if (dub === undefined) return ofLang[0];
+    return ofLang.find((t) => (dub ? isDubMatch(t, candidates) : !isDubSub(t))) || null;
+  };
+  if (saved) {
+    if (saved.lang === 'off') return null;
+    if (saved.lang === 'eng') {
+      const matched = pick('eng', audio === 'en');
+      if (matched) return matched;
+    }
+    if (saved.lang === 'heb' || saved.lang === 'eng') {
+      const hit = pick(saved.lang, saved.dub);
+      if (hit) return hit;
+    }
+  }
+  if (!saved && preferred === 'off') return null;
+  if (audio === 'en') return pick('eng', true) || pick('eng', undefined) || pick('heb', undefined);
+  const want = preferred === 'off' ? (uiLang === 'he' ? 'heb' : 'eng') : preferred;
+  const other = want === 'heb' ? 'eng' : 'heb';
+  return pick(want, false) || pick(other, false) || pick(want, undefined) || pick(other, undefined);
+}
+
+/**
+ * Pick the subtitle track to show IMMEDIATELY:
+ * - Only Hebrew or English (never Chinese/Thai/etc.).
+ * - Default = Hebrew if any source has Hebrew, else English (or dub-matching English on English anime audio).
+ * - Prefers ONLINE tracks first so playback shows subtitles right away while embedded extraction runs in the background.
+ */
+export function pickImmediateSub(
+  tracks: SubtitleTrack[],
+  opts: {
+    audio: string;
+    anime: boolean;
+    saved?: { lang: string; dub?: boolean };
+    preferred: 'heb' | 'eng' | 'off';
+    uiLang: string;
+    manualLang?: string;
+    allowEmbedded?: boolean;
+  },
+): SubtitleTrack | null {
+  const allowed = tracks.filter((t) => t.lang === 'heb' || t.lang === 'eng');
+  if (!allowed.length) return null;
+  const allowEmb = opts.allowEmbedded !== false;
+  const pickLang = (lang: 'heb' | 'eng') => {
+    const ofLang = allowed.filter((t) => t.lang === lang);
+    if (!ofLang.length) return null;
+    const online = ofLang.filter((t) => !t.embedded);
+    const onlineFull = online.filter((t) => !isSignsSub(t));
+    if (onlineFull.length) return orderSubs(onlineFull, opts.audio)[0];
+    if (online.length) return orderSubs(online, opts.audio)[0];
+    if (!allowEmb) return null;
+    const embFull = ofLang.filter((t) => !isSignsSub(t));
+    return orderSubs(embFull.length ? embFull : ofLang, opts.audio)[0] || null;
+  };
+
+  if (opts.manualLang === 'off') return null;
+  if (opts.manualLang === 'heb' || opts.manualLang === 'eng') {
+    return pickLang(opts.manualLang);
+  }
+  if (opts.anime && (opts.audio === 'ja' || opts.audio === 'en')) {
+    if (opts.saved?.lang === 'off') return null;
+    if (!opts.saved && opts.preferred === 'off') return null;
+    const desired = opts.saved?.lang === 'heb' || opts.saved?.lang === 'eng'
+      ? opts.saved.lang
+      : opts.audio === 'en'
+        ? 'eng'
+        : (opts.preferred === 'eng' ? 'eng' : 'heb');
+    const fallback: 'heb' | 'eng' = desired === 'heb' ? 'eng' : 'heb';
+    return pickLang(desired) || pickLang(fallback);
+  }
+  if (opts.preferred === 'off') return null;
+  const want: 'heb' | 'eng' = opts.preferred === 'eng' ? 'eng' : 'heb';
+  const other: 'heb' | 'eng' = want === 'heb' ? 'eng' : 'heb';
+  return pickLang(want) || pickLang(other);
+}
+
+/**
+ * Decide whether a background-extracted embedded subtitle track should replace the currently active online track:
+ * - Only switch when the embedded track is genuinely better:
+ *   1) nothing is showing yet,
+ *   2) embedded has Hebrew while online only had English (and Hebrew is preferred), OR
+ *   3) English dub case where the embedded English track matches the dub (dub/CC/SDH or secondary full track).
+ */
+export function shouldSwitchToEmbedded(
+  current: SubtitleTrack | null,
+  candidate: SubtitleTrack | null | undefined,
+  audio: string,
+  allTracks: SubtitleTrack[],
+  preferredLang: 'heb' | 'eng' | 'off' = 'heb',
+): boolean {
+  if (!candidate || !candidate.embedded || isSignsSub(candidate)) return false;
+  if (candidate.lang !== 'heb' && candidate.lang !== 'eng') return false;
+  if (!current) return true;
+  if (current.embedded) return false;
+  if (candidate.lang === 'heb' && current.lang !== 'heb' && preferredLang !== 'eng') return true;
+  if (audio === 'en' && candidate.lang === 'eng' && current.lang === 'eng' && isDubMatch(candidate, allTracks)) return true;
+  return false;
+}
