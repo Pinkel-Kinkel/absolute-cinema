@@ -130,7 +130,8 @@ img { display: block; }
 .btn[disabled] { opacity: 0.45; pointer-events: none; }
 
 /* ---------- hero ---------- */
-.hero { position: relative; height: min(88vh, 860px); min-height: 520px; overflow: hidden; }
+/* the banner leaves room for the first row below it, as on Netflix */
+.hero { position: relative; height: min(70vh, 720px); min-height: 440px; overflow: hidden; }
 .hero-bg { position: absolute; inset: 0; }
 .hero-bg img { width: 100%; height: 100%; object-fit: cover; object-position: center 20%; }
 .hero-shade {
@@ -475,6 +476,8 @@ a.person:hover .person-img { box-shadow: 0 0 0 2px var(--accent-2); }
 .set-row:first-of-type { border-top: 0; }
 .set-row .grow { flex: 1; min-width: 0; }
 .set-row label { font-weight: 600; }
+.set-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex: none; }
+.brand-name-input { max-width: 240px; }
 .seg { display: inline-flex; padding: 4px; border-radius: 12px; background: rgba(255, 255, 255, 0.07); position: relative; }
 .seg button { position: relative; padding: 7px 16px; border-radius: 9px; font-weight: 600; font-size: 14px; color: var(--muted); z-index: 1; }
 .seg button.active { color: #0b0b0f; }
@@ -656,30 +659,50 @@ a.person:hover .person-img { box-shadow: 0 0 0 2px var(--accent-2); }
 .pl-skipflash svg { width: 40px; height: 40px; }
 .pl-time { white-space: nowrap; }
 @media (max-width: 760px) {
+  :root { --gutter: 12px; --card-w: clamp(94px, 27.5vw, 134px); }
+  html, body { overflow-x: clip; max-width: 100%; }
+  .app, .page { max-width: 100%; overflow-x: clip; }
+  .page-pad { padding: 72px var(--gutter) calc(84px + env(safe-area-inset-bottom)); }
   body { font-size: 14px; }
   .btn { height: 42px; padding: 0 16px; font-size: 15px; gap: 8px; }
   .btn svg { width: 18px; height: 18px; }
   .btn-round { width: 42px; padding: 0; }
   .rate-group { height: 42px; }
   .rate-btn { width: 36px; height: 36px; }
-  .nav-logo { font-size: 19px; }
-  .nav-logo .mark { width: 26px; height: 26px; font-size: 14px; }
+  .nav { gap: 8px; height: 56px; padding: 0 var(--gutter); }
+  .nav-logo { font-size: 16px; gap: 7px; flex-shrink: 0; }
+  .nav-logo .mark { width: 24px; height: 24px; border-radius: 7px; font-size: 13px; }
+  .nav-logo .word { white-space: nowrap; }
+  .nav .icon-btn, .nav .profile-menu-btn { width: 34px; height: 34px; flex: none; }
 
-  .hero { height: 62vh; min-height: 420px; }
-  .hero-content { bottom: 13%; width: calc(100% - var(--gutter) * 2); }
-  .hero-title { font-size: 30px; margin-bottom: 8px; }
-  .hero-logo { max-height: 90px; margin-bottom: 10px; }
-  .hero-meta { font-size: 12.5px; gap: 6px; margin-bottom: 8px; }
+  .page div.hero { height: 50vh; min-height: 340px; max-height: 460px; }
+  .page .hero .hero-content { bottom: 50px; width: calc(100% - var(--gutter) * 2); }
+  .page .hero .hero-title { font-size: 26px; margin-bottom: 6px; }
+  .page .hero .hero-logo { max-width: min(240px, 68vw); max-height: 74px; margin-bottom: 8px; }
+  .page .hero .hero-meta { font-size: 12px; gap: 5px; margin-bottom: 8px; }
   .hero-meta .chip:nth-of-type(n + 3) { display: none; }
-  .hero-desc { font-size: 13.5px; margin-bottom: 14px; }
-  .hero-actions { gap: 10px; }
-  .hero-actions .btn { flex: 1; justify-content: center; }
-  .hero-dots { bottom: 4%; }
-  .rows { margin-top: 0; gap: 26px; }
-  .row-title { font-size: 16.5px; }
-  .card-label { font-size: 12.5px; }
-  .card-ratings .cr { height: 19px; font-size: 10.5px; padding: 0 4px; gap: 3px; }
-  .card-ratings .imdb { font-size: 8px; }
+  .page .hero .hero-desc { font-size: 13px; margin-bottom: 12px; -webkit-line-clamp: 2; }
+  .page .hero .hero-actions { gap: 8px; }
+  .page .hero .hero-actions .btn { flex: 1 1 auto; height: 38px; padding: 0 12px; font-size: 13.5px; justify-content: center; }
+  .page .hero .hero-dots { bottom: 10px; }
+  .rows { margin-top: 0; gap: 20px; }
+  .row { max-width: 100%; }
+  .row-head { margin-bottom: 8px; }
+  .row-title { font-size: 15.5px; }
+  .row-track { gap: 8px; padding: 8px var(--gutter) 14px; margin: -8px 0 -14px; }
+  .card-inner { border-radius: 8px; }
+  .card-badge { top: 5px; inset-inline-start: 5px; padding: 1px 5px; border-radius: 5px; font-size: 9.5px; }
+  .card-check { top: 5px; inset-inline-end: 5px; width: 20px; height: 20px; }
+  .card-check svg { width: 12px; height: 12px; }
+  .card-label { margin-top: 6px; font-size: 12px; line-height: 1.25; }
+  .card-year { font-size: 11px; }
+  .card-progress { inset: auto 5px 5px 5px; height: 3px; }
+  .card-ratings { inset: auto 4px 4px 4px; gap: 3px; }
+  .card-ratings.up { bottom: 11px; }
+  .card-ratings .cr { height: 17px; font-size: 9.5px; padding: 0 4px; gap: 2.5px; border-radius: 5px; }
+  .card-ratings .imdb { font-size: 7.5px; padding: 1px 2.5px; }
+  .card-ratings .tomato { width: 10px; height: 10px; }
+  .grid { gap: 16px 8px; }
 
   .detail-body { padding-top: 30vh; }
   .detail-name { font-size: 30px; }
@@ -696,7 +719,7 @@ a.person:hover .person-img { box-shadow: 0 0 0 2px var(--accent-2); }
 
   .search-input { height: 52px; font-size: 17px; padding: 0 48px; border-radius: 14px; }
   .search-box svg { width: 20px; height: 20px; inset-inline-start: 16px; }
-  .set-section { padding: 16px; border-radius: 16px; }
+  .set-section { padding: 14px; border-radius: 14px; }
   .seg button { padding: 6px 11px; font-size: 13px; }
 
   .pl-top { padding: 12px 12px 40px; }
@@ -712,6 +735,9 @@ a.person:hover .person-img { box-shadow: 0 0 0 2px var(--accent-2); }
   .pl-next { right: 10px; left: 10px; width: auto; bottom: 80px; }
   .pl-next img { display: none; }
   .player:not(.idle) .subtitle-layer { bottom: clamp(96px, calc(var(--sub-bottom, 8%) + 84px + env(safe-area-inset-bottom, 0px)), 66%); }
+}
+@media (max-width: 420px) {
+  .nav-logo { font-size: 14.5px; gap: 6px; }
 }
 
 /* ---------- profiles ---------- */
@@ -773,16 +799,50 @@ a.person:hover .person-img { box-shadow: 0 0 0 2px var(--accent-2); }
 .shortcut { display: flex; align-items: center; gap: 10px; font-size: 14px; color: #d4d4dc; }
 kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14); border-bottom-width: 2px; font: 600 12.5px ui-monospace, monospace; color: #fff; }
 @media (max-width: 1000px) {
-  .settings-wrap { grid-template-columns: 1fr; gap: 0; }
-  .settings-nav { position: sticky; top: 58px; z-index: 5; flex-direction: row; overflow-x: auto; scrollbar-width: none; gap: 4px; padding: 8px 0 12px; margin: 0 calc(var(--gutter) * -1) 6px; padding-inline: var(--gutter); background: linear-gradient(var(--bg) 80%, transparent); }
+  .settings-wrap { grid-template-columns: minmax(0, 1fr); gap: 0; width: 100%; max-width: 100%; }
+  .settings { width: 100%; max-width: 100%; min-width: 0; }
+  .settings-nav {
+    position: sticky; top: 68px; z-index: 5; flex-direction: row; flex-wrap: nowrap;
+    width: 100%; max-width: 100%; min-width: 0;
+    overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    gap: 6px; padding: 8px 0 12px; margin: 0 0 8px;
+    background: linear-gradient(var(--bg) 82%, transparent);
+  }
   .settings-nav::-webkit-scrollbar { display: none; }
   .settings-nav .page-title { display: none; }
-  .settings-nav button { white-space: nowrap; padding: 7px 12px; font-size: 13.5px; background: var(--surface); }
+  .settings-nav button { flex: 0 0 auto; white-space: nowrap; padding: 7px 12px; font-size: 13.5px; background: var(--surface); }
+  .settings .set-section { scroll-margin-top: 128px; }
 }
 @media (max-width: 760px) {
+  .settings-nav { top: 56px; }
+  .settings .set-section { scroll-margin-top: 116px; }
   .profiles-screen .avatar[style*='132'] { width: 96px !important; height: 96px !important; }
-  .profile-card-name { font-size: 20px; }
-  .set-row { flex-wrap: wrap; }
+  .settings .set-section { padding: 14px; border-radius: 14px; margin-bottom: 14px; width: 100%; max-width: 100%; min-width: 0; }
+  .profile-card { gap: 12px; max-width: 100%; }
+  .profile-card .avatar { width: 58px !important; height: 58px !important; font-size: 24px !important; }
+  .profile-card-name { font-size: 19px; overflow-wrap: anywhere; }
+  .profile-stats { gap: 4px 12px; font-size: 12.5px; }
+  .brand-preview { flex-wrap: wrap; gap: 8px; padding: 12px; }
+  .set-row { flex-direction: column; align-items: stretch; gap: 10px; }
+  .set-row > .grow { width: 100%; }
+  .set-row > .switch { align-self: flex-start; }
+  .set-row > .btn,
+  .set-row > label.btn { width: 100%; justify-content: center; }
+  .set-row > .spot-open-btn { justify-content: space-between; }
+  .set-row > .input,
+  .brand-name-input { width: 100%; max-width: 100%; }
+  .set-row > .slider { width: 100%; max-width: 100%; }
+  .set-row > .seg { display: flex; width: 100%; }
+  .set-row > .seg button { flex: 1; min-width: 0; padding: 7px 6px; font-size: 12.5px; text-align: center; }
+  .set-actions { width: 100%; }
+  .set-actions .btn { flex: 1 1 120px; justify-content: center; }
+  .settings .field { flex-wrap: wrap; width: 100%; }
+  .settings .field .input { flex: 1 1 100%; width: 100%; min-width: 0 !important; max-width: 100% !important; }
+  .settings .field .btn { flex: 1 1 auto; justify-content: center; }
+  .settings .stremio-user { gap: 10px; padding: 12px; }
+  .settings .stremio-user-info { min-width: 0; }
+  .settings .stremio-form .input { min-width: 0; flex: 1 1 100%; }
+  .shortcuts { grid-template-columns: 1fr; }
 }
 
 /* ---------- watch together ---------- */
@@ -1045,3 +1105,9 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 .nav-search-clear { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: inherit; }
 .nav-search-clear svg { width: 16px; height: 16px; }
 @media (max-width: 900px) { .nav-search { height: 40px; margin-inline: 12px; } }
+@media (max-width: 760px) {
+  .nav-search { min-width: 0; flex: 1 1 60px; height: 36px; padding: 0 10px; margin-inline: 0; gap: 6px; }
+  .nav-search svg { width: 16px; height: 16px; }
+  .nav-search input { font-size: 13.5px; }
+}
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

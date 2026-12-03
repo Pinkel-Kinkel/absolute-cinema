@@ -4,10 +4,40 @@ import '@fontsource-variable/heebo';
 import '@fontsource-variable/inter';
 import './styles.css';
 import { App } from './App';
+import { UpdateToast } from './components/UpdateToast';
 import { getState, loadFromServer } from './store';
 import { startTvNav } from './lib/tvnav';
 
 startTvNav();
+
+// Android fallback: if loaded from the bundled assets while offline, switch to the hosted UI once reachable
+const HOSTED_ORIGIN = 'https://pinkel-kinkel.github.io';
+const HOSTED_URL = `${HOSTED_ORIGIN}/marquee/`;
+const isCapacitorBundle =
+  location.origin === 'https://localhost' ||
+  (Boolean((window as any).Capacitor?.isNativePlatform?.()) && location.origin !== HOSTED_ORIGIN);
+if (isCapacitorBundle) {
+  let switching = false;
+  const trySwitchToHosted = async () => {
+    if (switching) return;
+    switching = true;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    try {
+      const r = await fetch(`${HOSTED_URL}version.json`, { cache: 'no-store', signal: ctrl.signal });
+      if (r.ok) {
+        const v = await r.json();
+        if (v && typeof v.build === 'string' && v.build) {
+          location.replace(HOSTED_URL + location.hash);
+          return;
+        }
+      }
+    } catch { /* offline: keep using the bundled UI */ }
+    finally { clearTimeout(timer); switching = false; }
+  };
+  void trySwitchToHosted();
+  window.addEventListener('online', () => { void trySwitchToHosted(); });
+}
 
 // the web app on iPhone/Android home screens keeps its files on the device
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !(window as any).Capacitor?.isNativePlatform?.()) {
@@ -22,6 +52,7 @@ loadFromServer().finally(() => {
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <App />
+      <UpdateToast />
     </React.StrictMode>,
   );
 });

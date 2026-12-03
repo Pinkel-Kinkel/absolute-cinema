@@ -77,17 +77,56 @@
 
 @media (max-width: 760px) {
   .browse-rows {
-    gap: 30px;
+    gap: 20px;
   }
   .row {
-    --row-card-w: clamp(148px, 41vw, 196px);
-    --row-wcard-w: clamp(250px, 74vw, 320px);
+    --row-card-w: clamp(94px, 27.5vw, 134px);
+    --row-wcard-w: clamp(210px, 64vw, 290px);
+  }
+  .row .row-head {
+    margin-bottom: 8px;
+  }
+  .row .row-title {
+    font-size: 15.5px;
+  }
+  .row .row-sub {
+    font-size: 11.5px;
+  }
+  .row .row-track {
+    gap: 8px;
+    padding: 8px var(--gutter) 14px;
+    margin: -8px 0 -14px;
+  }
+  .row .card-inner {
+    border-radius: 8px;
+  }
+  .row .wcard-inner {
+    border-radius: 10px;
   }
   .row .card-label {
-    font-size: 13.5px;
+    margin-top: 6px;
+    font-size: 12px;
+    line-height: 1.25;
+  }
+  .row .card-year {
+    font-size: 11px;
+  }
+  .row .wcard-play {
+    width: 44px;
+    height: 44px;
+  }
+  .row .wcard-play svg {
+    width: 20px;
+    height: 20px;
+  }
+  .row .wcard-text {
+    inset: auto 10px 12px 10px;
   }
   .row .wcard-title {
-    font-size: 15px;
+    font-size: 13.5px;
+  }
+  .row .wcard-sub {
+    font-size: 11.5px;
   }
 }
 

@@ -42,7 +42,7 @@ function readBrandTitle(dataDir) {
     const name = typeof st?.settings?.appName === 'string' ? st.settings.appName.trim() : '';
     if (name) return name;
   } catch { /* ignore */ }
-  return 'Marquee';
+  return 'Absolute Cinema';
 }
 
 function isLocalUrl(rawUrl) {
@@ -300,7 +300,7 @@ if (!gotLock) {
       ownedServer = started.server;
       mainWindow = createWindow(serverUrl, dataDir);
     } catch (err) {
-      dialog.showErrorBox('Marquee', `Failed to start Marquee server:\n${err?.message || err}`);
+      dialog.showErrorBox('Absolute Cinema', `Failed to start Absolute Cinema server:\n${err?.message || err}`);
       app.quit();
     }
   });

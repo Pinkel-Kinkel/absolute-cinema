@@ -1,13 +1,16 @@
 {
   "appId": "app.marquee.player",
-  "appName": "Marquee",
+  "appName": "Absolute Cinema",
   "webDir": "dist",
   "android": {
     "allowMixedContent": true,
     "backgroundColor": "#07070b"
   },
   "server": {
-    "androidScheme": "https"
+    "url": "https://pinkel-kinkel.github.io/marquee/",
+    "androidScheme": "https",
+    "allowNavigation": ["pinkel-kinkel.github.io"],
+    "errorPath": "index.html"
   },
   "plugins": {
     "CapacitorHttp": { "enabled": false }

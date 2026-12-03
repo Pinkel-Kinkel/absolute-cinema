@@ -9,6 +9,7 @@ import { useSeasonArt } from '../api/seasonArt';
 import {
   debridPlaceholderKind, isDebridPlaceholder, isDebridPlaceholderUrl,
   isUndecodableCodec, likelyUnsupportedAudio, nextSource, parseStream, rankStreams,
+  shouldTranscodeVideoToH264, type VideoProbeInfo,
 } from '../lib/streams';
 import { align, applyAlignment, worthApplying } from '../lib/subsync';
 import {
@@ -20,7 +21,7 @@ import {
   filterAudioMenu, hasCjkOrKana, hasHebrew, isCommentaryAudio, isDubMatch, isDubSub, isSignsSub, isSparseSub,
   normLang, orderSubs, pickAppTitle, pickImmediateSub, shouldSwitchToEmbedded, titleOriginalLang,
 } from '../lib/subs';
-import { playbackTime, playbackDuration } from '../lib/playerTime';
+import { evaluateFrameDrops, playbackTime, playbackDuration, type FrameDropWindow } from '../lib/playerTime';
 import { useT, useLang } from '../i18n';
 import type { Cue, Episode, Kind, Meta, StreamInfo, SubtitleTrack } from '../types';
 import { back, navigate, titleHref, watchHref } from '../router';
@@ -65,20 +66,29 @@ interface RemuxState {
   url: string;
   audioIdx: number;
   start: number;
-  reason: 'none' | 'codec' | 'track';
+  reason: 'none' | 'codec' | 'track' | 'video';
   prevAudioIdx: number;
+  videoH264: boolean;
 }
 
 const DEBRID_RETRY_MS = 15000;
 const DEBRID_MAX_WAIT_MS = 5 * 60 * 1000;
 
-let ffmpegPromise: Promise<boolean> | null = null;
-function checkFfmpeg(): Promise<boolean> {
-  if (runMode !== 'server') return Promise.resolve(false);
+interface FfmpegCapabilities {
+  ok: boolean;
+  h264Encoder: string | null;
+}
+
+let ffmpegPromise: Promise<FfmpegCapabilities> | null = null;
+function checkFfmpegInfo(): Promise<FfmpegCapabilities> {
+  if (runMode !== 'server') return Promise.resolve({ ok: false, h264Encoder: null });
   return (ffmpegPromise ??= fetch('./api/ffmpeg')
-    .then((r) => (r.ok ? r.json() : { ok: false }))
-    .then((j) => !!j?.ok)
-    .catch(() => false));
+    .then((r) => (r.ok ? r.json() : { ok: false, h264Encoder: null }))
+    .then((j) => ({
+      ok: !!j?.ok,
+      h264Encoder: typeof j?.h264Encoder === 'string' && j.h264Encoder ? j.h264Encoder : null,
+    }))
+    .catch(() => ({ ok: false, h264Encoder: null })));
 }
 
 function mergeOnlineSubs(prev: SubtitleTrack[] | null, added: SubtitleTrack[]): SubtitleTrack[] {
@@ -613,6 +623,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   useEffect(() => () => clearTimeout(debridTimerRef.current), []);
   const [ffmpegOk, setFfmpegOk] = useState<boolean | null>(null);
   const ffmpegOkRef = useRef(false);
+  const h264EncoderRef = useRef<string | null>(null);
+  const videoNeedsH264Ref = useRef(false);
+  const dropWindowRef = useRef<FrameDropWindow | null>(null);
 
   const [playing, setPlaying] = useState(false);
   const [waiting, setWaiting] = useState(true);
@@ -699,7 +712,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const probeAudioCountRef = useRef(-1);
   const silentCheckedRef = useRef(false);
 
-  const remuxRef = useRef<RemuxState>({ active: false, url: '', audioIdx: 0, start: 0, reason: 'none', prevAudioIdx: 0 });
+  const remuxRef = useRef<RemuxState>({ active: false, url: '', audioIdx: 0, start: 0, reason: 'none', prevAudioIdx: 0, videoH264: false });
   const remuxStartRef = useRef(0);
   const remuxNeedsStart = useRef(false);
   const sourcePending = useRef<number | null>(null);
@@ -733,15 +746,22 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const startAt = useRef(0);
   const savedAt = useRef(0);
 
-  // Check local server ffmpeg availability once.
+  // Check local server ffmpeg availability + H.264 encoder once.
   useEffect(() => {
     let live = true;
-    checkFfmpeg().then((ok) => {
+    checkFfmpegInfo().then((info) => {
       if (!live) return;
-      ffmpegOkRef.current = ok;
-      setFfmpegOk(ok);
+      ffmpegOkRef.current = info.ok;
+      h264EncoderRef.current = info.h264Encoder;
+      setFfmpegOk(info.ok);
     });
     return () => { live = false; };
+  }, []);
+
+  useEffect(() => {
+    const onVis = () => { if (document.visibilityState === 'hidden') dropWindowRef.current = null; };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
 
   // ---------- meta + season art ----------
@@ -899,10 +919,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     }
     Promise.all([
       getStreams(type, videoId, { originalLang: meta.originalLanguage, anime }),
-      checkFfmpeg(),
-    ]).then(([r, hasFfmpeg]) => {
+      checkFfmpegInfo(),
+    ]).then(([r, ffInfo]) => {
       if (!live) return;
+      const hasFfmpeg = ffInfo.ok;
       ffmpegOkRef.current = hasFfmpeg;
+      h264EncoderRef.current = ffInfo.h264Encoder;
       setFfmpegOk(hasFfmpeg);
       setNoAddons(!r.streamAddons);
       setTorrentOnly(r.streams.filter((s) => !s.url).length);
@@ -924,18 +946,28 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   }, [meta, videoId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------- remux helpers ----------
-  const startRemux = useCallback((sourceUrl: string, audioIdx: number, startSec: number, reason: 'codec' | 'track', prevAudioIdx: number) => {
+  const startRemux = useCallback((
+    sourceUrl: string,
+    audioIdx: number,
+    startSec: number,
+    reason: 'codec' | 'track' | 'video',
+    prevAudioIdx: number,
+    videoH264 = false,
+    forceResume = false,
+  ) => {
     const el = video.current;
     if (!el) return;
     capturePlayedRanges();
     clearTimeout(remuxSeekTimer.current);
     pendingSeekRef.current = null;
+    dropWindowRef.current = null;
     const duration = probedDurRef.current || knownDurRef.current;
     const tStart = Math.floor(playbackTime(startSec, 0, null, duration ? Math.max(0, duration - 0.1) : 0));
-    const resume = sourcePending.current !== null ? resumeAfterLoad.current : !el.paused;
+    const resume = forceResume ? true : (sourcePending.current !== null ? resumeAfterLoad.current : !el.paused);
+    const useH264 = videoH264 || videoNeedsH264Ref.current;
     const absUrl = new URL(sourceUrl, location.href).href;
-    const remuxUrl = `./api/remux?url=${encodeURIComponent(absUrl)}&a=${audioIdx}&t=${tStart}`;
-    remuxRef.current = { active: true, url: absUrl, audioIdx, start: tStart, reason, prevAudioIdx };
+    const remuxUrl = `./api/remux?url=${encodeURIComponent(absUrl)}&a=${audioIdx}&t=${tStart}${useH264 ? '&v=h264' : ''}`;
+    remuxRef.current = { active: true, url: absUrl, audioIdx, start: tStart, reason, prevAudioIdx, videoH264: useH264 };
     remuxStartRef.current = tStart;
     sourcePending.current = tStart;
     resumeAfterLoad.current = resume;
@@ -956,7 +988,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     capturePlayedRanges();
     clearTimeout(remuxSeekTimer.current);
     pendingSeekRef.current = null;
-    remuxRef.current = { active: false, url: '', audioIdx: targetIdx, start: 0, reason: 'none', prevAudioIdx: targetIdx };
+    dropWindowRef.current = null;
+    remuxRef.current = { active: false, url: '', audioIdx: targetIdx, start: 0, reason: 'none', prevAudioIdx: targetIdx, videoH264: false };
     remuxStartRef.current = 0;
     remuxNeedsStart.current = false;
     setRemuxGen((n) => n + 1);
@@ -991,9 +1024,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         }
       }
     }
+    const activeReason = remuxRef.current.reason === 'codec' || remuxRef.current.reason === 'video'
+      ? remuxRef.current.reason
+      : 'track';
     if (immediate) {
-      const remuxReason = remuxRef.current.reason === 'codec' ? 'codec' : 'track';
-      startRemux(remuxRef.current.url, remuxRef.current.audioIdx, clamped, remuxReason, remuxRef.current.prevAudioIdx);
+      startRemux(remuxRef.current.url, remuxRef.current.audioIdx, clamped, activeReason, remuxRef.current.prevAudioIdx, remuxRef.current.videoH264);
       return;
     }
     pendingSeekRef.current = clamped;
@@ -1003,8 +1038,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const target = pendingSeekRef.current;
       pendingSeekRef.current = null;
       if (target !== null && remuxRef.current.active) {
-        const remuxReason = remuxRef.current.reason === 'codec' ? 'codec' : 'track';
-        startRemux(remuxRef.current.url, remuxRef.current.audioIdx, target, remuxReason, remuxRef.current.prevAudioIdx);
+        const curReason = remuxRef.current.reason === 'codec' || remuxRef.current.reason === 'video'
+          ? remuxRef.current.reason
+          : 'track';
+        startRemux(remuxRef.current.url, remuxRef.current.audioIdx, target, curReason, remuxRef.current.prevAudioIdx, remuxRef.current.videoH264);
       }
     }, 280);
   }, [getEffDuration, startRemux]);
@@ -1078,9 +1115,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const curPos = getRealTime();
       const prevIdx = remuxRef.current.prevAudioIdx;
       const prevTrack = probeTracksRef.current.find((a) => a.i === prevIdx);
+      const keepH264 = videoNeedsH264Ref.current || remuxRef.current.videoH264;
       toast(t('audioSwitchFailed'));
       if (prevTrack && isUndecodableCodec(prevTrack.codec)) {
-        startRemux(current.url, prevIdx, curPos, 'codec', prevIdx);
+        startRemux(current.url, prevIdx, curPos, 'codec', prevIdx, keepH264);
+      } else if (keepH264) {
+        startRemux(current.url, prevIdx, curPos, 'video', prevIdx, true);
       } else {
         stopRemuxToDirect(current.url, curPos, prevIdx);
       }
@@ -1120,7 +1160,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     hlsRef.current = null;
     clearTimeout(remuxSeekTimer.current);
     pendingSeekRef.current = null;
-    remuxRef.current = { active: false, url: '', audioIdx: 0, start: 0, reason: 'none', prevAudioIdx: 0 };
+    remuxRef.current = { active: false, url: '', audioIdx: 0, start: 0, reason: 'none', prevAudioIdx: 0, videoH264: false };
     remuxStartRef.current = 0;
     remuxNeedsStart.current = false;
     sourcePending.current = null;
@@ -1130,6 +1170,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     probeDoneRef.current = false;
     probeAudioCountRef.current = -1;
     silentCheckedRef.current = false;
+    videoNeedsH264Ref.current = false;
+    dropWindowRef.current = null;
 
     const url = current.url;
     if (!direct && isDebridPlaceholderUrl(url)) {
@@ -1141,14 +1183,17 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const wantSeriesLang = anime ? seriesAudio(id) : (type === 'series' ? seriesAudioLang(id) : undefined);
 
     const probeNonHls = async (sourceUrl: string) => {
-      const hasFf = await checkFfmpeg();
-      if (cancelled || !hasFf) return;
+      const ff = await checkFfmpegInfo();
+      if (cancelled || !ff.ok) return;
+      ffmpegOkRef.current = ff.ok;
+      h264EncoderRef.current = ff.h264Encoder;
       const absUrl = new URL(sourceUrl, location.href).href;
       try {
         const r = await fetch(`./api/probe?url=${encodeURIComponent(absUrl)}`);
         if (cancelled) return;
         if (r.status === 501) {
           ffmpegOkRef.current = false;
+          h264EncoderRef.current = null;
           setFfmpegOk(false);
           return;
         }
@@ -1157,6 +1202,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           duration?: number;
           placeholder?: boolean;
           finalUrl?: string;
+          video?: VideoProbeInfo;
           audio?: ProbeAudio[];
           subtitles?: { index: number; lang?: string; title?: string; codec?: string; forced?: boolean; hearing_impaired?: boolean }[];
         } = await r.json();
@@ -1193,6 +1239,17 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           probedDurRef.current = j.duration;
           syncDur();
         }
+        const probedNeedH264 = await shouldTranscodeVideoToH264({
+          hasFfmpeg: ff.ok,
+          hasH264Encoder: !!ff.h264Encoder,
+          isHls: false,
+          video: j.video,
+          stream: current,
+        });
+        if (cancelled) return;
+        if (probedNeedH264) videoNeedsH264Ref.current = true;
+        const wantVideoH264 = probedNeedH264 || videoNeedsH264Ref.current;
+
         const probed: AudioTrackItem[] = (j.audio || []).map((a) => ({
           i: a.index,
           label: a.title || a.lang || `#${a.index + 1}`,
@@ -1217,7 +1274,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         const hasNativeSwitch = !!nativeList && nativeList.length > 1;
         const targetUndecodable = isUndecodableCodec(target.codec);
 
-        if (hasNativeSwitch && !targetUndecodable) {
+        if (hasNativeSwitch && !targetUndecodable && !wantVideoH264) {
           const merged: AudioTrackItem[] = Array.from(nativeList).map((nt: any, idx) => ({
             i: idx,
             label: nt.label || probed[idx]?.label || nt.language || `#${idx + 1}`,
@@ -1238,27 +1295,58 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         }
 
         setAudioTracks(probed);
-        const needRemux = targetUndecodable || target.i !== defaultIdx;
+        const needRemux = wantVideoH264 || targetUndecodable || target.i !== defaultIdx;
         if (needRemux) {
-          const at = el.currentTime > 1 ? el.currentTime : keepTime;
-          if (targetUndecodable && target.i === defaultIdx) toast(t('audioRemuxing'));
-          startRemux(absUrl, target.i, at, targetUndecodable ? 'codec' : 'track', defaultIdx);
+          const alreadyMatching = remuxRef.current.active
+            && remuxRef.current.audioIdx === target.i
+            && (!wantVideoH264 || remuxRef.current.videoH264);
+          if (alreadyMatching) {
+            setAudioTrack(target.i);
+            return;
+          }
+          const at = remuxRef.current.active ? getRealTime() : (el.currentTime > 1 ? el.currentTime : keepTime);
+          const remuxReason = targetUndecodable ? 'codec' : (wantVideoH264 && target.i === defaultIdx ? 'video' : 'track');
+          if (targetUndecodable && target.i === defaultIdx && !wantVideoH264) toast(t('audioRemuxing'));
+          startRemux(absUrl, target.i, at, remuxReason, defaultIdx, wantVideoH264);
         } else {
           setAudioTrack(defaultIdx);
         }
       } catch {
-        /* probe unavailable or timed out: direct playback + silent-audio fallback remain active */
+        /* probe unavailable or timed out: direct playback + silent-audio/drop fallbacks remain active */
       }
+    };
+
+    const attachNonHls = (sourceUrl: string) => {
+      const absUrl = new URL(sourceUrl, location.href).href;
+      checkFfmpegInfo().then(async (ff) => {
+        if (cancelled) return;
+        ffmpegOkRef.current = ff.ok;
+        h264EncoderRef.current = ff.h264Encoder;
+        setFfmpegOk(ff.ok);
+        const upfrontH264 = await shouldTranscodeVideoToH264({
+          hasFfmpeg: ff.ok,
+          hasH264Encoder: !!ff.h264Encoder,
+          isHls: false,
+          stream: current,
+        });
+        if (cancelled) return;
+        if (upfrontH264) {
+          videoNeedsH264Ref.current = true;
+          startRemux(absUrl, 0, keepTime, 'video', 0, true, true);
+        } else {
+          el.src = sourceUrl;
+          el.currentTime = keepTime;
+          el.playbackRate = rateRef.current;
+          el.play().catch(() => {});
+        }
+        probeNonHls(sourceUrl);
+      });
     };
 
     if (current.magnet && !current.isHls) {
       openTorrent({ magnet: current.magnet }).catch(() => {}).finally(() => {
         if (cancelled) return;
-        el.src = url;
-        el.currentTime = keepTime;
-        el.playbackRate = rateRef.current;
-        el.play().catch(() => {});
-        probeNonHls(url);
+        attachNonHls(url);
       });
       return () => { cancelled = true; };
     }
@@ -1315,11 +1403,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         onSourceError('error');
       });
     } else {
-      el.src = url;
-      el.currentTime = keepTime;
-      el.playbackRate = rateRef.current;
-      el.play().catch(() => {});
-      probeNonHls(url);
+      attachNonHls(url);
     }
 
     return () => {
@@ -1404,13 +1488,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const curPos = getRealTime();
     const defaultIdx = probeTracksRef.current.find((x) => x.default)?.i ?? 0;
     const badCodec = isUndecodableCodec(a.codec);
-    if (a.i === defaultIdx && !badCodec) {
+    const needVideo = videoNeedsH264Ref.current || remuxRef.current.videoH264;
+    if (a.i === defaultIdx && !badCodec && !needVideo) {
       if (remuxRef.current.active) stopRemuxToDirect(current.url, curPos, a.i);
       else setAudioTrack(a.i);
       return;
     }
-    if (remuxRef.current.active && remuxRef.current.audioIdx === a.i) return;
-    startRemux(current.url, a.i, curPos, badCodec ? 'codec' : 'track', audioTrack);
+    if (remuxRef.current.active && remuxRef.current.audioIdx === a.i && remuxRef.current.videoH264 === needVideo) return;
+    startRemux(current.url, a.i, curPos, badCodec ? 'codec' : needVideo && a.i === defaultIdx ? 'video' : 'track', audioTrack, needVideo);
   }, [id, type, anime, current?.url, audioTrack, getRealTime, startRemux, stopRemuxToDirect]);
 
   // ---------- subtitles ----------
@@ -2051,11 +2136,34 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (zeroAudio || mozSilent) {
       silentCheckedRef.current = true;
       toast(t('audioRemuxing'));
-      startRemux(current.url, audioTrack || 0, el.currentTime, 'codec', audioTrack || 0);
+      startRemux(current.url, audioTrack || 0, el.currentTime, 'codec', audioTrack || 0, videoNeedsH264Ref.current);
     } else if (typeof v.webkitAudioDecodedByteCount === 'number' && v.webkitAudioDecodedByteCount > 0) {
       silentCheckedRef.current = true;
     }
   }, [current?.url, current?.isHls, audioTrack, startRemux, t]);
+
+  // Safety-net stutter detector: if direct play drops > 8% frames over 6 s while playing, switch to H.264 remux.
+  const checkFrameDrops = useCallback((el: HTMLVideoElement) => {
+    if (!current?.url || current.isHls || remuxRef.current.videoH264 || !ffmpegOkRef.current || !h264EncoderRef.current) return;
+    if (el.paused || el.seeking || el.readyState < 3 || sourcePending.current !== null || document.visibilityState === 'hidden') {
+      dropWindowRef.current = null;
+      return;
+    }
+    if (typeof el.getVideoPlaybackQuality !== 'function') return;
+    const q = el.getVideoPlaybackQuality();
+    const res = evaluateFrameDrops(dropWindowRef.current, {
+      now: Date.now(),
+      dropped: q.droppedVideoFrames,
+      total: q.totalVideoFrames,
+    });
+    dropWindowRef.current = res.nextWindow;
+    if (res.trigger) {
+      videoNeedsH264Ref.current = true;
+      dropWindowRef.current = null;
+      const activeAudioIdx = remuxRef.current.active ? remuxRef.current.audioIdx : (audioTrack || 0);
+      startRemux(current.url, activeAudioIdx, getRealTime(), 'video', activeAudioIdx, true);
+    }
+  }, [current?.url, current?.isHls, audioTrack, getRealTime, startRemux]);
 
   const title = pickAppTitle({
     lang,
@@ -2124,9 +2232,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         }}
         onDoubleClick={toggleFs}
         onPlay={() => { setPlaying(true); shareState(); }}
-        onPause={() => { setPlaying(false); save(); shareState(); }}
-        onSeeked={() => shareState()}
-        onWaiting={() => setWaiting(true)}
+        onPause={() => { dropWindowRef.current = null; setPlaying(false); save(); shareState(); }}
+        onSeeked={() => { dropWindowRef.current = null; shareState(); }}
+        onWaiting={() => { dropWindowRef.current = null; setWaiting(true); }}
         onPlaying={(e) => {
           if (placeholderHitRef.current) { e.currentTarget.pause(); return; }
           settleRemux(e.currentTarget);
@@ -2180,6 +2288,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           if (sourcePending.current !== null) return;
           checkEndPrompts();
           checkSilentAudio(e.currentTarget);
+          checkFrameDrops(e.currentTarget);
           if (Date.now() - savedAt.current > 10000) save();
         }}
         onEnded={() => {

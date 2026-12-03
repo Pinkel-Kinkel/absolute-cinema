@@ -34,6 +34,14 @@ export function parseQuality(text: string): { quality: number; label: string } {
   return { quality: 0, label: '' };
 }
 
+/**
+ * A copy filmed in a cinema, or taken from a pre-release screener, or with subtitles burnt into the picture:
+ * such releases often still call themselves 1080p, so they are recognised by name and never picked first.
+ */
+export function isCamRip(text: string): boolean {
+  return /\b(hd)?cam(rip)?\b|\bhq-?cam\b|\btele-?(sync|cine)\b|\b(hd)?ts(rip)?\b|\bhd-?tc\b|\btc\b|\b(dvd)?scr(eener)?\b|\bpdvd\b|\bhc\b|hard-?sub|korsub|cinema\s?city/i.test(text);
+}
+
 export function parseSize(text: string): { bytes?: number; label?: string } {
   const m = /(?:💾|size[:\s]*)?\s*(\d+(?:[.,]\d+)?)\s*(GB|GiB|MB|MiB)\b/i.exec(text);
   if (!m) return {};
@@ -85,7 +93,7 @@ export function parseStream(s: any, addonName: string, originalLang: string | un
     externalUrl: s.externalUrl,
     infoHash: s.infoHash,
     quality: q.quality,
-    qualityLabel: q.label,
+    qualityLabel: isCamRip(`${name} ${title} ${s.behaviorHints?.filename || ''}`) ? 'CAM' : q.label,
     sizeBytes: size.bytes,
     sizeLabel: size.label,
     audio,
@@ -118,6 +126,109 @@ export function isUndecodableCodec(codec?: string): boolean {
   if (!codec) return false;
   const c = codec.toLowerCase().trim();
   return UNDECODABLE_CODECS.has(c) || c.startsWith('dts') || c.startsWith('pcm_bluray');
+}
+
+export type TranscodeCodecFamily = 'hevc' | 'av1';
+
+export interface VideoProbeInfo {
+  codec?: string;
+  pix_fmt?: string;
+  width?: number;
+  height?: number;
+  fps?: number;
+}
+
+export interface VideoDecodingConfig {
+  type: 'file';
+  video: {
+    contentType: string;
+    width: number;
+    height: number;
+    bitrate: number;
+    framerate: number;
+  };
+}
+
+export interface MediaDecodingInfoLike {
+  supported: boolean;
+  smooth?: boolean;
+  powerEfficient?: boolean;
+}
+
+export type DecodingInfoFn = (config: VideoDecodingConfig) => Promise<MediaDecodingInfoLike>;
+
+export interface VideoTranscodeInput {
+  hasFfmpeg: boolean;
+  hasH264Encoder?: boolean;
+  isHls?: boolean;
+  video?: VideoProbeInfo | null;
+  stream?: Pick<StreamInfo, 'codec' | 'name' | 'title' | 'filename' | 'url' | 'quality'> | null;
+  decodingInfo?: DecodingInfoFn | null;
+}
+
+const HEVC_NAME_RE = /(?:^|[^a-z0-9])(x265|h\.?265|hevc)(?:[^a-z0-9]|$)/i;
+const AV1_NAME_RE = /(?:^|[^a-z0-9])(av1|av01)(?:[^a-z0-9]|$)/i;
+
+/** Identifies whether a video stream is HEVC or AV1 (probed codec wins over filename hints). */
+export function detectTranscodeCodec(
+  video?: VideoProbeInfo | null,
+  stream?: Pick<StreamInfo, 'codec' | 'name' | 'title' | 'filename' | 'url'> | null,
+): TranscodeCodecFamily | null {
+  if (video?.codec) {
+    const c = video.codec.toLowerCase().trim();
+    if (/^(hevc|h\.?265|x265|hev1|hvc1)$/.test(c)) return 'hevc';
+    if (/^(av1|av01)$/.test(c)) return 'av1';
+    return null;
+  }
+  if (!stream) return null;
+  if (stream.codec === 'HEVC') return 'hevc';
+  if (stream.codec === 'AV1') return 'av1';
+  const text = `${stream.name || ''} ${stream.title || ''} ${stream.filename || ''} ${stream.url || ''}`;
+  if (HEVC_NAME_RE.test(text)) return 'hevc';
+  if (AV1_NAME_RE.test(text)) return 'av1';
+  return null;
+}
+
+/** Builds the MediaCapabilities decodingInfo query for HEVC 10-bit or AV1 10-bit hardware decode check. */
+export function buildDecodingConfig(
+  family: TranscodeCodecFamily,
+  video?: VideoProbeInfo | null,
+  stream?: Pick<StreamInfo, 'quality'> | null,
+): VideoDecodingConfig {
+  const q = stream?.quality || 0;
+  const width = video?.width && video.width > 0 ? Math.round(video.width) : q === 2160 ? 3840 : q === 720 ? 1280 : 1920;
+  const height = video?.height && video.height > 0 ? Math.round(video.height) : q === 2160 ? 2160 : q === 720 ? 720 : 1080;
+  const framerate = video?.fps && Number.isFinite(video.fps) && video.fps > 0 ? video.fps : 24;
+  const bitrate = width >= 3000 ? 15_000_000 : 5_000_000;
+  const contentType = family === 'av1'
+    ? 'video/mp4; codecs="av01.0.08M.10"'
+    : 'video/mp4; codecs="hvc1.2.4.L120.B0"';
+  return {
+    type: 'file',
+    video: { contentType, width, height, bitrate, framerate },
+  };
+}
+
+/**
+ * Decides whether to play a non-HLS source through /api/remux?v=h264:
+ * true when local ffmpeg can encode H.264, source is HEVC/AV1, and the engine lacks power-efficient HW decode.
+ */
+export async function shouldTranscodeVideoToH264(input: VideoTranscodeInput): Promise<boolean> {
+  if (!input.hasFfmpeg || input.hasH264Encoder === false || input.isHls) return false;
+  const family = detectTranscodeCodec(input.video, input.stream);
+  if (!family) return false;
+  const check = input.decodingInfo !== undefined
+    ? input.decodingInfo
+    : (typeof navigator !== 'undefined' && typeof navigator.mediaCapabilities?.decodingInfo === 'function'
+      ? (cfg: VideoDecodingConfig) => navigator.mediaCapabilities.decodingInfo(cfg)
+      : null);
+  if (!check) return true;
+  try {
+    const info = await check(buildDecodingConfig(family, input.video, input.stream));
+    return !(info?.supported && info?.powerEfficient === true);
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -185,12 +296,18 @@ export function isDebridPlaceholder(opts: {
 export function streamScore(s: StreamInfo, prefer: Prefer = {}) {
   if (!s.url) return -1e9;
   let score = qualityFit(s.quality, prefer.quality || 1080);
+  // a cinema-camera / screener / hard-subbed copy only plays when nothing proper exists
+  if (s.qualityLabel === 'CAM') score -= 5000;
   // already cached on Real-Debrid: starts at once, where an uncached torrent may take minutes to fetch first
   if (isRdCached(s)) score += 900;
   // HEVC (x265), and 10-bit above all, plays with dropped frames in Chromium on many PCs: an H.264 copy of the
   // same quality goes first, HEVC stays for when there is nothing else
   const label = `${s.name} ${s.title} ${s.filename || ''}`;
   if (/\b(x265|hevc|h\.?265)\b/i.test(label)) score -= /10.?bit|hdr|main ?10/i.test(label) ? 450 : 300;
+  // AV1 has no hardware decoding on most PCs, TVs and phones (a GTX 1060 included) and stutters or never starts;
+  // MKV is only half supported by the browser engine: an H.264 MP4 of the same quality goes first
+  if (/\bav1\b/i.test(label)) score -= 700;
+  if (/\.mkv\b|\bmkv\b/i.test(label)) score -= 150;
   if (prefer.audio) {
     // anime: the language chosen for this series decides; when ffmpeg isn't available to pick an internal track,
     // an English-only dub beats dual-audio (whose default track 0 is usually Japanese).

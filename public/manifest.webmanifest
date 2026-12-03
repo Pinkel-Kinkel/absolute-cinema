@@ -1,6 +1,6 @@
 {
-  "name": "Marquee",
-  "short_name": "Marquee",
+  "name": "Absolute Cinema",
+  "short_name": "Absolute Cinema",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

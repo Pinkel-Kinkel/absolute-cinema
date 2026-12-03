@@ -4,6 +4,7 @@ import { getMeta, getRatings, searchTitles, seasonEpisodes } from '../api/meta';
 import { markWatched, rate, rememberItem, setSeriesAudio, toggleMyList, useStore } from '../store';
 import { formatRuntime, genreLabel, useLang, useT } from '../i18n';
 import { releaseLabel } from '../lib/release';
+import { useLocalDescription } from '../api/translate';
 import type { Episode, HistoryEntry, Item, Kind, Lang, Meta, Ratings, StreamInfo } from '../types';
 import { navigate, titleHref, watchHref } from '../router';
 import {
@@ -19,7 +20,7 @@ import {
 import { getSeasons, seasonText, type Seasons } from '../api/seasons';
 import { getSeasonTrailers, useSeasonArt, useSeasonTrailers } from '../api/seasonArt';
 import { Img, RatingBadges, Spinner } from '../components/ui';
-import { useProfile } from '../components/Cards';
+import { useNameInLang, useProfile } from '../components/Cards';
 import { matchPercent } from '../lib/recommend';
 import { IconBookmark, IconEye, IconFilm, IconPlay, IconSearch, IconThumbDown, IconThumbUp, IconTv, IconX, IconLove, IconStack, IconCheck } from '../components/Icons';
 import { RowShell } from '../components/Row';
@@ -215,6 +216,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const seasonArt = useSeasonArt(spin || meta, activeSeason);
   const seasonTrailers = useSeasonTrailers(meta, activeSeason);
 
+  // a Japanese/Chinese/Korean original (no Hebrew name on TMDB) shows its English name
+  const readableName = useNameInLang((spin || meta || { id: '', type, name: '' }) as Item);
   if (err) return <div className="page-pad center"><p className="muted">{t('error')}</p><button className="btn btn-glass" onClick={() => location.reload()}>{t('retry')}</button></div>;
   if (!meta) return <DetailSkeleton />;
   const upcoming = type === 'movie' ? releaseLabel(meta.releaseDate, lang) : null;
@@ -301,10 +304,10 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   fallbacks={[cur.logo !== displayLogo && !(lang === 'he' && englishLogo(cur.logo)) ? cur.logo : undefined]}
                   mediaType={type}
                   alt={seasonArt.name || cur.name}
-                  fallback={<h1 className="detail-name" dir="auto">{seasonArt.name || cur.name}</h1>}
+                  fallback={<h1 className="detail-name" dir="auto">{seasonArt.name || readableName}</h1>}
                 />
               ) : (
-                <h1 className="detail-name" dir="auto">{seasonArt.name || cur.name}</h1>
+                <h1 className="detail-name" dir="auto">{seasonArt.name || readableName}</h1>
               )}
               {sName ? (
                 sOrig ? <div className="detail-orig" dir="auto">{sOrig}</div> : null
@@ -323,7 +326,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               {type === 'series' && !sName && cur.seasons?.filter((x) => x > 0).length ? <><span className="dot" /><span>{cur.seasons.filter((x) => x > 0).length} {t('seasons')}</span></> : null}
             </div>
             <div className="chips">{(meta.genres || []).slice(0, 5).map((g) => <span className="chip" key={g}>{genreLabel(g, lang)}</span>)}</div>
-            {description ? <p className="detail-desc" dir="auto">{description}</p> : null}
+            {description ? <LocalDesc text={description} /> : null}
             <div className="detail-actions">
               {upcoming ? (
                 // not released yet: no torrents exist, so say when it comes out instead of a play button that finds nothing
@@ -706,4 +709,10 @@ function FilmSeries({ fr, current, className }: { fr: Franchise; current: string
       </AnimatePresence>
     </div>
   );
+}
+
+/** The description, machine-translated into Hebrew when only an English text exists (new titles). */
+function LocalDesc({ text }: { text: string }) {
+  const shown = useLocalDescription(text, useLang());
+  return <p className="detail-desc" dir="auto">{shown}</p>;
 }

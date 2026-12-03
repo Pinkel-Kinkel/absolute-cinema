@@ -1,12 +1,14 @@
-﻿# Creates a desktop shortcut "Marquee" that launches the Electron desktop app from the project folder.
-# It starts electron.exe itself (no npx, no console window); the app runs its own server inside.
+﻿# Creates a desktop shortcut "Absolute Cinema" that launches the native WebView2 desktop app.
+# Marquee.exe finds the project root automatically and starts the Node server hidden if needed.
 $desktop = [Environment]::GetFolderPath('Desktop')
+$old = Join-Path $desktop 'Marquee.lnk'
+if (Test-Path $old) { Remove-Item -LiteralPath $old -Force }
 $ws = New-Object -ComObject WScript.Shell
-$lnk = $ws.CreateShortcut((Join-Path $desktop 'Marquee.lnk'))
+$lnk = $ws.CreateShortcut((Join-Path $desktop 'Absolute Cinema.lnk'))
 $app = Split-Path -Parent $PSScriptRoot
-$lnk.TargetPath = Join-Path $app 'node_modules\electron\dist\electron.exe'
-$lnk.Arguments = "`"$app`""
+$lnk.TargetPath = Join-Path $app 'desktop\bin\Marquee.exe'
+$lnk.Arguments = ''
 $lnk.WorkingDirectory = $app
 $lnk.IconLocation = "$app\tools\marquee.ico"
-$lnk.Description = 'Marquee - desktop app'
+$lnk.Description = 'Absolute Cinema - desktop app'
 $lnk.Save()

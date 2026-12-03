@@ -664,6 +664,10 @@
 }
 
 @media (max-width: 760px) {
+  .spot-open-btn {
+    width: 100%;
+    justify-content: space-between;
+  }
   .spot-modal-wrap {
     padding: 8px;
   }
@@ -679,17 +683,44 @@
   .spot-modal-foot {
     padding-inline: 14px;
   }
+  .spot-modal-toolbar,
+  .spot-modal-foot {
+    flex-wrap: wrap;
+  }
   .spot-grid {
     grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
     gap: 10px;
   }
   .spot-preview {
-    min-height: 175px;
+    width: 100%;
+    max-width: 100%;
+    min-height: 185px;
     aspect-ratio: 16 / 9;
   }
+  .spot-preview-top {
+    flex-wrap: wrap;
+    padding: 10px 10px 0;
+  }
+  .spot-preview-cat {
+    max-width: 100%;
+    font-size: 11px;
+    padding: 2px 7px;
+  }
   .spot-preview-foot {
+    inset: auto 10px 10px 10px;
     flex-direction: column;
     align-items: flex-start;
     gap: 8px;
+  }
+  .spot-preview-identity {
+    width: 100%;
+  }
+  .spot-preview-title {
+    font-size: 18px;
+  }
+  .spot-preview-sub {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    font-size: 11.5px;
   }
 }

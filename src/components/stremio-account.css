@@ -1,0 +1,231 @@
+/* Stremio account settings card + first-run welcome card */
+.stremio-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.stremio-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, #7b5bf5, #4b32c3);
+  color: #fff;
+  box-shadow: 0 6px 20px rgba(123, 91, 245, 0.35);
+}
+
+.stremio-badge svg {
+  width: 21px;
+  height: 21px;
+}
+
+.stremio-head-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.stremio-head-text h3 {
+  margin: 0 0 2px;
+  font-size: 17px;
+}
+
+.stremio-head-text .set-hint {
+  margin: 0;
+}
+
+.stremio-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.stremio-form .input {
+  min-width: 185px;
+  flex: 1 1 200px;
+}
+
+.stremio-form .btn {
+  height: 42px;
+  padding: 0 20px;
+  flex: none;
+}
+
+.stremio-note {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--faint);
+}
+
+/* Signed-in state */
+.stremio-user {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--line);
+}
+
+.stremio-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  flex: none;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, #7b5bf5, #4b32c3);
+  color: #fff;
+  font-weight: 800;
+  font-size: 20px;
+  box-shadow: 0 6px 18px rgba(123, 91, 245, 0.28);
+}
+
+.stremio-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.stremio-user-info {
+  flex: 1;
+  min-width: 180px;
+}
+
+.stremio-user-name {
+  font-weight: 700;
+  font-size: 15.5px;
+  line-height: 1.25;
+}
+
+.stremio-user-email {
+  color: var(--muted);
+  font-size: 13.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stremio-sync-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 5px;
+  font-size: 13px;
+  color: #d6d6e0;
+}
+
+.stremio-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--good);
+  box-shadow: 0 0 8px rgba(61, 220, 132, 0.6);
+}
+
+.stremio-dot.syncing {
+  background: var(--accent-2);
+  box-shadow: 0 0 8px rgba(255, 179, 71, 0.6);
+  animation: stremioPulse 1s ease-in-out infinite;
+}
+
+.stremio-dot.warn {
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(255, 77, 90, 0.6);
+}
+
+@keyframes stremioPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+.stremio-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stremio-signout-btn {
+  color: #f3b5bb;
+}
+
+.stremio-signout-btn:hover {
+  background: rgba(255, 77, 90, 0.16);
+  color: #fff;
+}
+
+/* First-run welcome card on Home */
+.stremio-welcome {
+  margin: 0 var(--gutter);
+  padding: 20px 22px;
+  border-radius: 18px;
+  background:
+    radial-gradient(ellipse at top right, rgba(123, 91, 245, 0.18), transparent 62%),
+    rgba(20, 20, 30, 0.88);
+  border: 1px solid rgba(123, 91, 245, 0.32);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.stremio-welcome-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.stremio-welcome-title {
+  margin: 0 0 3px;
+  font-size: clamp(17px, 1.8vw, 21px);
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.stremio-welcome-desc {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+  max-width: 640px;
+}
+
+.stremio-welcome-dismiss {
+  flex: none;
+  padding: 6px 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  transition: background 0.2s, color 0.2s;
+}
+
+.stremio-welcome-dismiss:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+@media (max-width: 760px) {
+  .stremio-welcome {
+    padding: 16px;
+    border-radius: 15px;
+  }
+  .stremio-form .btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .stremio-actions {
+    width: 100%;
+  }
+  .stremio-actions .btn {
+    flex: 1;
+    justify-content: center;
+  }
+}

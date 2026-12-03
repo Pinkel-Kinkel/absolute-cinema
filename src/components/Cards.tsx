@@ -7,10 +7,11 @@ import { IconCheck, IconPlay, IconX, TomatoIcon } from './Icons';
 import { useCardRatings } from '../api/ratings';
 import { usePoster } from '../api/heposters';
 import { useSeasonArt } from '../api/seasonArt';
-import { useStore } from '../store';
+import { getState, useStore } from '../store';
 import { buildProfile, matchPercent } from '../lib/recommend';
 import { useLang, useT } from '../i18n';
 import { getJson } from '../api/http';
+import { tmdbLocalize } from '../api/tmdb';
 import {
   HoverPreviewPortal,
   cancelPendingHover,
@@ -24,25 +25,36 @@ import './preview.css';
 // ---------- the title's name in the app's language ----------
 // Addons (and names saved while the app was in Hebrew) can hand over a Hebrew title while the app is in English:
 // then the English name comes from the item itself or from Cinemeta, once per title.
+// Titles TMDB has no Hebrew name for come back in their original script (Japanese, Chinese, Korean): those, in
+// either language, show the English name instead.
 const englishNames = new Map<string, Promise<string | null>>();
 const HEBREW = /[֐-׿]/;
+const CJK = /[぀-ヿ㐀-鿿가-힯]/;
+const readable = (n?: string | null) => !!n && !HEBREW.test(n) && !CJK.test(n);
 function englishName(it: Item): Promise<string | null> {
   const tt = it.imdbId || (it.id.startsWith('tt') ? it.id : '');
-  if (!tt) return Promise.resolve(null);
-  if (!englishNames.has(tt)) {
-    englishNames.set(tt, getJson(`https://v3-cinemeta.strem.io/meta/${it.type === 'movie' ? 'movie' : 'series'}/${tt}.json`, { ttl: 7 * 86400 })
-      .then((j: any) => (j?.meta?.name && !HEBREW.test(j.meta.name) ? String(j.meta.name) : null))
-      .catch(() => null));
+  const key = tt || (it.tmdbId ? `tmdb:${it.type}:${it.tmdbId}` : '');
+  if (!key) return Promise.resolve(null);
+  if (!englishNames.has(key)) {
+    const tmdbKey = getState().settings.tmdbKey;
+    const viaTmdb = () => (it.tmdbId && tmdbKey
+      ? tmdbLocalize(tmdbKey, 'en', it.type, it.tmdbId).then((x) => (readable(x.name) ? x.name! : null)).catch(() => null)
+      : Promise.resolve(null));
+    englishNames.set(key, (tt
+      ? getJson(`https://v3-cinemeta.strem.io/meta/${it.type === 'movie' ? 'movie' : 'series'}/${tt}.json`, { ttl: 7 * 86400 })
+        .then((j: any) => (readable(j?.meta?.name) ? String(j.meta.name) : null))
+        .catch(() => null)
+      : Promise.resolve(null)).then((n) => n || viaTmdb()));
   }
-  return englishNames.get(tt)!;
+  return englishNames.get(key)!;
 }
-function useNameInLang(it: Item, active: boolean) {
+/** The name to show for a title in the app's language: never Hebrew in English, never a CJK original. */
+export function useNameInLang(it: Item, active = true) {
   const lang = useLang();
-  const local = lang === 'en' && HEBREW.test(it.name)
-    ? [it.originalName, it.searchName].find((n) => n && !HEBREW.test(n))
-    : undefined;
+  const foreign = CJK.test(it.name) || (lang === 'en' && HEBREW.test(it.name));
+  const local = foreign ? [it.originalName, it.searchName].find((n) => readable(n)) : undefined;
   const [fetched, setFetched] = useState<string | null>(null);
-  const need = lang === 'en' && HEBREW.test(it.name) && !local;
+  const need = foreign && !local;
   useEffect(() => {
     if (!need || !active) return;
     let live = true;
@@ -177,6 +189,7 @@ export function ContinueCard({ entry, onRemove, index = 0 }: { entry: HistoryEnt
     return Number.isFinite(n) ? n : undefined;
   })() : undefined);
   const art = useSeasonArt(it, it.type === 'series' ? season : undefined, entry.episode);
+  const name = useNameInLang(it);
   const bg = entry.epThumb || art.background || art.poster || it.background || it.poster;
   const isPoster = !entry.epThumb && !!bg && !!art.poster && bg === art.poster;
   const pct = entry.duration ? entry.position / entry.duration : 0;
@@ -199,7 +212,7 @@ export function ContinueCard({ entry, onRemove, index = 0 }: { entry: HistoryEnt
         <div className="wcard-shade" />
         <span className="wcard-play"><IconPlay /></span>
         <div className="wcard-text" style={{ textAlign: 'start' }}>
-          <div className="wcard-title">{it.name}</div>
+          <div className="wcard-title">{name}</div>
           {sub ? <div className="wcard-sub">{sub}</div> : null}
         </div>
         <div className="card-progress"><span style={{ width: `${Math.max(2, pct * 100)}%` }} /></div>

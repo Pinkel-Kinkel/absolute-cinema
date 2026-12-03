@@ -38,3 +38,11 @@ test('failover stays on the same quality and audio', async () => {
   assert.equal(nextSource(cur, ranked, [])?.url, same.url);
   assert.equal(nextSource(cur, ranked, [same.url!])?.url, other720.url);
 });
+
+test('cinema-camera, screener and hard-subbed copies are recognised', async () => {
+  const { isCamRip } = await import('../src/lib/streams.ts');
+  for (const n of ['Movie.2025.1080p.HDCAM.x264', 'Film 2025 TeleSync 720p', 'Movie.2025.HDTS.1080p', 'Movie 2025 HC HDRip', 'JJK Execution 1080p CinemaCity', 'Movie.2024.DVDSCR', 'Movie.2025.1080p.TS.x264'])
+    assert.equal(isCamRip(n), true, n);
+  for (const n of ['Movie.2025.1080p.WEB-DL.x264', 'Movie.2024.2160p.BluRay.HDR', 'Camera.Obscura.2020.1080p.BluRay', 'Scream.2022.1080p.WEBRip'])
+    assert.equal(isCamRip(n), false, n);
+});

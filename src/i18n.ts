@@ -75,6 +75,17 @@ const he = {
   spotlightSelected: 'נבחרו', spotlightRemoveToAdd: 'הסר אחד כדי להוסיף', spotlightTitlesCount: 'כותרים',
   spotlightCatalogsCount: 'קטלוגים', spotlightPickHint: 'בחר עד 3 קטלוגים מהרשימה למטה',
   spotlightEmptySearch: 'לא נמצאו קטלוגים תואמים', spotlightOff: 'כבוי', spotlightNoPreview: 'אין כותרים עם רקע זמין בקטלוגים שנבחרו',
+  secStremio: 'חשבון Stremio', stremioAccountHint: 'סנכרן תוספים, רשימה, התקדמות צפייה ולייקים בין כל המכשירים שלך',
+  stremioEmail: 'אימייל', stremioPassword: 'סיסמה', stremioSignIn: 'התחבר', stremioSigningIn: 'מתחבר…',
+  stremioPasswordNote: 'הסיסמה משמשת להתחברות בלבד ואינה נשמרת',
+  stremioSyncedPrefix: 'מסונכרן', stremioSyncing: 'מסנכרן…', stremioSyncNow: 'סנכרן עכשיו', stremioSignOut: 'התנתק',
+  stremioSignedIn: 'מחובר ל-Stremio', stremioSignedOut: 'התנתקת מחשבון Stremio',
+  stremioSyncDone: 'הסנכרון הושלם', stremioSyncFailed: 'הסנכרון נכשל. נסה שוב',
+  stremioSessionExpired: 'פג תוקף החיבור ל-Stremio — יש להתחבר מחדש',
+  stremioAddonsCount: 'תוספים', stremioLibraryCount: 'בספרייה',
+  stremioWelcomeTitle: 'חבר את חשבון ה-Stremio שלך',
+  stremioWelcomeDesc: 'התוספים, הרשימה, היסטוריית הצפייה והלייקים שלך יסתנכרנו אוטומטית בין המחשב, הטלפון והטלוויזיה.',
+  stremioWelcomeDismiss: 'לא עכשיו',
 };
 
 type Dict = typeof he;
@@ -153,6 +164,17 @@ const en: Dict = {
   spotlightSelected: 'Selected', spotlightRemoveToAdd: 'Remove one to add', spotlightTitlesCount: 'titles',
   spotlightCatalogsCount: 'catalogs', spotlightPickHint: 'Pick up to 3 catalogs from the list below',
   spotlightEmptySearch: 'No matching catalogs', spotlightOff: 'Off', spotlightNoPreview: 'No titles with artwork available in the chosen catalogs',
+  secStremio: 'Stremio Account', stremioAccountHint: 'Sync addons, My List, watch progress and likes across all your devices',
+  stremioEmail: 'Email', stremioPassword: 'Password', stremioSignIn: 'Sign in', stremioSigningIn: 'Signing in…',
+  stremioPasswordNote: 'Your password is used once to sign in and is never saved',
+  stremioSyncedPrefix: 'Synced', stremioSyncing: 'Syncing…', stremioSyncNow: 'Sync now', stremioSignOut: 'Sign out',
+  stremioSignedIn: 'Signed in to Stremio', stremioSignedOut: 'Signed out of Stremio',
+  stremioSyncDone: 'Sync complete', stremioSyncFailed: 'Sync failed. Try again',
+  stremioSessionExpired: 'Stremio session expired — please sign in again',
+  stremioAddonsCount: 'addons', stremioLibraryCount: 'in library',
+  stremioWelcomeTitle: 'Connect your Stremio account',
+  stremioWelcomeDesc: 'Your addons, list, watch progress and likes will sync automatically across PC, phone and TV.',
+  stremioWelcomeDismiss: 'Not now',
 };
 
 const dicts: Record<Lang, Dict> = { he, en };

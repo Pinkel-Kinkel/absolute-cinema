@@ -74,6 +74,16 @@ export interface SpotlightCatalogKey {
   id: string;
 }
 
+export interface StremioAccountInfo {
+  authKey: string;
+  email: string;
+  name?: string;
+  avatar?: string;
+  lastSyncAt?: number;
+  syncedAddons?: number;
+  syncedLibrary?: number;
+}
+
 export interface Settings {
   lang: Lang;
   tmdbKey: string;
@@ -81,6 +91,7 @@ export interface Settings {
   mdblistKey: string;
   rdKey?: string;
   rdEnabled?: boolean;
+  stremio?: StremioAccountInfo | null;
   addons: string[]; // manifest URLs
   subtitleSize: number; // 0.7 .. 1.6
   preferredSub: 'heb' | 'eng' | 'off';

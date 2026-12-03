@@ -9,6 +9,7 @@ import { Row, RowShell } from '../components/Row';
 import { ContinueCard, useProfile } from '../components/Cards';
 import { prefersType, recommend, seedIsLiked, seedTitle, topGenres } from '../lib/recommend';
 import { freeFilmItems } from '../api/freeFilms';
+import { StremioWelcomeCard } from '../components/StremioAccount';
 import {
   discoverTypeLabel,
   fetchSpotlightCatalogItems,
@@ -160,6 +161,7 @@ export function Browse({ tab }: { tab: Tab }) {
         )
       ) : null}
       <div className={`rows browse-rows${showHero ? '' : ' flat spotlight-off-rows'}`}>
+        {isHome ? <StremioWelcomeCard /> : null}
         <ContinueRow tab={tab} />
         <ForYouRow tab={tab} />
         <BecauseRow tab={tab} />

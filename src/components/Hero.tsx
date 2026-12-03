@@ -4,6 +4,7 @@ import type { Item } from '../types';
 import { navigate, titleHref } from '../router';
 import { IconFilm, IconInfo, IconPlay, IconX, TomatoIcon } from './Icons';
 import { getMeta } from '../api/meta';
+import { useLocalDescription } from '../api/translate';
 import { releaseLabel } from '../lib/release';
 import { formatRuntime, genreLabel, useLang, useT } from '../i18n';
 import { useProfile } from './Cards';
@@ -101,6 +102,7 @@ export function Hero({
   const heroImdbId = cur?.imdbId || heroRatings.imdbId || (cur?.id.startsWith('tt') ? cur.id : undefined);
   const heroRt = typeof heroRatings.rt === 'number' && isFinite(heroRatings.rt) ? heroRatings.rt : undefined;
   const desc = useHebrewDescription(cur, lang);
+  const shownDesc = useLocalDescription(desc || cur?.description, lang);
   // catalog items carry no running time: it comes from the title's details (the same fetch the trailer uses)
   const [runtimes, setRuntimes] = useState<Record<string, string>>({});
   const [releases, setReleases] = useState<Record<string, string | null>>({});
@@ -177,7 +179,7 @@ export function Hero({
               {runtimes[it.id] ? <span className="hero-year">{formatRuntime(runtimes[it.id], lang)}</span> : null}
               {(it.genres || []).slice(0, 3).map((g) => <span key={g} className="chip">{genreLabel(g, lang)}</span>)}
             </div>
-            {desc || it.description ? <p className="hero-desc" dir="auto">{desc || it.description}</p> : null}
+            {shownDesc ? <p className="hero-desc" dir="auto">{shownDesc}</p> : null}
             <div className="hero-actions">
               {releases[it.id] ? (
                 <button className="btn btn-primary" disabled title={releases[it.id]!}>{lang === 'he' ? 'עוד לא יצא' : 'Not out yet'} · {releases[it.id]}</button>

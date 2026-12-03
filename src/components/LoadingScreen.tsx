@@ -54,7 +54,8 @@ export function LoadingScreen({ name, logo, background, isPoster, torrentId, pha
             </>
           )}
         </div>
-        <div className="load-line" dir="auto">{line}</div>
+        {/* no status text under the title: the filling logo is the progress, as the user asked */}
+        <span className="sr-only" aria-live="polite">{line}</span>
       </div>
     </motion.div>
   );

@@ -9,6 +9,8 @@ import { testOmdbKey } from '../api/meta';
 import { testMdblistKey } from '../api/ratings';
 import { ImportHistory } from '../components/ImportHistory';
 import { RealDebrid } from '../components/RealDebrid';
+import { StremioAccount } from '../components/StremioAccount';
+import { notifyAddonsChanged } from '../api/stremioAccount';
 import { IconPuzzle, IconTrash } from '../components/Icons';
 import { Avatar } from '../components/Profiles';
 import { navigate } from '../router';
@@ -22,7 +24,7 @@ import {
   type SpotlightCatalogEntry,
 } from '../components/SpotlightPicker';
 
-const SECTIONS = ['secProfile', 'secHome', 'secBrand', 'secLanguage', 'secPlayback', 'secSubtitles', 'secAddons', 'secServices', 'secImport', 'secData', 'secShortcuts', 'secAbout'] as const;
+const SECTIONS = ['secStremio', 'secProfile', 'secHome', 'secBrand', 'secLanguage', 'secPlayback', 'secSubtitles', 'secAddons', 'secServices', 'secImport', 'secData', 'secShortcuts', 'secAbout'] as const;
 
 export function Settings() {
   const t = useT();
@@ -36,14 +38,14 @@ export function Settings() {
     list: useStore((x) => x.myList.length),
     likes: useStore((x) => Object.values(x.ratings).filter((v) => v > 0).length),
   };
-  const [active, setActive] = useState<string>('secProfile');
+  const [active, setActive] = useState<string>('secStremio');
   const refs = useRef<Record<string, HTMLElement | null>>({});
 
   // highlight the section being read
   useEffect(() => {
     const io = new IntersectionObserver((entries) => {
       const vis = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
-      if (vis) setActive(vis.target.getAttribute('data-sec') || 'secProfile');
+      if (vis) setActive(vis.target.getAttribute('data-sec') || 'secStremio');
     }, { rootMargin: '-90px 0px -60% 0px' });
     Object.values(refs.current).forEach((el) => el && io.observe(el));
     return () => io.disconnect();
@@ -64,6 +66,10 @@ export function Settings() {
       </aside>
 
       <div className="settings">
+        <section {...sec('secStremio')}>
+          <StremioAccount />
+        </section>
+
         <section {...sec('secProfile')}>
           <div className="profile-card">
             <Avatar profile={me} size={76} />
@@ -79,8 +85,10 @@ export function Settings() {
           </div>
           <div className="set-row">
             <div className="grow"><label>{t('profiles')}</label><p className="set-hint" style={{ margin: 0 }}>{profiles.length} · {t('profilesHint')}</p></div>
-            <button className="btn btn-glass btn-sm" onClick={() => navigate('/profiles?manage=1')}>{t('manageProfiles')}</button>
-            {profiles.length > 1 ? <button className="btn btn-glass btn-sm" onClick={() => navigate('/profiles')}>{t('switchProfile')}</button> : null}
+            <div className="set-actions">
+              <button className="btn btn-glass btn-sm" onClick={() => navigate('/profiles?manage=1')}>{t('manageProfiles')}</button>
+              {profiles.length > 1 ? <button className="btn btn-glass btn-sm" onClick={() => navigate('/profiles')}>{t('switchProfile')}</button> : null}
+            </div>
           </div>
         </section>
 
@@ -170,11 +178,13 @@ export function Settings() {
           <h3>{t('secData')}</h3>
           <div className="set-row">
             <div className="grow"><label>{t('backup')}</label><p className="set-hint" style={{ margin: 0 }}>{t('backupHint')}</p></div>
-            <button className="btn btn-glass btn-sm" onClick={exportBackup}>{t('exportBackup')}</button>
-            <label className="btn btn-glass btn-sm" style={{ cursor: 'pointer' }}>
-              {t('restoreBackup')}
-              <input type="file" accept=".json" hidden onChange={(e) => restoreBackup(e.target.files?.[0], t)} />
-            </label>
+            <div className="set-actions">
+              <button className="btn btn-glass btn-sm" onClick={exportBackup}>{t('exportBackup')}</button>
+              <label className="btn btn-glass btn-sm" style={{ cursor: 'pointer' }}>
+                {t('restoreBackup')}
+                <input type="file" accept=".json" hidden onChange={(e) => restoreBackup(e.target.files?.[0], t)} />
+              </label>
+            </div>
           </div>
           <div className="set-row">
             <div className="grow"><label>{t('clearHistory')}</label><p className="set-hint" style={{ margin: 0 }}>{t('clearHistoryHint')}</p></div>
@@ -197,7 +207,7 @@ export function Settings() {
 
         <section {...sec('secAbout')}>
           <h3>{t('secAbout')}</h3>
-          <p className="set-hint">Marquee 1.2 · {t('aboutText')}</p>
+          <p className="set-hint">Absolute Cinema 1.2 · {t('aboutText')}</p>
         </section>
       </div>
     </div>
@@ -208,7 +218,7 @@ function exportBackup() {
   const blob = new Blob([JSON.stringify(getState(), null, 1)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `marquee-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.download = `absolute-cinema-backup-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
@@ -361,13 +371,15 @@ function Brand() {
       </div>
       <div className="set-row">
         <div className="grow"><label>{t('brandName')}</label><p className="set-hint" style={{ margin: 0 }}>{t('brandNameHint')}</p></div>
-        <input className="input" style={{ maxWidth: 240 }} value={s.appName} maxLength={24} placeholder="Marquee" onChange={(e) => updateSettings({ appName: e.target.value })} />
+        <input className="input brand-name-input" value={s.appName} maxLength={24} placeholder="Absolute Cinema" onChange={(e) => updateSettings({ appName: e.target.value })} />
       </div>
       <div className="set-row">
         <div className="grow"><label>{t('brandLogo')}</label><p className="set-hint" style={{ margin: 0 }}>{t('brandLogoHint')}</p></div>
         <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ''; }} />
-        <button className="btn btn-glass btn-sm" onClick={() => fileRef.current?.click()}>{t('brandUpload')}</button>
-        {s.appLogo ? <button className="btn btn-glass btn-sm" onClick={() => updateSettings({ appLogo: '' })}>{t('brandReset')}</button> : null}
+        <div className="set-actions">
+          <button className="btn btn-glass btn-sm" onClick={() => fileRef.current?.click()}>{t('brandUpload')}</button>
+          {s.appLogo ? <button className="btn btn-glass btn-sm" onClick={() => updateSettings({ appLogo: '' })}>{t('brandReset')}</button> : null}
+        </div>
       </div>
       <div className="set-row">
         <div className="grow"><label>{t('brandColor')}</label></div>
@@ -402,7 +414,10 @@ function Addons() {
     try {
       const m = await loadManifest(u);
       setManifests((x) => ({ ...x, [u]: m }));
-      if (!addons.includes(u)) updateSettings({ addons: [...addons, u] });
+      if (!addons.includes(u)) {
+        updateSettings({ addons: [...addons, u] });
+        notifyAddonsChanged();
+      }
       setUrl('');
       toast(`${t('addonAdded')}: ${m.name}`);
     } catch {
@@ -436,7 +451,7 @@ function Addons() {
                   <b>{m?.name || u.replace(/^https?:\/\//, '').split('/')[0]}</b>
                   <span>{m ? `${kind(m)}${m.version ? ' · v' + m.version : ''}` : m === null ? t('addonFailed') : t('loading')}</span>
                 </div>
-                <button className="icon-btn" onClick={() => updateSettings({ addons: addons.filter((x) => x !== u) })} title={t('remove')} aria-label={t('remove')}><IconTrash /></button>
+                <button className="icon-btn" onClick={() => { updateSettings({ addons: addons.filter((x) => x !== u) }); notifyAddonsChanged(); }} title={t('remove')} aria-label={t('remove')}><IconTrash /></button>
               </motion.div>
             );
           })}

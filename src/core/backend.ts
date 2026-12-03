@@ -894,6 +894,71 @@ export function createBackend(ctx: Ctx) {
     return out;
   }
 
+  const STREMIO_API_METHODS = new Set([
+    'login',
+    'logout',
+    'getUser',
+    'addonCollectionGet',
+    'addonCollectionSet',
+    'datastoreGet',
+    'datastorePut',
+  ]);
+
+  async function stremioApi(i: In): Promise<Out> {
+    try {
+      const parsed = JSON.parse(i.body || '{}');
+      const method = typeof parsed?.method === 'string' ? parsed.method : '';
+      if (!STREMIO_API_METHODS.has(method)) return json({ error: 'bad method' }, 400);
+      const ms = method.startsWith('datastore') || method.startsWith('addonCollection') ? 30000 : 20000;
+      const r = await ctx.fetch(
+        `https://api.strem.io/api/${method}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(parsed.payload || {}) },
+        ms,
+      );
+      const data = await r.json().catch(() => null);
+      if (data === null) return json({ error: 'upstream ' + r.status }, r.ok ? 502 : r.status);
+      return json(data, r.status);
+    } catch (e: any) {
+      return json({ error: String(e?.message || e) }, 502);
+    }
+  }
+
+  async function stremioLikesRoute(i: In): Promise<Out> {
+    try {
+      const { authKey } = JSON.parse(i.body || '{}');
+      if (!authKey || typeof authKey !== 'string') return json({ error: 'no auth' }, 400);
+      const ratings = await stremioLikes(authKey);
+      return json({ ratings });
+    } catch (e: any) {
+      return json({ error: String(e?.message || e) }, 502);
+    }
+  }
+
+  async function stremioLikeSend(i: In): Promise<Out> {
+    try {
+      const { authToken, mediaId, mediaType, status } = JSON.parse(i.body || '{}');
+      if (!authToken || typeof authToken !== 'string' || !mediaId || typeof mediaId !== 'string') {
+        return json({ error: 'bad request' }, 400);
+      }
+      const mt = mediaType === 'series' ? 'series' : mediaType === 'movie' ? 'movie' : null;
+      const st = status === 'liked' || status === 'loved' || status === null ? status : undefined;
+      if (!mt || st === undefined) return json({ error: 'bad request' }, 400);
+      const r = await ctx.fetch(
+        'https://likes.stremio.com/api/send',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ authToken, mediaId, mediaType: mt, status: st }),
+        },
+        15000,
+      );
+      const data = await r.json().catch(() => ({ ok: r.ok }));
+      return json(data, r.ok ? 200 : r.status);
+    } catch (e: any) {
+      return json({ error: String(e?.message || e) }, 502);
+    }
+  }
+
   async function stremioLibrary(i: In): Promise<Out> {
     try {
       const { email, password } = JSON.parse(i.body || '{}');
@@ -942,6 +1007,9 @@ export function createBackend(ctx: Ctx) {
         case '/api/imdb': return imdb(q);
         case '/api/franchise': return franchise(q);
         case '/api/seasons': return seasons(q);
+        case '/api/stremio-api': return i.method === 'POST' ? stremioApi(i) : json({ error: 'method' }, 405);
+        case '/api/stremio-likes': return i.method === 'POST' ? stremioLikesRoute(i) : json({ error: 'method' }, 405);
+        case '/api/stremio-like-send': return i.method === 'POST' ? stremioLikeSend(i) : json({ error: 'method' }, 405);
         case '/api/stremio-library': return i.method === 'POST' ? stremioLibrary(i) : json({ error: 'method' }, 405);
         case '/api/state': return state(i);
         case '/api/ping': return json({ ok: true, app: 'marquee' });

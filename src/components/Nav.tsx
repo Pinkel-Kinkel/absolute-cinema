@@ -6,7 +6,7 @@ import { useStore } from '../store';
 import type { Settings } from '../types';
 
 /** The app's name and logo as set under Settings → Branding. */
-export const brandOf = (s: Settings) => ({ name: s.appName?.trim() || 'Marquee', logo: s.appLogo || '', color: s.appNameColor || 'gradient', font: s.appNameFont || 'sans' });
+export const brandOf = (s: Settings) => ({ name: s.appName?.trim() || 'Absolute Cinema', logo: s.appLogo || '', color: s.appNameColor || 'gradient', font: s.appNameFont || 'sans' });
 
 function IconMagnet(p: { width?: number; height?: number }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" {...p}><path d="M6 3v8a6 6 0 0 0 12 0V3" /><path d="M6 3h3v8a3 3 0 0 0 6 0V3h3" /><path d="M6 7h3M15 7h3" /></svg>;

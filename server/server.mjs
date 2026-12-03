@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ffmpegRoute } from './ffmpeg.mjs';
 import { rdRoute } from './realdebrid.mjs';
+import { startAutoUpdate, updateRoute } from './update.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
@@ -27,6 +28,7 @@ async function loadCreateBackend() {
 const createBackend = await loadCreateBackend();
 
 fs.mkdirSync(DATA, { recursive: true });
+startAutoUpdate({ rootDir: ROOT, distDir: DIST });
 
 async function nodeFetch(url, init = {}, ms = 20000) {
   const ctrl = new AbortController();
@@ -104,6 +106,7 @@ export async function handler(req, res) {
   if (!u.pathname.startsWith('/api/')) return serveStatic(res, u.pathname);
   if (ffmpegRoute(req, res, u)) return; // /api/probe, /api/remux, /api/ffmpeg, /api/subextract
   if (rdRoute(req, res, u, { getRdKey, readBody })) return; // /api/rd/*
+  if (updateRoute(req, res, u)) return; // /api/updated
   // the BitTorrent streaming engine (free-films library only); loaded the first time it is used
   if (u.pathname === '/api/torrent/add' && req.method === 'POST') {
     const engine = await import('./torrent.mjs');

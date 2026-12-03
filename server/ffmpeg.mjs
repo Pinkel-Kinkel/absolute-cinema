@@ -14,6 +14,66 @@ const MAX_EXTRACT = 3;
 const PROBE_TTL = 10 * 60 * 1000;
 const DEBRID_PLACEHOLDER_URL_RE = /\/videos\/[^?#]*(?:downloading|failed|denied|limit)/i;
 
+export const H264_ENCODERS = [
+  {
+    name: 'h264_qsv',
+    args: ['-vf', 'format=nv12', '-c:v', 'h264_qsv', '-global_quality', '22', '-preset', 'faster', '-g', '48'],
+  },
+  {
+    name: 'h264_nvenc',
+    args: ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '21', '-pix_fmt', 'yuv420p', '-g', '48'],
+  },
+  {
+    name: 'h264_amf',
+    args: ['-c:v', 'h264_amf', '-quality', 'speed', '-rc', 'cqp', '-qp_i', '22', '-qp_p', '22', '-pix_fmt', 'yuv420p', '-g', '48'],
+  },
+  {
+    name: 'libx264',
+    args: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-g', '48'],
+  },
+];
+
+function probeEncoder(enc) {
+  return new Promise((resolve) => {
+    let done = false;
+    let p;
+    const fin = (ok) => { if (done) return; done = true; clearTimeout(timer); resolve(ok); };
+    const timer = setTimeout(() => {
+      if (p && p.exitCode === null && !p.killed) p.kill('SIGKILL');
+      fin(false);
+    }, 6000);
+    timer.unref();
+    try {
+      const args = [
+        '-hide_banner', '-loglevel', 'error', '-nostdin',
+        '-f', 'lavfi', '-i', 'color=c=black:s=320x240:r=24:d=1',
+        ...enc.args,
+        '-f', 'null', '-',
+      ];
+      p = spawn(FFMPEG, args, { stdio: 'ignore', windowsHide: true });
+      p.once('error', () => fin(false));
+      p.once('close', (code) => fin(code === 0));
+    } catch {
+      fin(false);
+    }
+  });
+}
+
+/** Tests H.264 encoders in priority order (QSV → NVENC → AMF → libx264) and returns the first that succeeds. */
+export async function pickH264Encoder(testFn = probeEncoder) {
+  for (const enc of H264_ENCODERS) {
+    if (await testFn(enc)) return enc.name;
+  }
+  return null;
+}
+
+let encoderPromise = null;
+async function getH264Encoder() {
+  if (!(await has(FFMPEG))) return null;
+  if (!encoderPromise) encoderPromise = pickH264Encoder().catch(() => null);
+  return encoderPromise;
+}
+
 export function isDebridPlaceholderUrl(url) {
   return typeof url === 'string' && DEBRID_PLACEHOLDER_URL_RE.test(url);
 }
@@ -81,9 +141,38 @@ function runProbe(url) {
   });
 }
 
+function parseFps(rate) {
+  if (typeof rate === 'number') {
+    return Number.isFinite(rate) && rate > 0 && rate <= 240 ? Math.round(rate * 1000) / 1000 : undefined;
+  }
+  if (typeof rate !== 'string' || !rate) return undefined;
+  const parts = rate.split('/');
+  const num = Number(parts[0]);
+  const den = parts.length > 1 ? Number(parts[1]) : 1;
+  if (!Number.isFinite(num) || !Number.isFinite(den) || num <= 0 || den <= 0) return undefined;
+  const fps = num / den;
+  if (fps <= 0 || fps > 240) return undefined;
+  return Math.round(fps * 1000) / 1000;
+}
+
 /** Audio streams: `index` counts audio streams only (0 = first), the value /api/remux takes as `a`. */
 export function summarise(j) {
   const streams = j.streams || [];
+  const videoStreams = streams.filter((s) => s.codec_type === 'video');
+  const vStream = videoStreams.find((s) => s.disposition?.attached_pic !== 1) || videoStreams[0];
+  let video;
+  if (vStream) {
+    const v = {};
+    if (vStream.codec_name) v.codec = String(vStream.codec_name).toLowerCase();
+    if (vStream.pix_fmt) v.pix_fmt = String(vStream.pix_fmt);
+    const width = Number(vStream.width || vStream.coded_width);
+    const height = Number(vStream.height || vStream.coded_height);
+    if (Number.isFinite(width) && width > 0) v.width = width;
+    if (Number.isFinite(height) && height > 0) v.height = height;
+    const fps = parseFps(vStream.avg_frame_rate) ?? parseFps(vStream.r_frame_rate);
+    if (fps) v.fps = fps;
+    if (Object.keys(v).length) video = v;
+  }
   const audio = streams.filter((s) => s.codec_type === 'audio').map((s, i) => {
     const lang = s.tags?.language || s.tags?.LANGUAGE;
     const title = s.tags?.title || s.tags?.TITLE;
@@ -102,6 +191,7 @@ export function summarise(j) {
     forced: !!s.disposition?.forced, hearing_impaired: !!s.disposition?.hearing_impaired,
   }));
   const out = { audio, subtitles };
+  if (video) out.video = video;
   if (dur.length) out.duration = Math.max(...dur);
   return out;
 }
@@ -250,14 +340,18 @@ async function subextract(req, res, q) {
 }
 
 // Short fragments let Chromium start/resume without waiting for a distant video keyframe.
-export function remuxArgs(url, a, t) {
+export function remuxArgs(url, a, t, videoEncoder) {
+  const enc = videoEncoder && videoEncoder !== 'copy'
+    ? H264_ENCODERS.find((e) => e.name === videoEncoder) || H264_ENCODERS[H264_ENCODERS.length - 1]
+    : null;
+  const videoArgs = enc ? enc.args : ['-c:v', 'copy'];
   return [
     '-hide_banner', '-loglevel', 'error', '-nostdin', ...INPUT,
     '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
     ...(t > 0 ? ['-ss', String(t)] : []),
     '-i', url,
     '-map', '0:v:0', '-map', `0:a:${a}`, '-sn', '-dn',
-    '-c:v', 'copy', '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
+    ...videoArgs, '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
     '-avoid_negative_ts', 'make_zero',
     '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
     '-frag_duration', '1000000', 'pipe:1',
@@ -269,13 +363,21 @@ async function remux(req, res, q) {
   if (!url) return send(res, 400, { error: 'bad url' });
   const a = q.get('a') === null ? 0 : Number(q.get('a'));
   const t = q.get('t') === null ? 0 : Number(q.get('t'));
+  const v = q.get('v') || '';
   if (!Number.isInteger(a) || a < 0 || a > 63) return send(res, 400, { error: 'bad a' });
   if (!Number.isFinite(t) || t < 0 || t > 86400) return send(res, 400, { error: 'bad t' });
+  if (v && v !== 'h264') return send(res, 400, { error: 'bad v' });
   if (!(await has(FFMPEG))) return send(res, 501, { error: 'ffmpeg missing' });
+  let encoder = null;
+  if (v === 'h264') {
+    encoder = await getH264Encoder();
+    if (!encoder) return send(res, 501, { error: 'no h264 encoder' });
+  }
+  if (res.destroyed) return;
   if (running >= MAX_REMUX) return send(res, 429, { error: 'too many streams' });
 
   // seeking = the client opens a new request with another t, so every request starts at t
-  const args = remuxArgs(url, a, t);
+  const args = remuxArgs(url, a, t, encoder);
   let p;
   try { p = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }); } catch { return send(res, 501, { error: 'ffmpeg missing' }); }
   running++;
@@ -303,7 +405,11 @@ export function ffmpegRoute(req, res, u) {
   if (p !== '/api/probe' && p !== '/api/remux' && p !== '/api/ffmpeg' && p !== '/api/subextract') return false;
   if (req.method !== 'GET') { send(res, 405, { error: 'method' }); return true; }
   const done = (async () => {
-    if (p === '/api/ffmpeg') return send(res, 200, { ok: (await has(FFMPEG)) && (await has(FFPROBE)) });
+    if (p === '/api/ffmpeg') {
+      const ok = (await has(FFMPEG)) && (await has(FFPROBE));
+      const h264Encoder = ok ? await getH264Encoder() : null;
+      return send(res, 200, { ok, h264Encoder });
+    }
     if (p === '/api/remux') return remux(req, res, u.searchParams);
     if (p === '/api/subextract') return subextract(req, res, u.searchParams);
     const url = httpUrl(u.searchParams.get('url'));
@@ -311,4 +417,12 @@ export function ffmpegRoute(req, res, u) {
   })();
   done.catch(() => send(res, 500, { error: 'ffmpeg route' }));
   return true;
+}
+
+// Run the 1-second H.264 encoder self-test once at server startup (skip during unit tests).
+const isTestRun = !!process.env.NODE_TEST_CONTEXT
+  || process.execArgv.some((a) => a === '--test' || a.startsWith('--test-'))
+  || process.argv.some((a) => /\.test\.[cm]?[jt]s$/i.test(a));
+if (!isTestRun) {
+  getH264Encoder().catch(() => {});
 }
