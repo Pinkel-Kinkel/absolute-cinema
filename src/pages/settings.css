@@ -1017,8 +1017,8 @@
    ========================================================================== */
 @media (max-width: 760px) {
   :root:not(.tv) .set-page {
-    padding-top: calc(64px + env(safe-area-inset-top, 0px));
-    padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px));
+    padding-top: calc(64px + var(--safe-top));
+    padding-bottom: calc(104px + var(--safe-bottom));
   }
 
   /* iOS-style Settings index */
@@ -1163,7 +1163,7 @@
 
   .set-mob-bar {
     position: sticky;
-    top: calc(54px + env(safe-area-inset-top, 0px));
+    top: calc(54px + var(--safe-top));
     z-index: 12;
     display: flex;
     align-items: center;

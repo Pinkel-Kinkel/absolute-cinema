@@ -7,7 +7,7 @@
   display: grid;
   place-items: center;
   background: #000;
-  padding: env(safe-area-inset-top, 0px) 20px env(safe-area-inset-bottom, 0px);
+  padding: var(--safe-top) 20px var(--safe-bottom);
   overflow: hidden;
   user-select: none;
   -webkit-tap-highlight-color: transparent;

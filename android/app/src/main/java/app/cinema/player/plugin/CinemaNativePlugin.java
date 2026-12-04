@@ -234,7 +234,7 @@ public class CinemaNativePlugin extends Plugin {
             }
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            WindowCompat.setDecorFitsSystemWindows(window, true);
+            WindowCompat.setDecorFitsSystemWindows(window, false); // the app stays edge to edge (MainActivity)
             WindowInsetsControllerCompat ctrl = WindowCompat.getInsetsController(window, window.getDecorView());
             if (ctrl != null) {
                 ctrl.show(WindowInsetsCompat.Type.systemBars());

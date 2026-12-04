@@ -1,4 +1,11 @@
 :root {
+  /* system bar sizes: env() on browsers; --sa* are set by the Android app, whose WebView reports 0 */
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--sat, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--sab, 0px));
+  --safe-left: max(env(safe-area-inset-left, 0px), var(--sal, 0px));
+  --safe-right: max(env(safe-area-inset-right, 0px), var(--sar, 0px));
+}
+:root {
   --bg: #07070b;
   --bg-2: #0e0e15;
   --surface: rgba(255, 255, 255, 0.06);
@@ -501,7 +508,7 @@ a.person:hover .person-img { box-shadow: 0 0 0 2px var(--accent-2); }
   background: rgba(30, 30, 40, 0.92); backdrop-filter: blur(20px); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5); border: 1px solid var(--line);
 }
 .toast button { color: var(--accent-2); font-weight: 700; }
-@media (max-width: 760px) { :root:not(.tv) .toasts { bottom: calc(88px + env(safe-area-inset-bottom, 0px)); } }
+@media (max-width: 760px) { :root:not(.tv) .toasts { bottom: calc(88px + var(--safe-bottom)); } }
 
 /* ---------- player ---------- */
 html.player-open, html.player-open body, html.player-open #root {
@@ -529,7 +536,7 @@ html.player-open, html.player-open body, html.player-open #root {
 .player ~ .toasts .toast { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(20, 20, 28, 0.96); }
 .pl-top {
   position: absolute; inset: 0 0 auto 0; display: flex; align-items: center; gap: 14px;
-  padding: max(18px, env(safe-area-inset-top, 0px)) max(22px, env(safe-area-inset-right, 0px)) 60px max(22px, env(safe-area-inset-left, 0px));
+  padding: max(18px, var(--safe-top)) max(22px, var(--safe-right)) 60px max(22px, var(--safe-left));
   background: linear-gradient(to bottom, rgba(0, 0, 0, 0.75), rgba(0, 0, 0, 0));
 }
 .pl-top .titles { flex: 1; min-width: 0; }
@@ -538,7 +545,7 @@ html.player-open, html.player-open body, html.player-open #root {
 .sub-auto-tag { font-size: 12px; background: rgba(255, 179, 71, 0.16); color: var(--accent-2); white-space: nowrap; }
 .pl-bottom {
   position: absolute; inset: auto 0 0 0;
-  padding: 60px max(22px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(22px, env(safe-area-inset-left, 0px));
+  padding: 60px max(22px, var(--safe-right)) max(16px, var(--safe-bottom)) max(22px, var(--safe-left));
   background: linear-gradient(to top, rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0));
 }
 .pl-progress { position: relative; height: 22px; display: flex; align-items: center; cursor: pointer; direction: ltr; touch-action: none; }
@@ -589,12 +596,12 @@ html.player-open, html.player-open body, html.player-open #root {
 .pl-sync .val { flex: 1; text-align: center; font-variant-numeric: tabular-nums; font-weight: 700; }
 .subtitle-layer {
   position: absolute; left: 0; right: 0; z-index: 2;
-  bottom: clamp(24px, calc(var(--sub-bottom, 8%) + env(safe-area-inset-bottom, 0px)), 55%);
+  bottom: clamp(24px, calc(var(--sub-bottom, 8%) + var(--safe-bottom)), 55%);
   display: flex; justify-content: center; text-align: center; pointer-events: none; overflow: visible;
   padding: 0 6%;
 }
 .player:not(.idle) .subtitle-layer {
-  bottom: clamp(118px, calc(var(--sub-bottom, 8%) + 108px + env(safe-area-inset-bottom, 0px)), 68%);
+  bottom: clamp(118px, calc(var(--sub-bottom, 8%) + 108px + var(--safe-bottom)), 68%);
 }
 .subtitle-layer .sub-wrap { width: max-content; min-width: 0; max-width: min(100%, 1100px); overflow-wrap: anywhere; }
 .subtitle-viewport { position: absolute; z-index: 2; pointer-events: none; }
@@ -675,7 +682,7 @@ html.player-open, html.player-open body, html.player-open #root {
   :root { --gutter: 12px; --card-w: clamp(94px, 27.5vw, 134px); }
   html, body { overflow-x: clip; max-width: 100%; }
   .app, .page { max-width: 100%; overflow-x: clip; }
-  .page-pad { padding: 72px var(--gutter) calc(84px + env(safe-area-inset-bottom)); }
+  .page-pad { padding: 72px var(--gutter) calc(84px + var(--safe-bottom)); }
   body { font-size: 14px; }
   .btn { height: 42px; padding: 0 16px; font-size: 15px; gap: 8px; }
   .btn svg { width: 18px; height: 18px; }
@@ -735,40 +742,40 @@ html.player-open, html.player-open body, html.player-open #root {
   .set-section { padding: 14px; border-radius: 14px; }
   .seg button { padding: 6px 11px; font-size: 13px; }
 
-  .pl-top { padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) 40px max(12px, env(safe-area-inset-left, 0px)); }
+  .pl-top { padding: max(12px, var(--safe-top)) max(12px, var(--safe-right)) 40px max(12px, var(--safe-left)); }
   .pl-top .t1 { font-size: 15px; }
   .pl-top .t2 { font-size: 12.5px; }
-  .pl-bottom { padding: 40px max(12px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); }
+  .pl-bottom { padding: 40px max(12px, var(--safe-right)) max(10px, var(--safe-bottom)) max(12px, var(--safe-left)); }
   .pl-controls { gap: 2px; }
   .pl-controls .icon-btn { width: 38px; height: 38px; }
   .pl-controls .icon-btn svg { width: 22px; height: 22px; }
   .pl-time { font-size: 12.5px; margin: 0 4px; }
   .pl-volwrap, .pl-seek { display: none !important; }
   .pl-menu {
-    right: max(10px, env(safe-area-inset-right, 0px));
-    left: max(10px, env(safe-area-inset-left, 0px));
+    right: max(10px, var(--safe-right));
+    left: max(10px, var(--safe-left));
     width: auto;
-    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(74px + var(--safe-bottom));
     max-height: 58dvh;
   }
   .pl-next {
-    right: max(10px, env(safe-area-inset-right, 0px));
-    left: max(10px, env(safe-area-inset-left, 0px));
+    right: max(10px, var(--safe-right));
+    left: max(10px, var(--safe-left));
     width: auto;
-    bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(80px + var(--safe-bottom));
   }
   .pl-next img { display: none; }
-  .player:not(.idle) .subtitle-layer { bottom: clamp(96px, calc(var(--sub-bottom, 8%) + 84px + env(safe-area-inset-bottom, 0px)), 66%); }
+  .player:not(.idle) .subtitle-layer { bottom: clamp(96px, calc(var(--sub-bottom, 8%) + 84px + var(--safe-bottom)), 66%); }
 }
 @media (orientation: landscape) and (max-height: 540px) {
   :root:not(.tv) .pl-top {
-    padding: max(10px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) 26px max(16px, env(safe-area-inset-left, 0px));
+    padding: max(10px, var(--safe-top)) max(16px, var(--safe-right)) 26px max(16px, var(--safe-left));
     gap: 10px;
   }
   :root:not(.tv) .pl-top .t1 { font-size: 15px; }
   :root:not(.tv) .pl-top .t2 { font-size: 12.5px; }
   :root:not(.tv) .pl-bottom {
-    padding: 26px max(16px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+    padding: 26px max(16px, var(--safe-right)) max(10px, var(--safe-bottom)) max(16px, var(--safe-left));
   }
   :root:not(.tv) .pl-controls { gap: 4px; margin-top: 2px; }
   :root:not(.tv) .pl-controls .icon-btn { width: 38px; height: 38px; }
@@ -776,19 +783,19 @@ html.player-open, html.player-open body, html.player-open #root {
   :root:not(.tv) .pl-time { font-size: 12.5px; margin: 0 6px; width: auto; }
   :root:not(.tv) .pl-volwrap { display: none; }
   :root:not(.tv) .pl-menu {
-    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
-    right: max(14px, env(safe-area-inset-right, 0px));
+    bottom: calc(64px + var(--safe-bottom));
+    right: max(14px, var(--safe-right));
     left: auto;
-    width: min(340px, calc(100% - 28px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
-    max-height: calc(100% - 82px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    width: min(340px, calc(100% - 28px - var(--safe-left) - var(--safe-right)));
+    max-height: calc(100% - 82px - var(--safe-top) - var(--safe-bottom));
   }
   :root:not(.tv) .player .pl-menu.pl-episodes {
-    top: max(52px, env(safe-area-inset-top, 0px));
-    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    top: max(52px, var(--safe-top));
+    bottom: calc(64px + var(--safe-bottom));
   }
   :root:not(.tv) .pl-next {
-    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
-    right: max(14px, env(safe-area-inset-right, 0px));
+    bottom: calc(68px + var(--safe-bottom));
+    right: max(14px, var(--safe-right));
     left: auto;
     width: min(300px, calc(100% - 28px));
   }
@@ -804,7 +811,7 @@ html.player-open, html.player-open body, html.player-open #root {
   :root:not(.tv) .subtitle-layer span {
     font-size: calc(clamp(14px, 2.4vw, 24px) * var(--sub-scale, 1));
   }
-  :root:not(.tv) .pl-osd { top: max(52px, calc(env(safe-area-inset-top, 0px) + 42px)); }
+  :root:not(.tv) .pl-osd { top: max(52px, calc(var(--safe-top) + 42px)); }
 }
 @supports (width: 100dvw) and (height: 100dvh) {
   @media (orientation: landscape) and (max-height: 540px) {
@@ -891,8 +898,8 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   .settings .set-section { scroll-margin-top: 128px; }
 }
 @media (max-width: 760px) {
-  .settings-nav { top: calc(54px + env(safe-area-inset-top, 0px)); }
-  .settings .set-section { scroll-margin-top: calc(114px + env(safe-area-inset-top, 0px)); }
+  .settings-nav { top: calc(54px + var(--safe-top)); }
+  .settings .set-section { scroll-margin-top: calc(114px + var(--safe-top)); }
   .profiles-screen .avatar[style*='132'] { width: 96px !important; height: 96px !important; }
   .settings .set-section { padding: 14px; border-radius: 14px; margin-bottom: 14px; width: 100%; max-width: 100%; min-width: 0; }
   .profile-card { gap: 12px; max-width: 100%; }
@@ -1386,8 +1393,8 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   /* Top bar: logo mark + page title only, safe-area aware */
   :root:not(.tv) .nav {
     gap: 10px;
-    height: calc(54px + env(safe-area-inset-top, 0px));
-    padding: env(safe-area-inset-top, 0px) var(--gutter) 0;
+    height: calc(54px + var(--safe-top));
+    padding: var(--safe-top) var(--gutter) 0;
     background: linear-gradient(to bottom, rgba(7, 7, 11, 0.78) 0%, rgba(7, 7, 11, 0.24) 70%, rgba(7, 7, 11, 0) 100%);
   }
   :root:not(.tv) .nav.solid {
@@ -1434,7 +1441,7 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
     overflow-y: hidden;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
-    padding: calc(54px + env(safe-area-inset-top, 0px) + 6px) var(--gutter) 12px;
+    padding: calc(54px + var(--safe-top) + 6px) var(--gutter) 12px;
     max-width: 100%;
   }
   :root:not(.tv) .phone-chips::-webkit-scrollbar { display: none; }
@@ -1474,17 +1481,17 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 
   /* Safe-area spacing so content clears top bar and floating bottom tabs */
   :root:not(.tv) .page {
-    padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(104px + var(--safe-bottom));
   }
   :root:not(.tv) .page-pad {
-    padding: calc(66px + env(safe-area-inset-top, 0px)) var(--gutter) calc(104px + env(safe-area-inset-bottom, 0px));
+    padding: calc(66px + var(--safe-top)) var(--gutter) calc(104px + var(--safe-bottom));
   }
   :root:not(.tv) .app.has-phone-chips .page-pad { padding-top: 8px; }
   :root:not(.tv) .app.has-phone-chips .page-pad > .page-title { display: none; }
   :root:not(.tv) .app.has-phone-chips .rows.spotlight-off-rows { padding-top: 8px; }
   :root:not(.tv) .detail .detail-body {
-    padding-top: calc(max(22vh, 110px) + env(safe-area-inset-top, 0px));
-    padding-bottom: calc(108px + env(safe-area-inset-bottom, 0px));
+    padding-top: calc(max(22vh, 110px) + var(--safe-top));
+    padding-bottom: calc(108px + var(--safe-bottom));
   }
 
   /* Poster-ratio phone hero card */
@@ -1667,7 +1674,7 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
     display: flex;
     justify-content: center;
     position: fixed;
-    inset: auto 0 calc(12px + env(safe-area-inset-bottom, 0px)) 0;
+    inset: auto 0 calc(12px + var(--safe-bottom)) 0;
     z-index: 60;
     padding: 0 12px;
     pointer-events: none;
