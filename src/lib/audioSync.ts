@@ -38,6 +38,9 @@ function tap(el: HTMLMediaElement): { ctx: AudioContext; analyser: AnalyserNode 
  * Best shift (seconds, added to every cue) between the speech in `samples` and the subtitle lines,
  * searched within ±maxShift; null when the match is not clearly better than the alternatives.
  */
+/** Scores of the last search, for diagnostics. */
+export let lastSpeechDebug: Record<string, number> | null = null;
+
 export function bestSpeechShift(samples: EnergySample[], cues: Cue[], maxShift = 25): { offset: number; strength: number } | null {
   if (samples.length < 600) return null; // ~60 s of sound
   const sorted = [...samples].sort((a, b) => a.t - b.t);
@@ -81,6 +84,7 @@ export function bestSpeechShift(samples: EnergySample[], cues: Cue[], maxShift =
   const rival = scores.filter((x) => Math.abs(x.o - best.o) > 1.5).reduce((a, b) => (b.v > a.v ? b : a), { o: 0, v: -Infinity });
   const mean = scores.reduce((a, b) => a + b.v, 0) / scores.length;
   const strength = (best.v - mean) / Math.max(1e-6, best.v - rival.v + 0.02);
+  lastSpeechDebug = { best: best.o, bestV: +best.v.toFixed(3), rival: rival.o, rivalV: +rival.v.toFixed(3), mean: +mean.toFixed(3), lines: inWindow.length };
   // lines clearly sit on speech at this shift, and no other shift comes close
   if (best.v - mean < 0.08 || best.v - rival.v < 0.04) return null;
   return { offset: best.o, strength };
