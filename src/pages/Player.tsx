@@ -2948,12 +2948,16 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const el = video.current;
     if (!el || !subSel || subSel.embedded || subSel.synced || !cuesReady || !playing) return;
     const key = `${subSel.id}|${current?.url || ''}`;
-    if (audioSyncKey.current === key || !canHear(el)) return;
+    if (audioSyncKey.current === key) return;
+    if (!canHear(el)) { console.info('[audio-sync] cannot read this source's sound'); return; }
     audioSyncKey.current = key;
+    console.info('[audio-sync] listening', subSel.id);
     audioStopRef.current?.();
     audioStopRef.current = listenForSpeech(el, 75, (samples) => {
       if (audioSyncKey.current !== key) return;
       const r = bestSpeechShift(samples, cuesRef.current, 25);
+      const es = samples.map((x) => x.e).sort((a, b) => a - b);
+      console.info('[audio-sync] heard', samples.length, 'samples, energy median', es[es.length >> 1]?.toFixed(4), 'p90', es[Math.floor(es.length * 0.9)]?.toFixed(4), '->', JSON.stringify(r));
       if (!r || Math.abs(r.offset) < 0.3) return;
       setCues((c) => applyAlignment(c, { offset: r.offset, ratio: 1, matched: 0, confidence: 1 }));
       setSyncNote({ offset: r.offset, ratio: 1 });
