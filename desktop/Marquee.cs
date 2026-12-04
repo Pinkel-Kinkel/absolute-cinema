@@ -742,11 +742,22 @@ namespace MarqueeDesktop
 
         private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e)
         {
+            // The Google sign-in popup must stay inside WebView2 so it can hand the result back to the app
+            // (window.opener); in the outside browser it is stuck on a blank page.
+            if (IsSignInPopup(e.Uri)) return;
             e.Handled = true;
             if (!string.IsNullOrEmpty(e.Uri))
             {
                 OpenExternalUrl(e.Uri);
             }
+        }
+
+        private static bool IsSignInPopup(string rawUrl)
+        {
+            Uri uri;
+            if (string.IsNullOrEmpty(rawUrl) || !Uri.TryCreate(rawUrl, UriKind.Absolute, out uri)) return false;
+            string host = uri.Host.ToLowerInvariant();
+            return uri.Scheme == "https" && (host == "absolute-cinema-5f783.firebaseapp.com" || host == "accounts.google.com");
         }
 
         private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
