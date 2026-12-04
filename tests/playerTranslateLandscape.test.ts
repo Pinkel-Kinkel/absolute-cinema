@@ -188,8 +188,8 @@ test('styles.css enforces pure-black full-screen player with dvw/dvh fallbacks, 
   assert.match(css, /\.player video\s*\{[^}]*position:\s*absolute;\s*inset:\s*0;[^}]*width:\s*100%;\s*height:\s*100%;[^}]*object-fit:\s*contain;[^}]*background:\s*#000;/);
 
   // Safe-area insets apply to player controls, not the video container
-  assert.match(css, /\.pl-top\s*\{[^}]*env\(safe-area-inset-top[^}]*env\(safe-area-inset-right[^}]*env\(safe-area-inset-left/);
-  assert.match(css, /\.pl-bottom\s*\{[^}]*env\(safe-area-inset-right[^}]*env\(safe-area-inset-bottom[^}]*env\(safe-area-inset-left/);
+  assert.match(css, /\.pl-top\s*\{[^}]*var\(--safe-top[^}]*var\(--safe-right[^}]*var\(--safe-left/);
+  assert.match(css, /\.pl-bottom\s*\{[^}]*var\(--safe-right[^}]*var\(--safe-bottom[^}]*var\(--safe-left/);
 
   // Phone landscape media query scoped away from TV keeps subtitles near bottom of picture and controls compact
   const landIdx = css.indexOf('@media (orientation: landscape) and (max-height: 540px)');

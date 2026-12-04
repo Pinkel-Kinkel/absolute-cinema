@@ -100,8 +100,8 @@ test('detail.css puts all phone detail styles strictly inside @media (max-width:
 
   // Scoped to non-TV
   assert.match(phoneSection, /:root:not\(\.tv\) \.detail\.detail-phone/);
-  assert.match(phoneSection, /padding-top:\s*calc\(54px \+ env\(safe-area-inset-top/);
-  assert.match(phoneSection, /padding-bottom:\s*calc\(108px \+ env\(safe-area-inset-bottom/);
+  assert.match(phoneSection, /padding-top:\s*calc\(54px \+ var\(--safe-top/);
+  assert.match(phoneSection, /padding-bottom:\s*calc\(108px \+ var\(--safe-bottom/);
 
   // Key Netflix-like phone layout properties
   assert.match(phoneSection, /\.dp-media[\s\S]*?aspect-ratio:\s*16 \/ 9;/);

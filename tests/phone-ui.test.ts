@@ -123,8 +123,8 @@ test('styles.css scopes phone shell to <= 760px non-TV with safe areas and prese
   assert.match(shell, /:root:not\(\.tv\) \.mobile-tabs-wrap/);
   assert.match(shell, /:root:not\(\.tv\) \.mobile-tabs/);
   assert.match(shell, /backdrop-filter:/);
-  assert.match(shell, /env\(safe-area-inset-top/);
-  assert.match(shell, /env\(safe-area-inset-bottom/);
+  assert.match(shell, /var\(--safe-top/);
+  assert.match(shell, /var\(--safe-bottom/);
   assert.match(shell, /:root:not\(\.tv\) \.app\.has-phone-chips \.rows\.spotlight-off-rows/);
   assert.match(shell, /:root:not\(\.tv\) \.detail \.detail-body/);
   assert.match(shell, /\[dir='ltr'\] \.hero-phone-dot \.dot-fill/);
