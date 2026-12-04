@@ -2,7 +2,7 @@ import { useStore } from './store';
 import type { Lang } from './types';
 
 const he = {
-  accountBrowserDone: 'מחובר! אפשר לחזור לאפליקציה', accountBrowserWaiting: 'ממשיכים בדפדפן… בחר את חשבון ה-Gmail שלך ואז חזור לאפליקציה', accountBrowserReopen: 'פתח שוב את הדפדפן',
+  accountBrowserDone: 'מחובר! אפשר לחזור לאפליקציה', accountBrowserWaiting: 'ממשיכים בדפדפן… בחר את חשבון ה-Gmail שלך ואז חזור לאפליקציה', accountBrowserReopen: 'פתח את Chrome', accountBrowserManual: 'אם Chrome לא נפתח: פתח את Chrome בעצמך והקלד את הכתובת הזו:',
   home: 'בית', movies: 'סרטים', series: 'סדרות', anime: 'אנימה', myList: 'הרשימה שלי', diary: 'יומן צפייה',
   search: 'חיפוש', settings: 'הגדרות',
   play: 'צפייה', resume: 'המשך צפייה', moreInfo: 'פרטים', addList: 'לרשימה', inList: 'ברשימה', trailer: 'טריילר',
@@ -203,7 +203,7 @@ const he = {
 type Dict = typeof he;
 
 const en: Dict = {
-  accountBrowserDone: 'Signed in! You can go back to the app', accountBrowserWaiting: 'Continue in your browser… pick your Gmail account, then come back to the app', accountBrowserReopen: 'Open the browser again',
+  accountBrowserDone: 'Signed in! You can go back to the app', accountBrowserWaiting: 'Continue in your browser… pick your Gmail account, then come back to the app', accountBrowserReopen: 'Open Chrome', accountBrowserManual: 'If Chrome does not open: open Chrome yourself and type this address:',
   home: 'Home', movies: 'Movies', series: 'Series', anime: 'Anime', myList: 'My List', diary: 'Diary',
   search: 'Search', settings: 'Settings',
   play: 'Play', resume: 'Resume', moreInfo: 'More info', addList: 'My List', inList: 'In My List', trailer: 'Trailer',

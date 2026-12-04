@@ -1361,8 +1361,10 @@ export async function signInWithGoogleOrBrowser(callbacks: {
   onPaired?: (accountUid: string) => void;
 } = {}): Promise<SignInOrBrowserResult> {
   if (isCapacitorNative()) {
+    // The native Google picker never appeared on the user's phone (no error, no window), so the
+    // phone/TV app goes straight to the browser flow, which uses the same Google sign-in as the PC.
     return runNativeOrBrowserSignIn({
-      nativeAvailable: isNativeFirebaseAuthAvailable(),
+      nativeAvailable: false,
       attemptNative: (onPickerShown) => signInWithGoogle({ onPickerShown }),
       startBrowser: () => startBrowserGoogleSignIn({ onPaired: callbacks.onPaired }),
     });

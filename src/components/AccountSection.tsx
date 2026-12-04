@@ -557,6 +557,13 @@ export function BrowserSignInWait() {
   return (
     <div className="key-state" style={{ marginTop: 12 }}>
       <p style={{ margin: '0 0 10px' }}>{t('accountBrowserWaiting')}</p>
+      {st.url ? (
+        <>
+          <a className="btn btn-accent btn-sm" style={{ marginBottom: 10 }} href={`googlechrome://navigate?url=${encodeURIComponent(st.url)}`}>{t('accountBrowserReopen')}</a>
+          <p className="set-hint" style={{ margin: '0 0 10px' }}>{t('accountBrowserManual')}</p>
+          <div className="pair-code-pill" dir="ltr" style={{ fontSize: 15, userSelect: 'all', wordBreak: 'break-all' }}>{st.url.replace(/^https:\/\//, '')}</div>
+        </>
+      ) : null}
       <div className="acct-actions">
         <button type="button" className="btn btn-glass btn-sm" onClick={() => reopenBrowserGoogleSignIn()}>{t('accountBrowserReopen')}</button>
         <button type="button" className="btn btn-glass btn-sm" onClick={() => { void cancelBrowserGoogleSignIn(); }}>{t('accountCancel')}</button>
