@@ -7,9 +7,10 @@ import {
   isGoogleSignInCancelled,
   isPhoneOrTvClient,
   signInWithGoogle,
+  signInWithGoogleOrBrowser,
   useAccount,
 } from '../api/firebase';
-import { GoogleLogo, PairingCodeBox } from './AccountSection';
+import { BrowserSignInWait, GoogleLogo, PairingCodeBox } from './AccountSection';
 import { IconX } from './Icons';
 import { toast } from './ui';
 
@@ -47,7 +48,12 @@ export function AccountPrompt() {
     setGoogleErr('');
     clearRevokedNotice();
     try {
-      await signInWithGoogle();
+      const res = await signInWithGoogleOrBrowser({ onPaired: () => {
+        toast(t('accountSignedInToast'));
+        dismiss();
+      } });
+      // The browser flow finishes later through onPaired; nothing more to do here.
+      if (res.mode !== 'native' && res.mode !== 'popup') return;
       toast(t('accountSignedInToast'));
       dismiss();
     } catch (err: any) {
@@ -127,6 +133,7 @@ export function AccountPrompt() {
                 </button>
               </div>
               {googleErr ? <div className="key-state bad" style={{ marginTop: 12 }}>{googleErr}</div> : null}
+              <BrowserSignInWait />
             </>
           )}
         </motion.div>

@@ -352,7 +352,7 @@ test('source guard: dynamic plugin import only, no console logs, and i18n/UI wir
   assert.match(secSrc, /isGoogleSignInCancelled\(/);
 
   assert.match(promptSrc, /getSignInUiCapabilities\(/);
-  assert.match(promptSrc, /signInWithGoogle\(/);
+  assert.match(promptSrc, /signInWithGoogleOrBrowser\(/);
   assert.match(promptSrc, /accountSignInGmail/);
   assert.match(promptSrc, /accountTvCodeFallback/);
   assert.match(promptSrc, /isGoogleSignInCancelled\(/);

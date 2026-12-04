@@ -6,7 +6,7 @@ import {
   approvePairingCode,
   canUseGooglePopup,
   peekPairingCode,
-  signInWithGoogle,
+  signInWithGoogleWeb,
   useAccount,
   type PairPreview,
 } from '../api/firebase';
@@ -30,6 +30,8 @@ export function Pair({ initialCode }: { initialCode: string }) {
   const [googleBusy, setGoogleBusy] = useState(false);
   const [error, setError] = useState('');
   const [doneDevice, setDoneDevice] = useState<string | null>(null);
+  // Opened from the phone/TV app's 'Sign in with Gmail' (…&auto=1): approve by itself once signed in.
+  const auto = new URLSearchParams(location.hash.split('?')[1] || '').get('auto') === '1';
 
   useEffect(() => {
     const norm = normalizePairCode(initialCode);
@@ -70,7 +72,7 @@ export function Pair({ initialCode }: { initialCode: string }) {
     setGoogleBusy(true);
     setError('');
     try {
-      await signInWithGoogle();
+      await signInWithGoogleWeb({ allowRedirectFallback: true, autoPairCode: code, autoPair: auto });
     } catch (err: any) {
       const c = String(err?.code || '');
       if (c !== 'auth/popup-closed-by-user' && c !== 'auth/cancelled-popup-request') {
@@ -105,6 +107,11 @@ export function Pair({ initialCode }: { initialCode: string }) {
     }
   };
 
+  useEffect(() => {
+    if (auto && preview && !busy && !doneDevice && !error) void handleApprove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auto, preview]);
+
   return (
     <div className="page-pad pair-page">
       <motion.section
@@ -120,7 +127,7 @@ export function Pair({ initialCode }: { initialCode: string }) {
         ) : doneDevice ? (
           <div className="pair-done">
             <span className="pair-done-icon"><IconCheck width={30} height={30} /></span>
-            <h2>{t('accountDeviceLinked')}</h2>
+            <h2>{auto ? t('accountBrowserDone') : t('accountDeviceLinked')}</h2>
             <p className="set-hint" dir="auto">{doneDevice}</p>
             <div className="acct-actions" style={{ justifyContent: 'center', marginTop: 18 }}>
               <button type="button" className="btn btn-accent" onClick={() => navigate('/', true)}>

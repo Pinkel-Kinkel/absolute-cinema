@@ -2,6 +2,7 @@ import { useStore } from './store';
 import type { Lang } from './types';
 
 const he = {
+  accountBrowserDone: 'מחובר! אפשר לחזור לאפליקציה', accountBrowserWaiting: 'ממשיכים בדפדפן… בחר את חשבון ה-Gmail שלך ואז חזור לאפליקציה', accountBrowserReopen: 'פתח שוב את הדפדפן',
   home: 'בית', movies: 'סרטים', series: 'סדרות', anime: 'אנימה', myList: 'הרשימה שלי', diary: 'יומן צפייה',
   search: 'חיפוש', settings: 'הגדרות',
   play: 'צפייה', resume: 'המשך צפייה', moreInfo: 'פרטים', addList: 'לרשימה', inList: 'ברשימה', trailer: 'טריילר',
@@ -190,11 +191,19 @@ const he = {
   linkCopied: 'הקישור הועתק',
   subSearching: 'מחפש כתוביות…',
   subAutoTranslateRetry: 'לא הצלחתי לתרגם את הכתוביות — לחץ שוב לניסיון נוסף',
+  specials: 'מיוחדים',
+  spinOff: 'סדרת בת',
+  miniSeries: 'מיני-סדרה',
+  shorts: 'קצרים',
+  tryingSource: 'מנסה מקור',
+  trailerUnavailable: 'הטריילר לא זמין באזור שלך',
+  trailerTryingNext: 'מנסה טריילר אחר…',
 };
 
 type Dict = typeof he;
 
 const en: Dict = {
+  accountBrowserDone: 'Signed in! You can go back to the app', accountBrowserWaiting: 'Continue in your browser… pick your Gmail account, then come back to the app', accountBrowserReopen: 'Open the browser again',
   home: 'Home', movies: 'Movies', series: 'Series', anime: 'Anime', myList: 'My List', diary: 'Diary',
   search: 'Search', settings: 'Settings',
   play: 'Play', resume: 'Resume', moreInfo: 'More info', addList: 'My List', inList: 'In My List', trailer: 'Trailer',
@@ -383,6 +392,13 @@ const en: Dict = {
   linkCopied: 'Link copied',
   subSearching: 'Searching subtitles…',
   subAutoTranslateRetry: 'Could not translate subtitles — tap to retry',
+  specials: 'Specials',
+  spinOff: 'Spin-off',
+  miniSeries: 'Mini-Series',
+  shorts: 'Shorts',
+  tryingSource: 'Trying source',
+  trailerUnavailable: 'Trailer unavailable in your region',
+  trailerTryingNext: 'Trying another trailer…',
 };
 
 const dicts: Record<Lang, Dict> = { he, en };

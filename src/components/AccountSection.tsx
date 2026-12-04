@@ -8,6 +8,10 @@ import {
   isGoogleSignInCancelled,
   removeConnectedDevice,
   signInWithGoogle,
+  signInWithGoogleOrBrowser,
+  useBrowserSignIn,
+  reopenBrowserGoogleSignIn,
+  cancelBrowserGoogleSignIn,
   signOutAccount,
   startPairingSession,
   useAccount,
@@ -282,7 +286,12 @@ export function AccountSection() {
     setGoogleErr('');
     clearRevokedNotice();
     try {
-      await signInWithGoogle();
+      const res = await signInWithGoogleOrBrowser({ onPaired: () => {
+        setShowPairCode(false);
+        toast(t('accountSignedInToast'));
+      } });
+      // The browser flow finishes later through onPaired; nothing more to do here.
+      if (res.mode !== 'native' && res.mode !== 'popup') return;
       setShowPairCode(false);
       toast(t('accountSignedInToast'));
     } catch (err: any) {
@@ -535,6 +544,23 @@ export function AccountSection() {
       ) : null}
 
       {googleErr ? <div className="key-state bad">{googleErr}</div> : null}
+      <BrowserSignInWait />
     </>
+  );
+}
+
+/** While the phone/TV app waits for the Gmail sign-in that continues in the system browser. */
+export function BrowserSignInWait() {
+  const t = useT();
+  const st = useBrowserSignIn();
+  if (st.status !== 'waiting' && st.status !== 'starting') return null;
+  return (
+    <div className="key-state" style={{ marginTop: 12 }}>
+      <p style={{ margin: '0 0 10px' }}>{t('accountBrowserWaiting')}</p>
+      <div className="acct-actions">
+        <button type="button" className="btn btn-glass btn-sm" onClick={() => reopenBrowserGoogleSignIn()}>{t('accountBrowserReopen')}</button>
+        <button type="button" className="btn btn-glass btn-sm" onClick={() => { void cancelBrowserGoogleSignIn(); }}>{t('accountCancel')}</button>
+      </div>
+    </div>
   );
 }

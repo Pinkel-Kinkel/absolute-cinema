@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { getMeta, getRatings, searchTitles, seasonEpisodes } from '../api/meta';
 import { cleanCjkText, hasCjk, isHebrewPosterUrl, resolveDetailTitles, sanitizePeopleNames, selectDisplayLogo } from '../api/tmdb';
 import { markWatched, rate, rememberItem, setSeriesAudio, toggleMyList, useStore } from '../store';
-import { formatRuntime, genreLabel, useLang, useT } from '../i18n';
+import { formatRuntime, genreLabel, useLang, useT, type TKey } from '../i18n';
 import { releaseLabel } from '../lib/release';
 import { useLocalDescription } from '../api/translate';
 import type { Episode, HistoryEntry, Item, Kind, Lang, Meta, Ratings, StreamInfo } from '../types';
@@ -30,9 +30,19 @@ import { usePhoneLayout } from '../components/MobileTabs';
 import { RowShell } from '../components/Row';
 import { PosterCard } from '../components/Cards';
 import { SourcesSheet, rememberPick } from '../components/Sources';
+import { TrailerModal } from '../components/TrailerModal';
 import './detail.css';
 
 export type PhoneDetailTab = 'episodes' | 'similar' | 'collection';
+
+// Catalogs sometimes return generic English category names as spin-off titles.
+function localSeasonLabel(label: string, t: ReturnType<typeof useT>) {
+  const labels: Record<string, TKey> = { series: 'series', specials: 'specials', 'mini-series': 'miniSeries',
+    'mini series': 'miniSeries', miniseries: 'miniSeries', shorts: 'shorts',
+    'spin-off': 'spinOff', 'spin off': 'spinOff' };
+  const key = labels[label.trim().toLowerCase()];
+  return key ? t(key) : label;
+}
 
 const IconShare = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
@@ -154,7 +164,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const [meta, setMeta] = useState<Meta | null>(null);
   const [err, setErr] = useState(false);
   const [ratings, setRatings] = useState<Ratings>({});
-  const [trailer, setTrailer] = useState<string | null>(null);
+  const [trailer, setTrailer] = useState<string[] | null>(null);
+  const [failedTrailers, setFailedTrailers] = useState<string[]>([]);
   const [fr, setFr] = useState<Franchise | null>(null);
   const [spin, setSpin] = useState<Meta | null>(null); // a spin-off show opened from its "season" tab
   const [spinRatings, setSpinRatings] = useState<Ratings>({});
@@ -285,6 +296,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
 
   const seasonArt = useSeasonArt(spin || meta, activeSeason);
   const seasonTrailers = useSeasonTrailers(meta, activeSeason);
+  useEffect(() => { setTrailer(null); }, [id, spin?.id, activeSeason]);
 
   // a Japanese/Chinese/Korean original (no Hebrew name on TMDB) shows its English name
   const readableName = useNameInLang((spin || meta || { id: '', type, name: '' }) as Item);
@@ -339,28 +351,26 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const castNames = sanitizePeopleNames(cur.cast?.length ? cur.cast : meta.cast, lang);
   const year = (!spin && (sInfo?.year || sMeta?.year)) || cur.year;
   const isAnime = !!meta.anime;
-  const hasTrailer = spin
+  const trailerScope = `${id}|${spin?.id || ''}|${activeSeason ?? ''}`;
+  const hasTrailer = !failedTrailers.includes(trailerScope) && (spin
     ? !!(spin.trailers?.length || meta.trailers?.length)
-    : !!(seasonTrailers?.length || meta.trailers?.length);
+    : !!(seasonTrailers?.length || meta.trailers?.length));
   const openTrailer = async () => {
+    const show = (keys: string[]) => { if (keys.length) setTrailer([...new Set(keys)]); };
     if (spin) {
-      const k = spin.trailers?.[0] || meta.trailers?.[0];
-      if (k) setTrailer(k);
+      show([...(spin.trailers || []), ...(meta.trailers || [])]);
       return;
     }
     if (type === 'series' && activeSeason !== undefined && tmdbKey) {
       if (seasonTrailers !== undefined) {
-        const k = seasonTrailers[0] || meta.trailers?.[0];
-        if (k) setTrailer(k);
+        show([...seasonTrailers, ...(meta.trailers || [])]);
         return;
       }
       const vids = await getSeasonTrailers(meta, activeSeason, tmdbKey, lang);
-      const k = vids[0] || meta.trailers?.[0];
-      if (k) setTrailer(k);
+      show([...vids, ...(meta.trailers || [])]);
       return;
     }
-    const k = meta.trailers?.[0];
-    if (k) setTrailer(k);
+    show(meta.trailers || []);
   };
   const pick = (videoId: string) => (s: StreamInfo) => {
     rememberPick(videoId, s);
@@ -467,13 +477,11 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
 
       <AnimatePresence>
         {trailer && (
-          <div className="modal">
-            <motion.div className="scrim" onClick={() => setTrailer(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
-            <motion.div className="modal-frame" initial={{ opacity: 0, scale: 0.9, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95 }} transition={{ type: 'spring', stiffness: 300, damping: 30 }}>
-              <iframe src={`https://www.youtube-nocookie.com/embed/${trailer}?autoplay=1&rel=0&modestbranding=1&hl=${lang}&cc_lang_pref=${lang}`} allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowFullScreen title="trailer" />
-              <button className="icon-btn" style={{ position: 'absolute', top: 10, insetInlineEnd: 10, background: 'rgba(0,0,0,.6)' }} onClick={() => setTrailer(null)} aria-label={t('back')}><IconX /></button>
-            </motion.div>
-          </div>
+          <TrailerModal videos={trailer} lang={lang} onClose={() => setTrailer(null)} onExhausted={() => {
+            setFailedTrailers((prev) => [...prev, trailerScope]);
+            setTrailer(null);
+            toast(t('trailerUnavailable'));
+          }} />
         )}
       </AnimatePresence>
     </>
@@ -1003,17 +1011,17 @@ function Episodes({
       {seasons.map((s) => (
         <button key={s} className={s === season && !spinTab && !extraSpinTab ? 'active' : ''} onClick={() => { setSeason(s); if (spinTab) openSpin(null); else if (extraSpinTab) setExtraSpinTab(null); }}>
           {s === season && !spinTab && !extraSpinTab && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
-          <span>{s === 0 ? (lang === 'he' ? 'מיוחדים' : 'Specials') : `${t('season')} ${s}`}</span>
+          <span>{s === 0 ? t('specials') : `${t('season')} ${s}`}</span>
         </button>
       ))}
       {spinoffs.map((f) => (
         <button key={f.imdb} className={`spin-tab ${spinTab?.imdb === f.imdb ? 'active' : ''}`} onClick={() => openSpin(f)}>
           {spinTab?.imdb === f.imdb && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
-          <span dir="auto">{fItemName(f, lang)}</span>
+          <span dir="auto">{localSeasonLabel(fItemName(f, lang), t)}</span>
         </button>
       ))}
       {extraSpinoffs.map((sp) => {
-        const label = resolvedSpinoffs[sp.key]?.name || sp.name;
+        const label = localSeasonLabel(resolvedSpinoffs[sp.key]?.name || sp.name, t);
         return (
           <button key={sp.key} className={`spin-tab ${extraSpinTab?.key === sp.key ? 'active' : ''}`} onClick={() => openExtraSpin(sp)}>
             {extraSpinTab?.key === sp.key && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}

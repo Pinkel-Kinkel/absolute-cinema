@@ -914,10 +914,31 @@ export function isPairExpired(createdAt: number, expiresAt?: number, now = Date.
   return now - createdAt > PAIR_TTL_MS;
 }
 
-export function buildPairUrl(code: string, baseUrl = HOSTED_WEB_APP_URL): string {
+export function buildPairUrl(
+  code: string,
+  baseUrl = HOSTED_WEB_APP_URL,
+  opts?: { auto?: boolean },
+): string {
   const cleanBase = baseUrl.endsWith('/') ? baseUrl : baseUrl + '/';
   const norm = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  return `${cleanBase}#/pair?code=${encodeURIComponent(norm)}`;
+  const autoParam = opts?.auto ? '&auto=1' : '';
+  return `${cleanBase}#/pair?code=${encodeURIComponent(norm)}${autoParam}`;
+}
+
+/**
+ * Builds URLs that force Capacitor's Android WebView to hand off to the system browser:
+ * - Primary: `googlechrome://navigate?url=...` opens Chrome directly without leaving an intermediate tab.
+ * - Fallback: `https://www.google.com/url?q=...` uses a host outside `allowNavigation` so Capacitor launches the default browser.
+ */
+export function buildExternalBrowserPairUrls(pairUrl: string): {
+  chromeUrl: string;
+  fallbackUrl: string;
+} {
+  const encoded = encodeURIComponent(pairUrl);
+  return {
+    chromeUrl: `googlechrome://navigate?url=${encoded}`,
+    fallbackUrl: `https://www.google.com/url?q=${encoded}`,
+  };
 }
 
 // ---------- 6. Pure ISO/IEC 18004 QR Code Matrix Generator (Byte mode, EC Level M, Versions 1..6) ----------
@@ -2153,12 +2174,18 @@ export interface ManagedPairingSession {
   url: string;
   expiresAt: number;
   cancel: () => Promise<void>;
+  checkNow: () => Promise<boolean>;
+}
+
+export interface PairSessionStartOptions {
+  auto?: boolean;
 }
 
 export interface PairSessionAdapter {
   ensureAnonUid: () => Promise<string>;
   getDeviceMeta: () => { name: string; type: string };
   docExists: (code: string) => Promise<boolean>;
+  readDoc?: (code: string) => Promise<Record<string, unknown> | null>;
   createDoc: (code: string, payload: PairDocPayload) => Promise<void>;
   deleteDoc: (code: string) => Promise<void>;
   subscribe: (
@@ -2203,7 +2230,10 @@ export function createPairingManager(adapter: PairSessionAdapter) {
     if (pending) await pending.catch(() => {});
   };
 
-  const start = async (callbacks: PairSessionCallbacks = {}): Promise<ManagedPairingSession> => {
+  const start = async (
+    callbacks: PairSessionCallbacks = {},
+    opts?: PairSessionStartOptions,
+  ): Promise<ManagedPairingSession> => {
     const mySeq = ++seq;
     const prevCancel = activeCancel;
     activeCancel = null;
@@ -2291,21 +2321,37 @@ export function createPairingManager(adapter: PairSessionAdapter) {
         callbacks.onExpired?.();
       }, ttlMs);
 
+      const handlePairDoc = (d: Record<string, unknown> | null): boolean => {
+        if (closed || !d) return false;
+        if (isPairExpired(Number(d.createdAt || createdAt), Number(d.expiresAt || expiresAt), nowFn())) {
+          void cleanup(true);
+          callbacks.onExpired?.();
+          return false;
+        }
+        if (d.status === 'paired' && typeof d.uid === 'string' && d.uid) {
+          const accountUid = d.uid;
+          adapter.onBeforePaired?.(code, accountUid, anonUid, d);
+          void cleanup(true);
+          callbacks.onPaired?.(accountUid, d);
+          return true;
+        }
+        return false;
+      };
+
+      const checkNow = async (): Promise<boolean> => {
+        if (closed || !adapter.readDoc) return false;
+        try {
+          const d = await adapter.readDoc(code);
+          return handlePairDoc(d);
+        } catch {
+          return false;
+        }
+      };
+
       unsub = adapter.subscribe(
         code,
         (d) => {
-          if (closed || !d) return;
-          if (isPairExpired(Number(d.createdAt || createdAt), Number(d.expiresAt || expiresAt), nowFn())) {
-            void cleanup(true);
-            callbacks.onExpired?.();
-            return;
-          }
-          if (d.status === 'paired' && typeof d.uid === 'string' && d.uid) {
-            const accountUid = d.uid;
-            adapter.onBeforePaired?.(code, accountUid, anonUid, d);
-            void cleanup(true);
-            callbacks.onPaired?.(accountUid, d);
-          }
+          handlePairDoc(d);
         },
         (err) => {
           if (closed) return;
@@ -2316,9 +2362,10 @@ export function createPairingManager(adapter: PairSessionAdapter) {
 
       return {
         code,
-        url: buildPairUrl(code),
+        url: buildPairUrl(code, HOSTED_WEB_APP_URL, { auto: opts?.auto }),
         expiresAt,
         cancel,
+        checkNow,
       };
     } finally {
       if (inflightStart === startDone) inflightStart = null;

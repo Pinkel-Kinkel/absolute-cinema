@@ -1,5 +1,6 @@
 // TMDB: localized titles, descriptions, posters and logos (needs the owner's free key).
 import { getJson } from './http';
+import { rankTrailerVideos } from '../lib/trailers.ts';
 import { isGenericEpisodeTitle, pickEpisodeTitle } from './seasons';
 import type { Item, Kind, Meta, Episode, Lang, CastMember, SeasonMeta } from '../types';
 
@@ -712,10 +713,11 @@ export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: numb
     .map((c) => ({ name: c.name, character: c.character, photo: c.photo }));
   const director = sanitizePeopleNames(dirEntries.map((c) => c.name), lang);
 
-  const trailers = (d.videos?.results || [])
-    .filter((v: any) => v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser'))
-    .sort((a: any, b: any) => (a.type === 'Trailer' ? -1 : 1) - (b.type === 'Trailer' ? -1 : 1))
-    .map((v: any) => v.key);
+  // Fetch English even when a Hebrew trailer exists: it may be region-blocked.
+  const enVideos = lang === 'he'
+    ? await req(`/${t}/${tmdbId}/videos`, key, { language: 'en-US' }).catch(() => null)
+    : null;
+  const trailers = rankTrailerVideos([...(d.videos?.results || []), ...(enVideos?.results || [])], lang);
   const runtime = type === 'movie' ? (d.runtime ? `${d.runtime} min` : undefined) : (d.episode_run_time?.[0] ? `${d.episode_run_time[0]} min` : undefined);
   const seasons = type === 'series'
     ? (d.seasons || []).map((s: any) => s.season_number).filter((n: number) => n > 0).concat((d.seasons || []).some((s: any) => s.season_number === 0) ? [0] : [])
@@ -852,35 +854,15 @@ export async function tmdbSeasonImages(key: string, lang: Lang, tmdbId: number, 
   };
 }
 
-function rankSeasonVideos(results: any[] | undefined, lang: Lang): string[] {
-  const list = (results || []).filter(
-    (v: any) => v?.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser') && v.key,
-  );
-  const langRank = (v: any) => {
-    if (lang === 'he') return v.iso_639_1 === 'he' ? 0 : v.iso_639_1 === 'en' ? 1 : 2;
-    return v.iso_639_1 === 'en' ? 0 : 1;
-  };
-  list.sort((a: any, b: any) => {
-    const lr = langRank(a) - langRank(b);
-    if (lr !== 0) return lr;
-    const tr = (a.type === 'Trailer' ? 0 : 1) - (b.type === 'Trailer' ? 0 : 1);
-    if (tr !== 0) return tr;
-    return (a.official ? 0 : 1) - (b.official ? 0 : 1);
-  });
-  return [...new Set(list.map((v: any) => String(v.key)))];
-}
-
 export async function tmdbSeasonVideos(key: string, lang: Lang, tmdbId: number, season: number): Promise<string[]> {
   const j = await req(`/tv/${tmdbId}/season/${season}/videos`, key, {
     language: tmdbLang(lang),
     include_video_language: lang === 'he' ? 'he,en' : 'en',
   });
-  let keys = rankSeasonVideos(j?.results, lang);
-  if (!keys.length && lang === 'he') {
-    const en = await req(`/tv/${tmdbId}/season/${season}/videos`, key, { language: 'en-US' }).catch(() => null);
-    keys = rankSeasonVideos(en?.results, 'en');
-  }
-  return keys;
+  const en = lang === 'he'
+    ? await req(`/tv/${tmdbId}/season/${season}/videos`, key, { language: 'en-US' }).catch(() => null)
+    : null;
+  return rankTrailerVideos([...(j?.results || []), ...(en?.results || [])], lang);
 }
 
 export interface TmdbSeasonStills {

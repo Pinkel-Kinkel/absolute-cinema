@@ -269,6 +269,68 @@
   margin-top: 24px;
 }
 
+.detail .season-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 2px 0 6px;
+  isolation: isolate;
+}
+.detail .season-tabs::-webkit-scrollbar {
+  display: none;
+}
+.detail .season-tabs button {
+  position: relative;
+  z-index: 0;
+  flex: 0 0 auto;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 13.5px;
+  line-height: 1.25;
+  white-space: nowrap;
+  color: #cfcfd6;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  transition: color 0.18s, background 0.18s, border-color 0.18s;
+  -webkit-tap-highlight-color: transparent;
+}
+.detail .season-tabs button.active {
+  color: #fff;
+  background: transparent;
+  border-color: transparent;
+}
+.detail .season-tabs button .pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgba(255, 77, 90, 0.16);
+  border: 1px solid rgba(255, 77, 90, 0.42);
+  z-index: -1;
+}
+.detail .season-tabs button.spin-tab {
+  max-width: 220px;
+}
+.detail .season-tabs button.spin-tab span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.detail .season-tabs button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+.detail .season-tabs button.spin-tab:not(.active) {
+  color: #cfcfd6;
+}
+.detail .season-tabs button.spin-tab.active {
+  color: #fff;
+}
+
 .spin-head-link {
   display: inline-flex;
   margin-bottom: 14px;
@@ -720,7 +782,43 @@
 
   :root:not(.tv) .detail-phone .dp-season-tabs {
     margin-bottom: 12px;
-    gap: 6px;
+    gap: 8px;
+    padding: 2px 0 6px;
+    isolation: isolate;
+  }
+  :root:not(.tv) .detail-phone .dp-season-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  :root:not(.tv) .detail-phone .dp-season-tabs button {
+    position: relative;
+    z-index: 0;
+    color: #cfcfd6;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 999px;
+    padding: 7px 14px;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+  :root:not(.tv) .detail-phone .dp-season-tabs button.active {
+    color: #fff;
+    background: transparent;
+    border-color: transparent;
+  }
+  :root:not(.tv) .detail-phone .dp-season-tabs .pill {
+    background: rgba(255, 77, 90, 0.16);
+    border: 1px solid rgba(255, 77, 90, 0.42);
+    border-radius: 999px;
+    z-index: -1;
+  }
+  :root:not(.tv) .detail-phone .dp-season-tabs button.spin-tab {
+    max-width: 180px;
+  }
+  :root:not(.tv) .detail-phone .dp-season-tabs button.spin-tab:not(.active) {
+    color: #cfcfd6;
+  }
+  :root:not(.tv) .detail-phone .dp-season-tabs button.spin-tab.active {
+    color: #fff;
   }
   :root:not(.tv) .detail-phone .dp-episodes {
     display: flex;
