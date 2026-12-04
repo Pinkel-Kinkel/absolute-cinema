@@ -46,6 +46,7 @@ import { PartyPanel, Reactions, IconPeople } from '../components/Party';
 import { EngineStats } from '../components/EngineStats';
 import { LoadingScreen } from '../components/LoadingScreen';
 import { enterImmersive, exitImmersive } from '../lib/immersive';
+import { bestSpeechShift, canHear, listenForSpeech, relayUrl } from '../lib/audioSync';
 import { SubtitleMenu } from '../components/SubtitleMenu';
 import { getProgress, openTorrent, saveProgress, sourceOf } from '../lib/torrents';
 import { broadcast, onPartyMessage, partyName, useParty, getParty } from '../lib/party';
@@ -939,6 +940,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [fs, setFs] = useState(false);
   const [timingOptions, setTimingOptions] = useState<number[]>([0]);
   const goodMarkedRef = useRef('');
+  const relayRef = useRef<string | null>(null);
   // Phones and TVs fill the whole screen by default (any screen shape); a double tap / the button shows the whole picture.
   const [fill, setFill] = useState(() => isPhoneDevice() || document.documentElement.classList.contains('tv'));
   const [flash, setFlash] = useState<'play' | 'pause' | null>(null);
@@ -1057,6 +1059,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     }
   };
   const [cues, setCues] = useState<Cue[]>([]);
+  const cuesRef = useRef<Cue[]>([]);
+  cuesRef.current = cues;
+  const audioSyncKey = useRef('');
   const cueLanguage = useRef('');
   const embeddedCuesCacheRef = useRef<Map<string, Cue[]>>(new Map());
   const subSelRef = useRef<SubtitleTrack | null>(null);
@@ -1919,10 +1924,16 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         sourcePending.current = keepTime;
         resumeAfterLoad.current = true;
       }
-      el.src = sourceUrl;
-      el.currentTime = keepTime;
-      el.playbackRate = rateRef.current;
-      el.play().catch(() => {});
+      const go = (u: string, viaRelay: boolean) => {
+        relayRef.current = viaRelay ? sourceUrl : null;
+        if (viaRelay) el.crossOrigin = 'anonymous'; else el.removeAttribute('crossorigin');
+        el.src = u;
+        el.currentTime = keepTime;
+        el.playbackRate = rateRef.current;
+        el.play().catch(() => {});
+      };
+      // Phone/TV (new APK): play through the app's relay so the sound can be read for subtitle sync.
+      void relayUrl(sourceUrl).then((u) => { if (!cancelled) go(u || sourceUrl, !!u); });
     };
 
     const trySmoothAlternativeBeforePlay = (): boolean => {
@@ -2929,6 +2940,28 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     return normLang(autoTrSourceTrack.lang, autoTrSourceTrack.label) || normLang(origLang) || 'auto';
   }, [autoTrSourceTrack, origLang]);
 
+  // Sound-based subtitle sync: listen ~75 s of playback and move the lines onto the speech. Works
+  // whenever the sound can be read (PC same-origin streams, phone/TV through the app's relay).
+  const audioStopRef = useRef<(() => void) | null>(null);
+  const cuesReady = cues.length >= 20;
+  useEffect(() => {
+    const el = video.current;
+    if (!el || !subSel || subSel.embedded || subSel.synced || !cuesReady || !playing) return;
+    const key = `${subSel.id}|${current?.url || ''}`;
+    if (audioSyncKey.current === key || !canHear(el)) return;
+    audioSyncKey.current = key;
+    audioStopRef.current?.();
+    audioStopRef.current = listenForSpeech(el, 75, (samples) => {
+      if (audioSyncKey.current !== key) return;
+      const r = bestSpeechShift(samples, cuesRef.current, 25);
+      if (!r || Math.abs(r.offset) < 0.3) return;
+      setCues((c) => applyAlignment(c, { offset: r.offset, ratio: 1, matched: 0, confidence: 1 }));
+      setSyncNote({ offset: r.offset, ratio: 1 });
+      toast(t('subSyncedByAudio'));
+    });
+  }, [subSel, cuesReady, playing, current?.url, t]);
+  useEffect(() => () => { audioStopRef.current?.(); }, []);
+
   const autoTr = useAutoTranslate({
     enabled: autoTrEnabled && !!autoTrSourceCues?.length,
     sourceCues: autoTrSourceCues,
@@ -3541,7 +3574,18 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           const nearEnd = !remuxRef.current.active || !d || getRealTime() >= d - 60;
           if (nearEnd && nextEp && settings.autoplayNext) goNext();
         }}
-        onError={(e) => { if (e.currentTarget.getAttribute('src') || hlsRef.current) onSourceError('error'); }}
+        onError={(e) => {
+          // the relay failed (not the copy): play the same copy directly, without sound-based sync
+          if (relayRef.current) {
+            const orig = relayRef.current;
+            relayRef.current = null;
+            e.currentTarget.removeAttribute('crossorigin');
+            e.currentTarget.src = orig;
+            e.currentTarget.play().catch(() => {});
+            return;
+          }
+          if (e.currentTarget.getAttribute('src') || hlsRef.current) onSourceError('error');
+        }}
       />
 
       {qualityGate ? <div className="quality-gate" onKeyDown={(e) => {

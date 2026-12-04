@@ -26,7 +26,7 @@ export function AccountPrompt() {
   const [dismissed, setDismissed] = useState(() => {
     try { return localStorage.getItem(PROMPT_DISMISSED_KEY) === '1'; } catch { return false; }
   });
-  const [showCode, setShowCode] = useState(false);
+  const [showCode, setShowCode] = useState(() => getSignInUiCapabilities().surface === 'tv');
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleErr, setGoogleErr] = useState('');
 

@@ -92,6 +92,75 @@ final class LocalMediaServer {
         return "http://127.0.0.1:" + serverSocket.getLocalPort() + "/" + token + "/" + clean;
     }
 
+    /** Same-origin, CORS-open address for a remote video, so the player can analyse its audio (subtitle sync). */
+    synchronized String proxyUrlFor(String remoteUrl) {
+        if (!running || serverSocket == null || serverSocket.isClosed()) {
+            try { start(); } catch (IOException e) { Log.w(TAG, "Failed to start local media server", e); return null; }
+        }
+        try {
+            return "http://127.0.0.1:" + serverSocket.getLocalPort() + "/" + token + "/proxy?u=" + java.net.URLEncoder.encode(remoteUrl, "UTF-8");
+        } catch (java.io.UnsupportedEncodingException e) {
+            return null;
+        }
+    }
+
+    /** Streams a remote http(s) file through to the WebView with the caller's Range and an open CORS header. */
+    private void proxy(OutputStream out, String method, String query, String range) throws IOException {
+        String target = null;
+        for (String kv : query.split("&")) {
+            if (kv.startsWith("u=")) target = URLDecoder.decode(kv.substring(2), "UTF-8");
+        }
+        if (target == null || !(target.startsWith("https://") || target.startsWith("http://"))) {
+            sendSimple(out, 400, "Bad Request");
+            return;
+        }
+        java.net.HttpURLConnection conn = null;
+        try {
+            java.net.URL url = new java.net.URL(target);
+            for (int hop = 0; hop < 6; hop++) {
+                conn = (java.net.HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                conn.setRequestMethod("HEAD".equals(method) ? "HEAD" : "GET");
+                if (range != null) conn.setRequestProperty("Range", range);
+                int code = conn.getResponseCode();
+                if (code >= 300 && code < 400 && conn.getHeaderField("Location") != null) {
+                    url = new java.net.URL(url, conn.getHeaderField("Location"));
+                    conn.disconnect();
+                    continue;
+                }
+                break;
+            }
+            int code = conn.getResponseCode();
+            StringBuilder resp = new StringBuilder();
+            resp.append("HTTP/1.1 ").append(code).append(code == 206 ? " Partial Content" : code == 200 ? " OK" : " Status").append("\r\n");
+            for (String h : new String[] { "Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Last-Modified", "ETag" }) {
+                String v = conn.getHeaderField(h);
+                if (v != null) resp.append(h).append(": ").append(v).append("\r\n");
+            }
+            if (conn.getHeaderField("Accept-Ranges") == null) resp.append("Accept-Ranges: bytes\r\n");
+            resp.append("Access-Control-Allow-Origin: *\r\n");
+            resp.append("Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n");
+            resp.append("Connection: close\r\n\r\n");
+            out.write(resp.toString().getBytes(StandardCharsets.US_ASCII));
+            if (!"HEAD".equals(method)) {
+                java.io.InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                if (in != null) {
+                    byte[] buf = new byte[CHUNK_SIZE];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    in.close();
+                }
+            }
+            out.flush();
+        } catch (IOException e) {
+            // the player closed the connection (seek / stop) or the remote failed
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     private void acceptLoop() {
         while (running && serverSocket != null && !serverSocket.isClosed()) {
             try {
@@ -112,7 +181,7 @@ final class LocalMediaServer {
 
     private void handleClient(Socket socket) {
         try (Socket s = socket) {
-            s.setSoTimeout(15000);
+            s.setSoTimeout(60000);
             BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
             OutputStream out = s.getOutputStream();
 
@@ -156,6 +225,10 @@ final class LocalMediaServer {
             String prefix = "/" + token + "/";
             if (!pathOnly.startsWith(prefix)) {
                 sendSimple(out, 403, "Forbidden");
+                return;
+            }
+            if (pathOnly.equals(prefix + "proxy") && q >= 0) {
+                proxy(out, method, rawTarget.substring(q + 1), headers.get("range"));
                 return;
             }
             String rel = URLDecoder.decode(pathOnly.substring(prefix.length()), "UTF-8");

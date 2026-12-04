@@ -1,6 +1,8 @@
 package app.cinema.player;
 
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -36,6 +38,7 @@ public class MainActivity extends BridgeActivity {
             pushInsets();
             return insets;
         });
+        openPairLink(getIntent());
         // the page reloads (updates, navigation) and loses the values: keep re-applying for a while
         for (int i = 1; i <= 20; i++) handler.postDelayed(this::pushInsets, i * 750L);
     }
@@ -44,6 +47,24 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         for (int i = 0; i <= 6; i++) handler.postDelayed(this::pushInsets, i * 500L);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        openPairLink(intent);
+    }
+
+    /** absolutecinema://pair?code=K7M4XP (the TV's QR) -> the pairing page, retried while the page loads. */
+    private void openPairLink(Intent intent) {
+        Uri data = intent == null ? null : intent.getData();
+        if (data == null || !"absolutecinema".equals(data.getScheme()) || !"pair".equals(data.getHost())) return;
+        String code = data.getQueryParameter("code");
+        if (code == null || !code.matches("[A-Za-z0-9]{4,12}")) return;
+        String js = "location.hash='#/pair?code=" + code.toUpperCase() + "'";
+        for (int i = 0; i <= 8; i++) {
+            handler.postDelayed(() -> { if (getBridge() != null && getBridge().getWebView() != null) getBridge().getWebView().evaluateJavascript(js, null); }, 400L + i * 900L);
+        }
     }
 
     private void pushInsets() {

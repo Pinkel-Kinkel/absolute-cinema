@@ -1,3 +1,4 @@
+import { dropHypedObscure } from '../lib/obscure';
 import { useMemo, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import type { Item } from '../types';
@@ -71,7 +72,7 @@ export function Hero({
   const [trailer, setTrailer] = useState<string | null>(null);
   const [failedLogos, setFailedLogos] = useState<Record<string, true>>({});
   const [failedPosters, setFailedPosters] = useState<Record<string, true>>({});
-  const list = useMemo(() => {
+  const rawList = useMemo(() => {
     // the banner never features something that has not come out yet
     const today = new Date().toISOString().slice(0, 10);
     const out = (x: Item) => !x.released || x.released <= today;
@@ -81,6 +82,18 @@ export function Hero({
     }
     return (items || []).filter((x) => x.background && out(x)).slice(0, maxItems ?? MAX_FEATURED);
   }, [items, catalogs, maxItems]);
+  // the same rule as the rows: no fan-inflated unknowns (9.7 from 2.3K votes) in the banner
+  const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    let live = true;
+    void dropHypedObscure(rawList).then((kept) => {
+      if (!live) return;
+      const keep = new Set(kept.map((x) => x.id));
+      setHidden(new Set(rawList.filter((x) => !keep.has(x.id)).map((x) => x.id)));
+    });
+    return () => { live = false; };
+  }, [rawList]);
+  const list = useMemo(() => rawList.filter((x) => !hidden.has(x.id)), [rawList, hidden]);
 
   useEffect(() => { setI(0); }, [items, catalogs]);
   useEffect(() => {

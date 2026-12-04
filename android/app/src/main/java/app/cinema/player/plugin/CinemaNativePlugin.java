@@ -125,6 +125,16 @@ public class CinemaNativePlugin extends Plugin {
 
     // ==================== App / Device Info ====================
 
+    /** Local same-origin address for a remote video (lets the player read its audio for subtitle sync). */
+    @PluginMethod
+    public void proxyUrl(PluginCall call) {
+        String url = call.getString("url");
+        String local = (url == null || mediaServer == null) ? null : mediaServer.proxyUrlFor(url);
+        JSObject ret = new JSObject();
+        ret.put("url", local);
+        call.resolve(ret);
+    }
+
     @PluginMethod
     public void getAppInfo(PluginCall call) {
         try {

@@ -32,6 +32,14 @@ export function Pair({ initialCode }: { initialCode: string }) {
   const [doneDevice, setDoneDevice] = useState<string | null>(null);
   // Opened from the phone/TV app's 'Sign in with Gmail' (…&auto=1): approve by itself once signed in.
   const auto = new URLSearchParams(location.hash.split('?')[1] || '').get('auto') === '1';
+  // The TV's QR scanned with the phone camera opens this page in the phone's browser; the phone app
+  // is already signed in, so offer to continue there (absolutecinema://pair, new APK).
+  const inPhoneBrowser = /Android/i.test(navigator.userAgent) && !(window as any).Capacitor?.isNativePlatform?.() && !auto;
+  const appLink = `intent://pair?code=${encodeURIComponent(code)}#Intent;scheme=absolutecinema;package=app.cinema.player;end`;
+  useEffect(() => {
+    if (inPhoneBrowser && isPairCodeValid(code)) { try { location.href = appLink; } catch { /* stay here */ } }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const norm = normalizePairCode(initialCode);
@@ -121,6 +129,9 @@ export function Pair({ initialCode }: { initialCode: string }) {
         transition={{ duration: 0.24 }}
       >
         <h1 className="pair-title">{t('accountLinkDevice')}</h1>
+        {inPhoneBrowser && isPairCodeValid(code) && !doneDevice ? (
+          <a className="btn btn-accent" style={{ width: '100%', marginBottom: 14 }} href={appLink}>{t('accountOpenInApp')}</a>
+        ) : null}
 
         {account.status === 'loading' ? (
           <Spinner />

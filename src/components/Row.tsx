@@ -1,4 +1,4 @@
-import { imdbVotes } from '../api/ratings';
+import { dropHypedObscure } from '../lib/obscure';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Item } from '../types';
 import { PosterCard, SkeletonRow } from './Cards';
@@ -52,22 +52,6 @@ export function RowShell({ title, sub, children, count }: { title: string; sub?:
       </button>
     </section>
   );
-}
-
-/**
- * A brand-new title rated 8.5+ on IMDb by a few thousand people (Ruff and Tuff Kanya: 9.7 from 2.3K)
- * is a fan campaign, not a hit; such titles are left out of every row, whatever addon lists them.
- */
-async function dropHypedObscure(items: Item[]): Promise<Item[]> {
-  const year = new Date().getFullYear();
-  // nothing to watch yet: a release date still in the future
-  const today = new Date().toISOString().slice(0, 10);
-  items = items.filter((it) => !it.released || it.released <= today);
-  const suspects = items.filter((it) => (it.imdbRating || 0) >= 8.5 && Number(it.year?.slice(0, 4)) >= year - 1);
-  if (!suspects.length) return items;
-  const votes = await imdbVotes(suspects.map((it) => it.imdbId || it.id)).catch(() => new Map<string, number>());
-  const drop = new Set(suspects.filter((it) => (votes.get(it.imdbId || it.id) || 0) < 25000).map((it) => it.id));
-  return items.filter((it) => !drop.has(it.id));
 }
 
 export function Row({ title, sub, load, deps = [], items: given }: { title: string; sub?: string; load?: () => Promise<Item[]>; deps?: unknown[]; items?: Item[] }) {

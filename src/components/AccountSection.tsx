@@ -270,7 +270,7 @@ export function AccountSection() {
 
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleErr, setGoogleErr] = useState('');
-  const [showPairCode, setShowPairCode] = useState(false);
+  const [showPairCode, setShowPairCode] = useState(() => getSignInUiCapabilities().surface === 'tv');
   const [showApproveForm, setShowApproveForm] = useState(false);
   const [enterCode, setEnterCode] = useState('');
   const [approveBusy, setApproveBusy] = useState(false);
