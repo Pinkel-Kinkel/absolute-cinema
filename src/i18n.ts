@@ -188,6 +188,8 @@ const he = {
   download: 'הורדה',
   rateAction: 'דירוג',
   linkCopied: 'הקישור הועתק',
+  subSearching: 'מחפש כתוביות…',
+  subAutoTranslateRetry: 'לא הצלחתי לתרגם את הכתוביות — לחץ שוב לניסיון נוסף',
 };
 
 type Dict = typeof he;
@@ -379,6 +381,8 @@ const en: Dict = {
   download: 'Download',
   rateAction: 'Rate',
   linkCopied: 'Link copied',
+  subSearching: 'Searching subtitles…',
+  subAutoTranslateRetry: 'Could not translate subtitles — tap to retry',
 };
 
 const dicts: Record<Lang, Dict> = { he, en };

@@ -51,6 +51,8 @@ import { broadcast, onPartyMessage, partyName, useParty, getParty } from '../lib
 import { toast } from '../components/ui';
 import { api, runMode } from '../api/backendClient';
 import { getFranchise, fItemName, type FItem } from '../api/franchise';
+import { useAutoTranslate } from '../lib/autoTranslate';
+import { isTV } from '../lib/tvnav';
 
 type Menu = null | 'subs' | 'quality' | 'speed' | 'party' | 'engine' | 'episodes';
 
@@ -176,7 +178,155 @@ async function fetchWizdomImdbByTitle(enTitle: string, year?: string): Promise<s
   } catch { return []; }
 }
 
-async function fetchOpenSubtitlesV3(type: Kind, imdbVideoId: string): Promise<SubtitleTrack[]> {
+function mergeOrigSubs(prev: SubtitleTrack[], added: SubtitleTrack[], origLang?: string): SubtitleTrack[] {
+  const want = normLang(origLang);
+  const map = new Map<string, SubtitleTrack>();
+  for (const s of [...prev, ...added]) {
+    if (s.lang === 'heb' || s.lang === 'eng') continue;
+    const code = normLang(s.lang, s.label);
+    if (!code || code === 'he' || code === 'en') continue;
+    if (want && code !== want) continue;
+    const key = s.url || s.id;
+    const old = map.get(key);
+    if (!old || (s.synced && !old.synced) || s.score > old.score) map.set(key, { ...s, lang: code });
+  }
+  return [...map.values()].sort((a, b) => Number(b.synced) - Number(a.synced) || b.score - a.score);
+}
+
+/** Picks ordered source tracks for automatic Hebrew translation: best English track first, else original-language track. */
+export function pickAutoTranslateCandidates(opts: {
+  allSubTracks: SubtitleTrack[] | null;
+  origSubTracks: SubtitleTrack[];
+  audio: string;
+  origLang?: string;
+  activeTrack?: SubtitleTrack | null;
+  failedIds?: ReadonlySet<string>;
+  sparseIds?: ReadonlySet<string>;
+}): SubtitleTrack[] {
+  const failed = opts.failedIds || new Set<string>();
+  const sparse = opts.sparseIds || new Set<string>();
+  const seen = new Set<string>();
+  const out: SubtitleTrack[] = [];
+  const push = (t?: SubtitleTrack | null) => {
+    if (!t || t.lang === 'heb' || seen.has(t.id)) return;
+    seen.add(t.id);
+    out.push(t);
+  };
+
+  const rankPool = (pool: SubtitleTrack[]) => {
+    const usable = pool.filter((s) => !failed.has(s.id) && !sparse.has(s.id));
+    const fallback = pool.filter((s) => failed.has(s.id) || sparse.has(s.id));
+    const sortGroup = (group: SubtitleTrack[]) => {
+      const ordered = orderSubs(group, opts.audio);
+      const onlineFull = ordered.filter((s) => !s.embedded && !isSignsSub(s));
+      const embFull = ordered.filter((s) => s.embedded && !isSignsSub(s));
+      const signs = ordered.filter((s) => isSignsSub(s));
+      return [...onlineFull, ...embFull, ...signs];
+    };
+    return [...sortGroup(usable), ...sortGroup(fallback)];
+  };
+
+  if (opts.activeTrack && opts.activeTrack.lang === 'eng' && !isSignsSub(opts.activeTrack)
+    && !failed.has(opts.activeTrack.id) && !sparse.has(opts.activeTrack.id)) {
+    push(opts.activeTrack);
+  }
+  const engTracks = (opts.allSubTracks || []).filter((s) => s.lang === 'eng');
+  for (const s of rankPool(engTracks)) push(s);
+
+  const wantOrig = normLang(opts.origLang);
+  const origPool = opts.origSubTracks.filter((s) => {
+    const code = normLang(s.lang, s.label);
+    if (!code || code === 'he' || code === 'en') return false;
+    return wantOrig ? code === wantOrig : true;
+  });
+  for (const s of rankPool(origPool)) push(s);
+
+  return out;
+}
+
+/** Computes the object-fit: contain picture rectangle of a video element relative to its host container. */
+export function computePictureRect(
+  box: { left: number; top: number; width: number; height: number },
+  host: { left: number; top: number },
+  videoWidth: number,
+  videoHeight: number,
+): { left: number; top: number; width: number; height: number } | null {
+  if (!Number.isFinite(box.width) || !Number.isFinite(box.height) || box.width <= 0 || box.height <= 0) return null;
+  const hasNatural = videoWidth > 0 && videoHeight > 0;
+  const scale = hasNatural ? Math.min(box.width / videoWidth, box.height / videoHeight) : 1;
+  const width = hasNatural ? videoWidth * scale : box.width;
+  const height = hasNatural ? videoHeight * scale : box.height;
+  return {
+    left: Math.round((box.left - host.left + (box.width - width) / 2) * 100) / 100,
+    top: Math.round((box.top - host.top + (box.height - height) / 2) * 100) / 100,
+    width: Math.round(width * 100) / 100,
+    height: Math.round(height * 100) / 100,
+  };
+}
+
+/** True only on mobile phones (never desktop PC or Android TV), independent of current portrait/landscape rotation. */
+export function isPhoneDevice(env?: {
+  isTv?: boolean;
+  userAgent?: string;
+  coarsePointer?: boolean;
+  maxTouchPoints?: number;
+  shortSide?: number;
+}): boolean {
+  const tv = env?.isTv ?? (typeof document !== 'undefined' && (document.documentElement.classList.contains('tv') || isTV()));
+  if (tv) return false;
+  const ua = env?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  if (/\b(iPhone|iPod|Windows Phone)\b/i.test(ua)) return true;
+  if (/\bAndroid\b/i.test(ua) && /\bMobile\b/i.test(ua)) return true;
+  const coarse = env?.coarsePointer ?? (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+  const touchPts = env?.maxTouchPoints ?? (typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0);
+  const shortSide = env?.shortSide ?? (typeof window !== 'undefined'
+    ? Math.min(window.innerWidth || Infinity, window.innerHeight || Infinity, typeof screen !== 'undefined' ? screen.width || Infinity : Infinity, typeof screen !== 'undefined' ? screen.height || Infinity : Infinity)
+    : Infinity);
+  return (coarse || touchPts > 0) && Number.isFinite(shortSide) && shortSide > 0 && shortSide <= 600;
+}
+
+async function requestPhoneImmersive(el: HTMLElement | null): Promise<boolean> {
+  let ok = false;
+  if (el && !document.fullscreenElement && !(document as any).webkitFullscreenElement) {
+    try {
+      if (typeof el.requestFullscreen === 'function') {
+        try {
+          await el.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+        } catch {
+          await el.requestFullscreen();
+        }
+        ok = true;
+      } else if (typeof (el as any).webkitRequestFullscreen === 'function') {
+        await (el as any).webkitRequestFullscreen();
+        ok = true;
+      }
+    } catch { /* fullscreen may require user gesture or be disallowed */ }
+  }
+  try {
+    const orient = typeof screen !== 'undefined' ? (screen.orientation as any) : null;
+    if (orient && typeof orient.lock === 'function') {
+      await orient.lock('landscape');
+      ok = true;
+    }
+  } catch { /* orientation lock is best-effort on browsers/webviews */ }
+  return ok;
+}
+
+function exitPhoneImmersive(): void {
+  try {
+    const orient = typeof screen !== 'undefined' ? (screen.orientation as any) : null;
+    orient?.unlock?.();
+  } catch { /* ignore */ }
+  try {
+    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+      document.exitFullscreen().catch(() => {});
+    } else if ((document as any).webkitFullscreenElement && typeof (document as any).webkitExitFullscreen === 'function') {
+      (document as any).webkitExitFullscreen();
+    }
+  } catch { /* ignore */ }
+}
+
+async function fetchOpenSubtitlesV3(type: Kind, imdbVideoId: string, origLang?: string): Promise<SubtitleTrack[]> {
   if (!imdbVideoId.startsWith('tt')) return [];
   try {
     const u = `https://opensubtitles-v3.strem.io/subtitles/${type}/${encodeURIComponent(imdbVideoId)}.json`;
@@ -184,9 +334,14 @@ async function fetchOpenSubtitlesV3(type: Kind, imdbVideoId: string): Promise<Su
     if (!r.ok) return [];
     const j = await r.json();
     const subs = Array.isArray(j?.subtitles) ? j.subtitles : [];
+    const wantOrig = normLang(origLang);
     const mapLang = (l: string) => {
       const c = l.toLowerCase();
-      return c === 'heb' || c === 'he' ? 'heb' : c === 'eng' || c === 'en' ? 'eng' : '';
+      if (c === 'heb' || c === 'he') return 'heb';
+      if (c === 'eng' || c === 'en') return 'eng';
+      const n = normLang(c);
+      if (wantOrig && n && n === wantOrig && n !== 'he' && n !== 'en') return n;
+      return '';
     };
     return subs
       .map((s: any, idx: number) => ({
@@ -197,7 +352,7 @@ async function fetchOpenSubtitlesV3(type: Kind, imdbVideoId: string): Promise<Su
         synced: s.m === 'h' || s.hashMatch === true,
         score: 20,
       }))
-      .filter((s: SubtitleTrack) => s.url && (s.lang === 'heb' || s.lang === 'eng'));
+      .filter((s: SubtitleTrack) => s.url && !!s.lang);
   } catch { return []; }
 }
 
@@ -292,12 +447,13 @@ function formatCueHtml(text: string) {
 
 /** Cue-boundary timers + timeupdate safety sync: no per-frame work and zero Player renders. */
 const SubtitleOverlay = memo(function SubtitleOverlay({
-  videoRef, cues, offset, rtl, playing, remuxGen, getTime, onDragChange,
+  videoRef, cues, offset, rtl, autoTranslated, playing, remuxGen, getTime, onDragChange,
 }: {
   videoRef: RefObject<HTMLVideoElement>;
   cues: Cue[];
   offset: number;
   rtl: boolean;
+  autoTranslated?: boolean;
   playing: boolean;
   remuxGen: number;
   getTime: () => number;
@@ -318,25 +474,61 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
     const el = videoRef.current;
     const parent = el?.parentElement;
     if (!el || !parent) return;
+    let rafId = 0;
+    const timers: ReturnType<typeof setTimeout>[] = [];
     // object-fit: contain leaves letterbox/pillarbox space outside the picture.
     const measure = () => {
-      const box = el.getBoundingClientRect();
-      const host = parent.getBoundingClientRect();
-      const scale = el.videoWidth && el.videoHeight
-        ? Math.min(box.width / el.videoWidth, box.height / el.videoHeight) : 1;
-      const width = el.videoWidth ? el.videoWidth * scale : box.width;
-      const height = el.videoHeight ? el.videoHeight * scale : box.height;
-      const next = { left: box.left - host.left + (box.width - width) / 2,
-        top: box.top - host.top + (box.height - height) / 2, width, height };
-      setPicture((prev) => Object.keys(next).every((key) => prev[key as keyof typeof next] === next[key as keyof typeof next]) ? prev : next);
+      const next = computePictureRect(
+        el.getBoundingClientRect(),
+        parent.getBoundingClientRect(),
+        el.videoWidth,
+        el.videoHeight,
+      );
+      if (!next) return;
+      setPicture((prev) => (
+        prev.left === next.left && prev.top === next.top && prev.width === next.width && prev.height === next.height
+          ? prev
+          : next
+      ));
+    };
+    const scheduleSettle = () => {
+      measure();
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(measure);
+      while (timers.length) clearTimeout(timers.pop());
+      timers.push(setTimeout(measure, 120), setTimeout(measure, 350));
     };
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     observer.observe(parent);
     el.addEventListener('loadedmetadata', measure);
+    el.addEventListener('loadeddata', measure);
     el.addEventListener('resize', measure);
+    window.addEventListener('resize', scheduleSettle);
+    window.addEventListener('orientationchange', scheduleSettle);
+    document.addEventListener('fullscreenchange', scheduleSettle);
+    document.addEventListener('webkitfullscreenchange', scheduleSettle);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', scheduleSettle);
+    vv?.addEventListener('scroll', measure);
+    const orient = typeof screen !== 'undefined' ? screen.orientation : undefined;
+    orient?.addEventListener?.('change', scheduleSettle);
     measure();
-    return () => { observer.disconnect(); el.removeEventListener('loadedmetadata', measure); el.removeEventListener('resize', measure); };
+    return () => {
+      cancelAnimationFrame(rafId);
+      while (timers.length) clearTimeout(timers.pop());
+      observer.disconnect();
+      el.removeEventListener('loadedmetadata', measure);
+      el.removeEventListener('loadeddata', measure);
+      el.removeEventListener('resize', measure);
+      window.removeEventListener('resize', scheduleSettle);
+      window.removeEventListener('orientationchange', scheduleSettle);
+      document.removeEventListener('fullscreenchange', scheduleSettle);
+      document.removeEventListener('webkitfullscreenchange', scheduleSettle);
+      vv?.removeEventListener('resize', scheduleSettle);
+      vv?.removeEventListener('scroll', measure);
+      orient?.removeEventListener?.('change', scheduleSettle);
+    };
   }, [videoRef]);
 
   useEffect(() => {
@@ -374,9 +566,11 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
   }, [videoRef, cues, boundaries, offset, playing, remuxGen, getTime]);
 
   if (!cueText && !dragging) return null;
+  const effectiveRtl = rtl && (!autoTranslated || hasHebrew(cueText));
+  const viewportStyle = picture.width > 0 && picture.height > 0 ? picture : { inset: 0 };
   return (
-    <div className="subtitle-viewport" style={picture}>
-    <div className={`subtitle-layer ${dragging ? 'sub-dragging' : ''}`} dir={rtl ? 'rtl' : 'ltr'}>
+    <div className="subtitle-viewport" style={viewportStyle}>
+    <div className={`subtitle-layer ${dragging ? 'sub-dragging' : ''}`} dir={effectiveRtl ? 'rtl' : 'ltr'}>
       {dragging ? <div className="sub-position-guide">{Math.round(position)}%</div> : null}
       <div className="sub-wrap"
         onPointerDown={(e) => {
@@ -742,6 +936,17 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   const [subTracks, setSubTracks] = useState<SubtitleTrack[] | null>(null);
   const [embeddedSubs, setEmbeddedSubs] = useState<SubtitleTrack[]>([]);
+  const [origOnlineSubs, setOrigOnlineSubs] = useState<SubtitleTrack[]>([]);
+  const [origEmbeddedSubs, setOrigEmbeddedSubs] = useState<SubtitleTrack[]>([]);
+  const [autoTrEnabled, setAutoTrEnabled] = useState(false);
+  const autoTrEnabledRef = useRef(false);
+  autoTrEnabledRef.current = autoTrEnabled;
+  const [autoTrSourceTrack, setAutoTrSourceTrack] = useState<SubtitleTrack | null>(null);
+  const [autoTrSourceCues, setAutoTrSourceCues] = useState<Cue[] | null>(null);
+  const [autoTrSourceLoading, setAutoTrSourceLoading] = useState(false);
+  const [autoTrSourceErr, setAutoTrSourceErr] = useState<string | null>(null);
+  const [autoTrSourceNonce, setAutoTrSourceNonce] = useState(0);
+  const cuesTrackIdRef = useRef<string | null>(null);
   const currentReleaseId = useMemo(() => streamReleaseId(current), [current]);
   const currentReleaseName = useMemo(() => releaseFilename(current), [current]);
   const scoredOnlineSubs = useMemo(
@@ -777,6 +982,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const hebText = localCues.current.some((c) => /[֐-׿]/.test(c.t));
       const track: SubtitleTrack = { id: 'local', lang: isHe || hebText ? 'heb' : 'eng', url: '', label: file.name, synced: false, score: 0 };
       setSubTracks((x) => [track, ...(x || []).filter((y) => y.id !== 'local')]);
+      setAutoTrEnabled(false);
+      setAutoTrSourceTrack(null);
+      setAutoTrSourceCues(null);
+      setAutoTrSourceErr(null);
+      setAutoTrSourceLoading(false);
       setSubErr(null);
       setSubSel({ ...track });
     } catch {
@@ -887,6 +1097,77 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
+  // Pure black root backdrop + re-layout on orientationchange / resize / visualViewport (fixes Android WebView stale vh/vw).
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.add('player-open');
+    const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    const prevTheme = themeMeta?.getAttribute('content') ?? null;
+    if (themeMeta) themeMeta.setAttribute('content', '#000000');
+
+    let rafId = 0;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const syncViewport = () => {
+      const el = wrap.current;
+      if (!el) return;
+      if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
+      el.style.removeProperty('--player-vw');
+      el.style.removeProperty('--player-vh');
+      const vv = window.visualViewport;
+      const targetW = Math.round(vv && vv.scale === 1 ? vv.width : window.innerWidth);
+      const targetH = Math.round(vv && vv.scale === 1 ? vv.height : window.innerHeight);
+      if (targetW <= 0 || targetH <= 0) return;
+      const rect = el.getBoundingClientRect();
+      if (Math.abs(rect.width - targetW) > 4 || Math.abs(rect.height - targetH) > 4) {
+        el.style.setProperty('--player-vw', `${targetW}px`);
+        el.style.setProperty('--player-vh', `${targetH}px`);
+      }
+    };
+    const onViewportChange = () => {
+      syncViewport();
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(syncViewport);
+      while (timers.length) clearTimeout(timers.pop());
+      timers.push(setTimeout(syncViewport, 120), setTimeout(syncViewport, 350));
+    };
+
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('orientationchange', onViewportChange);
+    document.addEventListener('fullscreenchange', onViewportChange);
+    document.addEventListener('webkitfullscreenchange', onViewportChange);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', onViewportChange);
+    vv?.addEventListener('scroll', syncViewport);
+    const orient = typeof screen !== 'undefined' ? screen.orientation : undefined;
+    orient?.addEventListener?.('change', onViewportChange);
+    onViewportChange();
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      while (timers.length) clearTimeout(timers.pop());
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('orientationchange', onViewportChange);
+      document.removeEventListener('fullscreenchange', onViewportChange);
+      document.removeEventListener('webkitfullscreenchange', onViewportChange);
+      vv?.removeEventListener('resize', onViewportChange);
+      vv?.removeEventListener('scroll', syncViewport);
+      orient?.removeEventListener?.('change', onViewportChange);
+      root.classList.remove('player-open');
+      if (themeMeta && prevTheme !== null) themeMeta.setAttribute('content', prevTheme);
+    };
+  }, []);
+
+  // Phone playback: request fullscreen + landscape orientation lock where allowed; restore on leave/unmount.
+  const userExitedFsRef = useRef(false);
+  const phoneImmersiveGestureRef = useRef(false);
+  useEffect(() => {
+    if (!isPhoneDevice()) return;
+    userExitedFsRef.current = false;
+    phoneImmersiveGestureRef.current = false;
+    void requestPhoneImmersive(wrap.current);
+    return () => { exitPhoneImmersive(); };
   }, []);
 
   // ---------- meta + season art ----------
@@ -1490,6 +1771,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     setWaiting(true);
     setHlsLevels([]); setAudioTracks([]); setAudioTrack(0); setHlsLevel(-1);
     setEmbeddedSubs([]);
+    setOrigEmbeddedSubs([]);
     hlsRef.current?.destroy();
     hlsRef.current = null;
     el.pause();
@@ -1726,11 +2008,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           filename: current.filename,
         };
         probeHasEmbEngRef.current = decision.hasEmbeddedEngSub;
-        setEmbeddedSubs((j.subtitles || [])
+        const probedTextSubs = (j.subtitles || [])
           .filter((s) => /^(subrip|srt|ass|ssa|webvtt|mov_text|text|ttml)$/i.test(s.codec || ''))
           .map((s) => {
             const rawLang = normLang(s.lang, s.title) || (!s.lang || s.lang === 'und' ? (isDubSub({ label: s.title || '' }) ? 'en' : undefined) : undefined);
-            const subLang = rawLang === 'en' ? 'eng' : rawLang === 'he' ? 'heb' : '';
+            const subLang = rawLang === 'en' ? 'eng' : rawLang === 'he' ? 'heb' : (rawLang || '');
             const baseLabel = s.title || s.lang || '';
             const label = s.hearing_impaired && !/\bsdh\b/i.test(baseLabel) ? `${baseLabel} SDH`.trim() : baseLabel;
             return {
@@ -1743,8 +2025,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
               synced: true,
               score: 100,
             };
-          })
-          .filter((s) => s.lang === 'heb' || s.lang === 'eng'));
+          });
+        setEmbeddedSubs(probedTextSubs.filter((s) => s.lang === 'heb' || s.lang === 'eng'));
+        const wantOrigSub = normLang(judgeOptsRef.current.originalLang);
+        setOrigEmbeddedSubs(
+          probedTextSubs.filter((s) => !!s.lang && s.lang !== 'heb' && s.lang !== 'eng' && (!wantOrigSub || s.lang === wantOrigSub)),
+        );
 
         probeDoneRef.current = true;
         setProbeDoneGen((n) => n + 1);
@@ -1972,8 +2258,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   useEffect(() => {
     if (!current?.url) return;
     setSubTracks(null);
+    setOrigOnlineSubs([]);
     setSubSel(null);
+    setAutoTrEnabled(false);
+    setAutoTrSourceTrack(null);
+    setAutoTrSourceCues(null);
+    setAutoTrSourceLoading(false);
+    setAutoTrSourceErr(null);
     setCues([]);
+    cuesTrackIdRef.current = null;
     cueLanguage.current = '';
     embeddedCuesCacheRef.current.clear();
     failedSubsRef.current.clear();
@@ -1999,6 +2292,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         onlineSubsRef.current.resolve?.();
       }
       setSubTracks((prev) => mergeOnlineSubs(prev, list));
+      const origExtra = list.filter((s) => s.lang !== 'heb' && s.lang !== 'eng');
+      if (origExtra.length) setOrigOnlineSubs((prev) => mergeOrigSubs(prev, origExtra, judgeOptsRef.current.originalLang));
     };
     const markDone = () => {
       if (onlineSubsRef.current.url === subUrl) {
@@ -2052,7 +2347,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const hasHe = collected.some((s) => s.lang === 'heb');
       const hasEn = collected.some((s) => s.lang === 'eng');
       if ((!hasHe || !hasEn) && imdbVideoId.startsWith('tt')) {
-        const os = await fetchOpenSubtitlesV3(type, imdbVideoId);
+        const os = await fetchOpenSubtitlesV3(type, imdbVideoId, judgeOptsRef.current.originalLang);
         push(os);
       }
       if (live) setSubTracks((prev) => prev || []);
@@ -2078,6 +2373,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         onlineSubsRef.current.resolve?.();
       }
       setSubTracks((prev) => mergeOnlineSubs(prev, list));
+      const origExtra = list.filter((s) => s.lang !== 'heb' && s.lang !== 'eng');
+      if (origExtra.length) setOrigOnlineSubs((prev) => mergeOrigSubs(prev, origExtra, judgeOptsRef.current.originalLang));
     };
     (async () => {
       try {
@@ -2098,7 +2395,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
               const [wz, addonSubs, os] = await Promise.all([
                 fetchWizdomSubs(alt),
                 getSubtitles('movie', alt, { filename: englishTitle }).catch(() => [] as SubtitleTrack[]),
-                fetchOpenSubtitlesV3('movie', alt),
+                fetchOpenSubtitlesV3('movie', alt, judgeOptsRef.current.originalLang),
               ]);
               push([...wz, ...addonSubs, ...os]);
             }
@@ -2114,7 +2411,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
               const [wz, addonSubs, os] = await Promise.all([
                 fetchWizdomSubs(hit.imdbId),
                 getSubtitles('movie', hit.imdbId, { filename: englishTitle }).catch(() => [] as SubtitleTrack[]),
-                fetchOpenSubtitlesV3('movie', hit.imdbId),
+                fetchOpenSubtitlesV3('movie', hit.imdbId, judgeOptsRef.current.originalLang),
               ]);
               push([...wz, ...addonSubs, ...os]);
             }).catch(() => {}),
@@ -2168,6 +2465,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const chooseSub = useCallback((s: SubtitleTrack | null) => {
     manualSub.current = { key: current?.url || '', lang: s?.lang || 'off', trackId: s?.id };
     sessionSubLangRef.current = s?.lang || 'off';
+    setAutoTrEnabled(false);
+    setAutoTrSourceTrack(null);
+    setAutoTrSourceCues(null);
+    setAutoTrSourceLoading(false);
+    setAutoTrSourceErr(null);
     setSubErr(null);
     autoFallbackCountRef.current = 0;
     if (s) {
@@ -2185,7 +2487,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   const autoSubKey = useRef('');
   useEffect(() => {
-    if (!allSubTracks) return;
+    if (!allSubTracks || autoTrEnabledRef.current) return;
     const key = (current?.url || '') + '|' + subAudioLang + '|' + (subTracks !== null ? '1' : '0')
       + '|' + (probedVideo?.fps || 0) + '|' + allSubTracks.map((s) => `${s.id}:${s.score}`).join(',');
     if (autoSubKey.current === key) return;
@@ -2227,6 +2529,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   // Background embedded extraction: ONLY when embedded is a better match (dub case, or embedded Hebrew when online lacked Hebrew).
   useEffect(() => {
+    if (autoTrEnabledRef.current) return;
     if (!subSel || subSel.embedded || subSel.id === 'local' || !embeddedSubs.length || !allSubTracks?.length) return;
     const manualLang = manualSub.current && manualSub.current.key === current?.url ? manualSub.current.lang : undefined;
     if (manualLang === 'off') return;
@@ -2267,17 +2570,24 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   // Fetch cues for the selected subtitle track (online JSON or streaming progressive WebVTT); auto-fallback on error/sparse.
   useEffect(() => {
+    cuesTrackIdRef.current = null;
     if (!subSel || cueLanguage.current !== subSel.lang) setCues([]);
     setSyncNote(null);
     if (!subSel) { setSubErr(null); return; }
     let live = true; const abort = new AbortController();
     setSubErr(null);
-    if (subSel.id === 'local') { cueLanguage.current = subSel.lang; setCues(localCues.current); return () => { live = false; abort.abort(); }; }
+    if (subSel.id === 'local') {
+      cueLanguage.current = subSel.lang;
+      cuesTrackIdRef.current = subSel.id;
+      setCues(localCues.current);
+      return () => { live = false; abort.abort(); };
+    }
 
     if (subSel.embedded) {
       const cached = embeddedCuesCacheRef.current.get(subSel.url);
       if (cached && cached.length) {
         cueLanguage.current = subSel.lang;
+        cuesTrackIdRef.current = subSel.id;
         setCues(cached);
         return () => { live = false; abort.abort(); };
       }
@@ -2345,6 +2655,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       autoFallbackCountRef.current = 0;
       setSubErr(null);
       cueLanguage.current = subSel.lang;
+      cuesTrackIdRef.current = subSel.id;
       setCues(mine);
       if (subSel.synced) return;
       const usable = (x: SubtitleTrack) => !x.embedded && !isSignsSub(x) && x.id !== subSel.id && !failedSubsRef.current.has(x.id) && !sparseSubsRef.current.has(x.id);
@@ -2363,7 +2674,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       if (!live || !refCues.length) return;
       const a = align(mine, refCues);
       if (worthApplying(a, mine, refCues)) {
-        setCues(applyAlignment(mine, a));
+        const aligned = applyAlignment(mine, a);
+        setCues(aligned);
         setSyncNote({ offset: a.offset, ratio: a.ratio });
       }
     }).catch(() => {
@@ -2386,6 +2698,223 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
     return () => { live = false; abort.abort(); };
   }, [subSel, subRetry]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---------- automatic Hebrew subtitle translation (item 66) ----------
+  const origSubTracks = useMemo(
+    () => [...origOnlineSubs, ...origEmbeddedSubs],
+    [origOnlineSubs, origEmbeddedSubs],
+  );
+  const hasHebrewTrack = useMemo(
+    () => (allSubTracks || []).some((s) => s.lang === 'heb'),
+    [allSubTracks],
+  );
+  const autoTrCandidates = useMemo(
+    () => pickAutoTranslateCandidates({
+      allSubTracks,
+      origSubTracks,
+      audio: subAudioLang,
+      origLang,
+      activeTrack: subSel,
+      failedIds: failedSubsRef.current,
+      sparseIds: sparseSubsRef.current,
+    }),
+    [allSubTracks, origSubTracks, subAudioLang, origLang, subSel],
+  );
+  const autoTrCandidatesRef = useRef(autoTrCandidates);
+  autoTrCandidatesRef.current = autoTrCandidates;
+
+  // Fetch source English / original-language cues when auto-translation is turned on without already-loaded cues.
+  useEffect(() => {
+    if (!autoTrEnabled || autoTrSourceCues?.length) {
+      setAutoTrSourceLoading(false);
+      return;
+    }
+    const candidates = autoTrCandidatesRef.current;
+    if (!candidates.length) {
+      setAutoTrSourceLoading(false);
+      setAutoTrSourceErr(t('subAutoTranslateFailed'));
+      return;
+    }
+
+    let live = true;
+    const abort = new AbortController();
+    setAutoTrSourceLoading(true);
+    setAutoTrSourceErr(null);
+
+    const fetchOnline = async (track: SubtitleTrack): Promise<Cue[]> => {
+      const request = new AbortController();
+      const stop = () => request.abort();
+      abort.signal.addEventListener('abort', stop, { once: true });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const path = `/api/subtitle?url=${encodeURIComponent(track.url)}&lang=${track.lang}`;
+        return await Promise.race([
+          (async () => {
+            const r = await (runMode === 'server' ? fetch(path, { signal: request.signal }) : api(path));
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const j = await r.json();
+            const list = Array.isArray(j?.cues) ? (j.cues as Cue[]) : [];
+            if (!list.length) throw new Error('empty cues');
+            return list;
+          })(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => { request.abort(); reject(new Error('subtitle timeout')); }, 12000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+        abort.signal.removeEventListener('abort', stop);
+      }
+    };
+
+    const loadCandidate = async (track: SubtitleTrack): Promise<Cue[]> => {
+      if (track.id === 'local') {
+        if (!localCues.current.length) throw new Error('empty cues');
+        return localCues.current;
+      }
+      if (track.embedded) {
+        const cached = embeddedCuesCacheRef.current.get(track.url);
+        if (cached && cached.length) return cached;
+        const extracted = await streamEmbeddedVtt(track.url, track.lang, abort.signal, () => {});
+        embeddedCuesCacheRef.current.set(track.url, extracted);
+        return extracted;
+      }
+      return fetchOnline(track);
+    };
+
+    (async () => {
+      const effDur = getEffDuration();
+      let bestSpare: { track: SubtitleTrack; cues: Cue[] } | null = null;
+      for (const cand of candidates.slice(0, 4)) {
+        if (!live || abort.signal.aborted) return;
+        try {
+          let loaded = await loadCandidate(cand);
+          if (!live || abort.signal.aborted) return;
+          if (!loaded.length) continue;
+          const bad = cand.id !== 'local' && (isSparseSub(loaded.length, effDur) || (!cand.synced && hasCueDurationMismatch(loaded, effDur)));
+          if (bad) {
+            if (!bestSpare) bestSpare = { track: cand, cues: loaded };
+            continue;
+          }
+          // Align non-synced source cues against any synced reference before translating so timing matches the video.
+          if (!cand.synced) {
+            const refOnline = (allSubTracksRef.current || []).find(
+              (x) => !x.embedded && !isSignsSub(x) && x.id !== cand.id && x.synced && !failedSubsRef.current.has(x.id),
+            );
+            const refCachedEmb = (allSubTracksRef.current || []).find(
+              (x) => x.embedded && !isSignsSub(x) && x.id !== cand.id && embeddedCuesCacheRef.current.has(x.url),
+            );
+            const refCues = refOnline
+              ? await fetchOnline(refOnline).catch(() => [] as Cue[])
+              : (refCachedEmb ? embeddedCuesCacheRef.current.get(refCachedEmb.url) || [] : []);
+            if (!live || abort.signal.aborted) return;
+            if (refCues.length) {
+              const a = align(loaded, refCues);
+              if (worthApplying(a, loaded, refCues)) {
+                loaded = applyAlignment(loaded, a);
+                setSyncNote({ offset: a.offset, ratio: a.ratio });
+              }
+            }
+          }
+          setAutoTrSourceTrack(cand);
+          setAutoTrSourceCues(loaded);
+          setAutoTrSourceLoading(false);
+          setAutoTrSourceErr(null);
+          return;
+        } catch {
+          failedSubsRef.current.add(cand.id);
+        }
+      }
+      if (!live || abort.signal.aborted) return;
+      if (bestSpare) {
+        setAutoTrSourceTrack(bestSpare.track);
+        setAutoTrSourceCues(bestSpare.cues);
+        setAutoTrSourceLoading(false);
+        setAutoTrSourceErr(null);
+        return;
+      }
+      setAutoTrSourceLoading(false);
+      setAutoTrSourceErr(t('subAutoTranslateRetry'));
+    })();
+
+    return () => { live = false; abort.abort(); };
+  }, [autoTrEnabled, autoTrSourceCues, autoTrSourceNonce, current?.url, getEffDuration, t]);
+
+  const autoTrFrom = useMemo(() => {
+    if (!autoTrSourceTrack) return 'auto';
+    if (autoTrSourceTrack.lang === 'eng') return 'en';
+    return normLang(autoTrSourceTrack.lang, autoTrSourceTrack.label) || normLang(origLang) || 'auto';
+  }, [autoTrSourceTrack, origLang]);
+
+  const autoTr = useAutoTranslate({
+    enabled: autoTrEnabled && !!autoTrSourceCues?.length,
+    sourceCues: autoTrSourceCues,
+    from: autoTrFrom,
+    to: 'he',
+    title: englishTitle || meta?.name || undefined,
+    titleId: imdbVideoId || videoId,
+    release: currentReleaseName || currentReleaseId || undefined,
+    sourceTrackId: autoTrSourceTrack?.id,
+    priorityTime: getRealTime(),
+    getPriorityTime: getRealTime,
+  });
+
+  const autoTrStatus: 'idle' | 'loading' | 'translating' | 'ready' | 'error' = !autoTrEnabled
+    ? 'idle'
+    : autoTrSourceErr
+      ? 'error'
+      : autoTrSourceLoading || !autoTrSourceCues?.length
+        ? 'loading'
+        : autoTr.status === 'idle'
+          ? 'translating'
+          : autoTr.status;
+
+  const autoTrErrorMsg = autoTrSourceErr
+    ? autoTrSourceErr
+    : autoTr.status === 'error'
+      ? t('subAutoTranslateRetry')
+      : null;
+
+  const prevAutoStatusRef = useRef(autoTrStatus);
+  useEffect(() => {
+    if (autoTrStatus === 'error' && prevAutoStatusRef.current !== 'error') {
+      toast(t('subAutoTranslateFailed'));
+    }
+    prevAutoStatusRef.current = autoTrStatus;
+  }, [autoTrStatus, t]);
+
+  const startAutoTranslate = useCallback(() => {
+    if (autoTrEnabled && autoTrStatus !== 'error') return;
+    const best = autoTrCandidatesRef.current[0];
+    if (!best) return;
+    manualSub.current = { key: current?.url || '', lang: 'heb-auto', trackId: best.id };
+    sessionSubLangRef.current = 'heb-auto';
+    setSubErr(null);
+    setAutoTrSourceErr(null);
+    if (subSel && subSel.id === best.id && cuesTrackIdRef.current === best.id && cues.length > 0) {
+      setAutoTrSourceTrack(best);
+      setAutoTrSourceCues(cues);
+      setAutoTrSourceLoading(false);
+    } else {
+      setAutoTrSourceTrack(best);
+      setAutoTrSourceCues(null);
+      setAutoTrSourceNonce((n) => n + 1);
+    }
+    setSubSel(null);
+    setAutoTrEnabled(true);
+    flashOsd(t('subAutoTranslating'));
+  }, [autoTrEnabled, autoTrStatus, current?.url, subSel, cues, flashOsd, t]);
+
+  const retryAutoTranslate = useCallback(() => {
+    setAutoTrSourceErr(null);
+    if (!autoTrSourceCues?.length) {
+      for (const c of autoTrCandidatesRef.current) failedSubsRef.current.delete(c.id);
+      setAutoTrSourceNonce((n) => n + 1);
+    } else {
+      autoTr.retry();
+    }
+    flashOsd(t('subAutoTranslating'));
+  }, [autoTrSourceCues, autoTr, flashOsd, t]);
 
   // ---------- progress ----------
   const save = useCallback(() => {
@@ -2472,7 +3001,17 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const togglePlay = useCallback(() => {
     const el = video.current;
     if (!el) return;
-    if (el.paused) { el.play().catch(() => {}); setFlash('play'); } else { el.pause(); setFlash('pause'); }
+    if (el.paused) {
+      el.play().catch(() => {});
+      setFlash('play');
+      if (isPhoneDevice() && !userExitedFsRef.current && !phoneImmersiveGestureRef.current && !document.fullscreenElement) {
+        phoneImmersiveGestureRef.current = true;
+        void requestPhoneImmersive(wrap.current);
+      }
+    } else {
+      el.pause();
+      setFlash('pause');
+    }
     setTimeout(() => setFlash(null), 500);
   }, []);
 
@@ -2483,14 +3022,28 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   }, [getRealTime, seekTo, poke]);
 
   const toggleFs = useCallback(() => {
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    else wrap.current?.requestFullscreen().catch(() => {});
+    const isFs = !!(document.fullscreenElement || (document as any).webkitFullscreenElement);
+    if (isFs) {
+      userExitedFsRef.current = true;
+      exitPhoneImmersive();
+    } else {
+      userExitedFsRef.current = false;
+      if (isPhoneDevice()) {
+        void requestPhoneImmersive(wrap.current);
+      } else {
+        wrap.current?.requestFullscreen().catch(() => {});
+      }
+    }
   }, []);
 
   useEffect(() => {
-    const on = () => setFs(!!document.fullscreenElement);
+    const on = () => setFs(!!(document.fullscreenElement || (document as any).webkitFullscreenElement));
     document.addEventListener('fullscreenchange', on);
-    return () => document.removeEventListener('fullscreenchange', on);
+    document.addEventListener('webkitfullscreenchange', on);
+    return () => {
+      document.removeEventListener('fullscreenchange', on);
+      document.removeEventListener('webkitfullscreenchange', on);
+    };
   }, []);
   useEffect(() => {
     const el = video.current;
@@ -2548,6 +3101,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   const leave = useCallback(() => {
     save();
+    if (isPhoneDevice()) exitPhoneImmersive();
     // back always lands on the title's page (to pick another episode), not wherever the history happens to lead
     if (direct) { if (history.length > 1) back(); else navigate('/', true); }
     else navigate(titleHref(type, id), true);
@@ -2568,10 +3122,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     else if (k === 'f') toggleFs();
     else if (k === 'm') setMuted((m) => !m);
     else if (k === 'c') {
-      const pref = settings.preferredSub === 'off' ? null : settings.preferredSub;
-      const pool = allSubTracks || [];
-      const pick = (pref && orderSubs(pool.filter((x) => x.lang === pref), subAudioLang)[0]) || orderSubs(pool, subAudioLang)[0] || null;
-      chooseSub(subSel ? null : pick);
+      if (subSel || autoTrEnabled) {
+        chooseSub(null);
+      } else {
+        const pref = settings.preferredSub === 'off' ? null : settings.preferredSub;
+        const pool = allSubTracks || [];
+        const pick = (pref && orderSubs(pool.filter((x) => x.lang === pref), subAudioLang)[0]) || orderSubs(pool, subAudioLang)[0] || null;
+        chooseSub(pick);
+      }
     }
     else if (k === 'g') {
       const next = Math.round((offset - 0.25) * 100) / 100;
@@ -2748,7 +3306,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const subtitle = episode
     ? `${seasonPrefix}${t('season')} ${episode.season} · ${t('episode')} ${episode.episode}${episode.title ? ' · ' + episode.title : ''}`
     : meta?.year || '';
-  const rtlSub = subSel?.lang === 'heb';
+  const displayedCues = autoTrEnabled ? (autoTr.cues || []) : cues;
+  const rtlSub = autoTrEnabled || subSel?.lang === 'heb';
   const loadBg = seasonArt.background || episode?.thumbnail || meta?.background;
   const loadIsPoster = !!loadBg && !!seasonArt.poster && loadBg === seasonArt.poster;
   const subBgOpacity = settings.subBackground || 0;
@@ -2798,6 +3357,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           if (menu) { setMenu(null); return; }
           if (Date.now() - menuClosedAt.current < 500) return;
           if (e.pointerType !== 'touch') { togglePlay(); return; }
+          if (isPhoneDevice() && !userExitedFsRef.current && !phoneImmersiveGestureRef.current && !document.fullscreenElement) {
+            phoneImmersiveGestureRef.current = true;
+            void requestPhoneImmersive(wrap.current);
+          }
           const now = Date.now();
           const third = e.clientX / window.innerWidth;
           if (now - lastTap.current < 300 && (third < 0.35 || third > 0.65)) {
@@ -2917,7 +3480,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         </div>
       </div> : null}
       <Reactions />
-      <SubtitleOverlay videoRef={video} cues={cues} offset={offset} rtl={rtlSub} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
+      <SubtitleOverlay videoRef={video} cues={displayedCues} offset={offset} rtl={rtlSub} autoTranslated={autoTrEnabled} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
 
       <AnimatePresence>
         {!qualityGate && !sourcesOpen && ((!fatal && streams?.length !== 0 && !firstFrame) || debridPreparing) ? (
@@ -2997,6 +3560,17 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             <div className="t1">{title}</div>
             <div className="t2">{subtitle}</div>
           </div>
+          {autoTrEnabled ? (
+            <span className={`tag sub-auto-tag ${autoTrStatus === 'error' ? 'warn' : ''}`}>
+              {autoTrStatus === 'error'
+                ? t('subAutoTranslateFailed')
+                : (autoTrStatus === 'loading' || autoTrStatus === 'translating')
+                  ? (autoTr.total > 0 && autoTr.done > 0 && autoTr.done < autoTr.total
+                      ? `${t('subAutoTranslatedTag')} · ${Math.round((autoTr.done / autoTr.total) * 100)}%`
+                      : t('subAutoTranslating'))
+                  : t('subAutoTranslatedTag')}
+            </span>
+          ) : null}
           {current ? (
             <span className="tag" style={{ fontSize: 12 }}>
               {formatQualityBadge({
@@ -3089,6 +3663,17 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                     anime={anime}
                     syncNote={syncNote}
                     subErr={subErr}
+                    searching={!!current?.url && onlineSubsDoneUrl !== current.url}
+                    autoTranslate={{
+                      available: (!hasHebrewTrack || autoTrEnabled) && autoTrCandidates.length > 0,
+                      active: autoTrEnabled,
+                      status: autoTrStatus,
+                      done: autoTr.done,
+                      total: autoTr.total,
+                      error: autoTrErrorMsg,
+                      onSelect: startAutoTranslate,
+                      onRetry: retryAutoTranslate,
+                    }}
                     offset={offset}
                     setOffset={setOffset}
                     size={settings.subtitleSize}

@@ -24,6 +24,17 @@ export function describeSub(s: SubtitleTrack) {
 
 type View = 'main' | 'timing' | 'size' | 'pos';
 
+export interface AutoTranslateMenuProps {
+  available: boolean;
+  active: boolean;
+  status: 'idle' | 'loading' | 'translating' | 'ready' | 'error';
+  done: number;
+  total: number;
+  error: string | null;
+  onSelect: () => void;
+  onRetry: () => void;
+}
+
 export function SubtitleMenu(props: {
   tracks: SubtitleTrack[] | null;
   selected: SubtitleTrack | null;
@@ -32,6 +43,8 @@ export function SubtitleMenu(props: {
   anime: boolean;
   syncNote: { offset: number; ratio: number } | null;
   subErr?: string | null;
+  searching?: boolean;
+  autoTranslate?: AutoTranslateMenuProps;
   offset: number;
   setOffset: (fn: (o: number) => number) => void;
   size: number;
@@ -43,7 +56,9 @@ export function SubtitleMenu(props: {
   const t = useT();
   const uiLang = useLang();
   const [view, setView] = useState<View>('main');
-  const { tracks, selected, choose } = props;
+  const { tracks, selected, choose, autoTranslate: auto } = props;
+  const autoActive = !!auto?.active;
+  const hasActiveSubs = !!selected || autoActive;
   const langName = (L: 'heb' | 'eng') => (L === 'heb' ? t('hebrew') : t('english'));
   // the same online file often comes twice (two sources): keep one; never collapse distinct embedded tracks
   const listOf = (L: 'heb' | 'eng') => {
@@ -56,6 +71,40 @@ export function SubtitleMenu(props: {
       });
   };
   const syncState = !selected ? null : selected.synced ? t('subMatchesFile') : props.syncNote ? t('subAutoSynced') : null;
+
+  const autoPct = auto && auto.total > 0 ? Math.min(99, Math.max(1, Math.round((auto.done / auto.total) * 100))) : 0;
+  const autoBusy = autoActive && (auto?.status === 'loading' || auto?.status === 'translating');
+  const autoError = autoActive && auto?.status === 'error';
+
+  const renderAutoHebRow = (key: string) => (
+    <div key={key} className={`sm-lang ${autoActive ? 'on' : ''}`}>
+      <button
+        className="sm-row"
+        onClick={() => { if (autoError) auto!.onRetry(); else auto!.onSelect(); }}
+      >
+        <span className="ck">{autoActive ? <IconCheck /> : null}</span>
+        <span className="grow">
+          <b>{t('subAutoTranslate')}</b>
+          {autoActive ? (
+            <span className="sm-auto-meta">
+              <span className="sm-auto-badge">{t('subAutoTranslatedTag')}</span>
+              {autoBusy ? (
+                <small>{autoPct > 0 ? `${t('subAutoTranslating')} ${autoPct}%` : t('subAutoTranslating')}</small>
+              ) : null}
+            </span>
+          ) : props.searching ? (
+            <small>{t('subSearching')}</small>
+          ) : null}
+        </span>
+      </button>
+      {autoError ? (
+        <div className="sm-err sm-err-row" role="alert">
+          <span>{auto!.error || t('subAutoTranslateFailed')}</span>
+          <button className="person-link" onClick={() => auto!.onRetry()}>{t('retry')}</button>
+        </div>
+      ) : null}
+    </div>
+  );
 
   const header = (title: string) => (
     <button className="sm-back" onClick={() => setView('main')}>
@@ -71,30 +120,36 @@ export function SubtitleMenu(props: {
           <>
             <h4>{t('subtitles')}</h4>
             <button className="sm-row" onClick={() => choose(null)}>
-              <span className="ck">{!selected ? <IconCheck /> : null}</span>
+              <span className="ck">{!hasActiveSubs ? <IconCheck /> : null}</span>
               <span className="grow"><b>{t('off')}</b></span>
             </button>
             {(['heb', 'eng'] as const).map((L) => {
               const list = listOf(L);
-              const on = selected?.lang === L;
+              if (L === 'heb' && !list.length && auto?.available) {
+                return renderAutoHebRow('heb-auto');
+              }
+              const on = !autoActive && selected?.lang === L;
               const best = list.find((s) => !s.embedded && !isSignsSub(s)) || list[0];
               const dubHint = L === 'eng' && on && !!selected && props.audio === 'en' && isDubMatch(selected, tracks || []);
               return (
-                <div key={L} className={`sm-lang ${on ? 'on' : ''} ${list.length ? '' : 'sm-unavailable'}`}>
-                  <button className="sm-row" disabled={!list.length} onClick={() => { const pick = on && selected ? selected : best; if (pick) choose({ ...pick }); }}>
-                    <span className="ck">{on ? <IconCheck /> : null}</span>
-                    <span className="grow">
-                      <b>{langName(L)}</b>
-                      {!list.length ? <small>{tracks ? t('noSubs') : t('loading')}</small> : null}
-                      {dubHint ? <small>{uiLang === 'he' ? 'מותאם לדיבוב' : t('dubSubs')}</small> : null}
-                    </span>
-                  </button>
-                  {on && props.subErr ? <div className="sm-err">{props.subErr}</div> : null}
+                <div key={L} className="sm-group">
+                  <div className={`sm-lang ${on ? 'on' : ''} ${list.length ? '' : 'sm-unavailable'}`}>
+                    <button className="sm-row" disabled={!list.length} onClick={() => { const pick = on && selected ? selected : best; if (pick) choose({ ...pick }); }}>
+                      <span className="ck">{on ? <IconCheck /> : null}</span>
+                      <span className="grow">
+                        <b>{langName(L)}</b>
+                        {!list.length ? <small>{tracks && !props.searching ? t('noSubs') : (tracks ? t('subSearching') : t('loading'))}</small> : null}
+                        {dubHint ? <small>{uiLang === 'he' ? 'מותאם לדיבוב' : t('dubSubs')}</small> : null}
+                      </span>
+                    </button>
+                    {on && props.subErr ? <div className="sm-err">{props.subErr}</div> : null}
+                  </div>
+                  {L === 'heb' && autoActive && auto?.available ? renderAutoHebRow('heb-auto-active') : null}
                 </div>
               );
             })}
-            <div className={`sm-tools ${selected ? 'cols-3' : ''}`}>
-              {selected ? (
+            <div className={`sm-tools ${hasActiveSubs ? 'cols-3' : ''}`}>
+              {hasActiveSubs ? (
                 <button onClick={() => setView('timing')}>
                   <span>{t('subSync')}</span>
                   <b dir="ltr">{props.offset > 0 ? '+' : ''}{props.offset.toFixed(2)}s</b>

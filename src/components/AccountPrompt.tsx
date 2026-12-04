@@ -51,6 +51,9 @@ export function AccountPrompt() {
       toast(t('accountSignedInToast'));
       dismiss();
     } catch (err: any) {
+      // A cancel with no account picker shown is usually Google refusing the app (code 12501 / 10):
+      // show the code so it can be diagnosed instead of silently doing nothing.
+      if (isGoogleSignInCancelled(err)) setGoogleErr(`Google: ${String((err as any)?.code || (err as any)?.message || 'cancelled').slice(0, 80)}`);
       if (!isGoogleSignInCancelled(err)) {
         const code = String(err?.code || '');
         if (code === 'auth/popup-blocked') setGoogleErr(t('accountPopupBlocked'));

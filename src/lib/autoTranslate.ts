@@ -4,7 +4,7 @@
 //   generativelanguage.googleapis.com), falling back to the free Google Translate path in src/api/translate.ts.
 // - Caches per title+release+source-track hash: server data cache on PC (/api/translate-subs),
 //   IndexedDB on phone/TV/web.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { runMode } from '../api/backendClient';
 import { translateBatchGoogle } from '../api/translate';
 import { getState, useStore } from '../store';
@@ -148,7 +148,7 @@ export function createServerTranslationCache(): TranslationCache {
   return {
     async get(key: string): Promise<CachedTranslation | null> {
       try {
-        const r = await fetch(`/api/translate-subs?key=${encodeURIComponent(key)}`);
+        const r = await fetch(`./api/translate-subs?key=${encodeURIComponent(key)}`);
         if (!r.ok) return null;
         const j = await r.json();
         if (!j?.hit || !Array.isArray(j.cues)) return null;
@@ -169,7 +169,7 @@ export function createServerTranslationCache(): TranslationCache {
     },
     async set(entry: CachedTranslation): Promise<void> {
       try {
-        await fetch('/api/translate-subs', {
+        await fetch('./api/translate-subs', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(entry),
@@ -248,7 +248,7 @@ function createServerBatchTranslator(apiKey: string): BatchTranslator {
   let geminiDisabled = !key;
   return async (input: TranslateBatchInput): Promise<string[]> => {
     if (input.signal?.aborted) throw makeAbortError();
-    const r = await fetch('/api/translate-subs', {
+    const r = await fetch('./api/translate-subs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -405,9 +405,12 @@ export function useAutoTranslate(input: UseAutoTranslateInput): UseAutoTranslate
 
   const retry = useCallback(() => setNonce((n) => n + 1), []);
 
-  const cacheKey = sourceCues?.length
-    ? buildTranslationCacheKey({ titleId, release, sourceTrackId, from, to, cues: sourceCues })
-    : '';
+  const cacheKey = useMemo(
+    () => (sourceCues?.length
+      ? buildTranslationCacheKey({ titleId, release, sourceTrackId, from, to, cues: sourceCues })
+      : ''),
+    [sourceCues, titleId, release, sourceTrackId, from, to],
+  );
 
   useEffect(() => {
     if (!enabled || !sourceCues?.length) {
