@@ -1,5 +1,5 @@
 // Syncs subtitles to the film's own sound, the way ffsubsync does, but live while it plays:
-// loudness in the 300-3400 Hz voice band is sampled every 100 ms, and the subtitle shift that best lines
+// voice-band loudness times its share of the sound is sampled every 100 ms, and the subtitle shift that best lines
 // the lines up with the moments people talk wins. Needs a same-origin (or CORS-open) video:
 // on the phone the stream goes through the app's local relay (CinemaNative.proxyUrl).
 import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -109,13 +109,17 @@ export function listenForSpeech(el: HTMLVideoElement, minSeconds: number, onRead
     lastT = t;
     node.analyser.getFloatFrequencyData(spec);
     const hz = node.ctx.sampleRate / node.analyser.fftSize;
-    let voice = 0;
+    let voice = 0, all = 0;
     for (let i = 1; i < spec.length; i++) {
       const f = i * hz;
-      if (f > 3400) break;
-      if (f >= 300) voice += Math.pow(10, spec[i] / 10);
+      if (f > 8000) break;
+      const p = Math.pow(10, spec[i] / 10);
+      all += p;
+      if (f >= 300 && f <= 3400) voice += p;
     }
-    samples.push({ t, e: Math.sqrt(voice) });
+    // speech = voice-band loudness weighted by the voice band's share (music spreads wider);
+    // checked against a copy's own subtitle track: this picks the right timing, plain loudness did not
+    samples.push({ t, e: all > 0 ? Math.sqrt(voice) * (voice / all) : 0 });
     if (samples.length && samples[samples.length - 1].t - samples[0].t >= minSeconds) {
       done = true;
       window.clearInterval(timer);
