@@ -2955,9 +2955,30 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     audioSyncKey.current = key;
     console.info('[audio-sync] listening', subSel.id);
     audioStopRef.current?.();
-    audioStopRef.current = listenForSpeech(el, 120, (samples) => {
+    // The sound decides between the timings the other subtitle files use for this film (it is only
+    // reliable as a choice, not as a free search), so collect those while listening.
+    const subId = subSel.id;
+    const familyCands = (async () => {
+      if (timingOptionsRef.current.length > 1) return timingOptionsRef.current;
+      const mine = cuesRef.current;
+      const pool = (allSubTracksRef.current || []).filter((x) => !x.embedded && !isSignsSub(x) && x.id !== subId && (x.lang === 'eng' || x.lang === 'heb')).slice(0, 5);
+      const out = [0];
+      for (const tr of pool) {
+        try {
+          const path = `/api/subtitle?url=${encodeURIComponent(tr.url)}&lang=${tr.lang}`;
+          const r = await (runMode === 'server' ? fetch(path) : api(path));
+          const list: Cue[] = r.ok ? ((await r.json())?.cues || []) : [];
+          const a = list.length ? align(mine, list) : null;
+          if (a && a.ratio === 1 && a.confidence >= 0.3 && a.matched >= 25 && !out.some((o) => Math.abs(o - a.offset) < 0.6)) out.push(Math.round(a.offset * 100) / 100);
+        } catch { /* skip */ }
+      }
+      return out;
+    })();
+    audioStopRef.current = listenForSpeech(el, 120, async (samples) => {
       if (audioSyncKey.current !== key) return;
-      const r = bestSpeechShift(samples, cuesRef.current, 25, timingOptionsRef.current.length > 1 ? timingOptionsRef.current : []);
+      const cands = await familyCands;
+      if (audioSyncKey.current !== key) return;
+      const r = bestSpeechShift(samples, cuesRef.current, 25, cands.length > 1 ? cands : []);
       const es = samples.map((x) => x.e).sort((a, b) => a - b);
       (window as any).__acAudioSamples = samples;
       console.info('[audio-sync] heard', samples.length, 'samples, energy median', es[es.length >> 1]?.toFixed(4), 'p90', es[Math.floor(es.length * 0.9)]?.toFixed(4), '->', JSON.stringify(r), JSON.stringify(lastSpeechDebug));
