@@ -2203,7 +2203,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       cueLanguage.current = subSel.lang;
       setCues(mine);
       if (subSel.synced) return;
-      const onlineRef = (allSubTracksRef.current || []).find((x) => !x.embedded && x.synced && !isSignsSub(x) && x.id !== subSel.id && !failedSubsRef.current.has(x.id) && !sparseSubsRef.current.has(x.id));
+      const usable = (x: SubtitleTrack) => !x.embedded && !isSignsSub(x) && x.id !== subSel.id && !failedSubsRef.current.has(x.id) && !sparseSubsRef.current.has(x.id);
+      // A file whose lines run outside the film (e.g. every line hours late) is aligned to any other
+      // subtitle, even one in another language and not marked as matching, since nothing could be worse.
+      const timingBroken = hasCueDurationMismatch(mine, effDur);
+      const onlineRef = (allSubTracksRef.current || []).find((x) => usable(x) && x.synced)
+        || (timingBroken ? (allSubTracksRef.current || []).find((x) => usable(x) && x.lang !== subSel.lang) : undefined);
       let refCues: Cue[] = [];
       if (onlineRef) {
         refCues = await loadOnline(onlineRef).catch(() => [] as Cue[]);

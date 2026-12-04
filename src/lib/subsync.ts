@@ -27,12 +27,16 @@ export function align(target: Cue[], reference: Cue[]): Alignment | null {
   if (target.length < 20 || reference.length < 20) return null;
   const ref = reference.map((c) => c.s).sort((a, b) => a - b);
   const tgt = sample(target.map((c) => c.s), 600);
+  const tgtFirst = Math.min(...target.map((c) => c.s));
   let best: Alignment | null = null;
   for (const ratio of RATIOS) {
+    // Files that start hours off (03:26:39 on the first line of a 1:42 film) are first moved so their
+    // first lines meet; the ±5 minute vote below then finds the exact shift.
+    const base = Math.abs(ref[0] - tgtFirst * ratio) > 240 ? ref[0] - tgtFirst * ratio : 0;
     // vote: every pair of starts within 5 minutes suggests a shift, in 0.1 s bins
     const votes = new Map<number, number>();
     for (const t0 of tgt) {
-      const t = t0 * ratio;
+      const t = t0 * ratio + base;
       for (const r of ref) {
         const d = r - t;
         if (d < -300) continue;
@@ -47,7 +51,7 @@ export function align(target: Cue[], reference: Cue[]): Alignment | null {
       if (v3 > bestVotes) { bestVotes = v3; bestBin = bin; }
     }
     // refine: the median gap of the lines that now meet a reference line
-    let offset = bestBin / 10;
+    let offset = base + bestBin / 10;
     const gaps: number[] = [];
     for (const t0 of tgt) {
       const t = t0 * ratio + offset;

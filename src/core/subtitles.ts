@@ -16,7 +16,39 @@ export function unpack(buf: Uint8Array): Uint8Array | null {
   return buf;
 }
 
+// cp1252 bytes 0x80-0x9F whose characters are not Latin-1 code points.
+const CP1252_HIGH: Record<string, number> = {
+  '€': 0x80, '‚': 0x82, 'ƒ': 0x83, '„': 0x84, '…': 0x85, '†': 0x86, '‡': 0x87, 'ˆ': 0x88, '‰': 0x89, 'Š': 0x8a,
+  '‹': 0x8b, 'Œ': 0x8c, 'Ž': 0x8e, '‘': 0x91, '’': 0x92, '“': 0x93, '”': 0x94, '•': 0x95, '–': 0x96, '—': 0x97,
+  '˜': 0x98, '™': 0x99, 'š': 0x9a, '›': 0x9b, 'œ': 0x9c, 'ž': 0x9e, 'Ÿ': 0x9f,
+};
+
+/**
+ * A Windows-1255 Hebrew file that someone along the way (often a subtitle proxy) read as Windows-1252
+ * arrives as valid text like 'ìà éëåì'. Hebrew letters are bytes 0xE0-0xFA there, so when most letters
+ * fall in à-ú and none are Hebrew, turn the characters back into bytes and read them as Windows-1255.
+ */
+export function repairHebrewMojibake(text: string): string {
+  if (/[֐-׿]/.test(text)) return text;
+  const sample = text.slice(0, 20000);
+  const moji = (sample.match(/[à-ú]/g) || []).length;
+  const letters = (sample.match(/[A-Za-zÀ-ÿ]/g) || []).length;
+  if (moji < 20 || moji < letters * 0.5) return text;
+  const bytes = new Uint8Array(text.length);
+  let n = 0;
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!;
+    bytes[n++] = c < 0x100 ? c : CP1252_HIGH[ch] ?? 0x3f;
+  }
+  const fixed = new TextDecoder('windows-1255').decode(bytes.subarray(0, n));
+  return /[֐-׿]/.test(fixed) ? fixed : text;
+}
+
 export function decodeSubtitleBytes(buf: Uint8Array, lang = ''): string {
+  return repairHebrewMojibake(decodeSubtitleBytesRaw(buf, lang));
+}
+
+function decodeSubtitleBytesRaw(buf: Uint8Array, lang: string): string {
   if (buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return new TextDecoder('utf-8').decode(buf.subarray(3));
   if (buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf.subarray(2));
   if (buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf.subarray(2));
