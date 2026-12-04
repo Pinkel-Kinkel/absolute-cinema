@@ -943,6 +943,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   timingOptionsRef.current = timingOptions;
   const goodMarkedRef = useRef('');
   const relayRef = useRef<string | null>(null);
+  const lastTouchAt = useRef(0);
   // Phones and TVs fill the whole screen by default (any screen shape); a double tap / the button shows the whole picture.
   const [fill, setFill] = useState(() => isPhoneDevice() || document.documentElement.classList.contains('tv'));
   const [flash, setFlash] = useState<'play' | 'pause' | null>(null);
@@ -3483,8 +3484,17 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     <div
       ref={wrap}
       className={`player ${idle && playing && !subtitleDragging ? 'idle' : ''}`}
-      onMouseMove={poke}
-      onTouchStart={poke}
+      // Touch works like YouTube: a tap on an empty spot shows the controls, the next tap hides them.
+      // Touches also fire emulated mouse events, which must not count as 'show'.
+      onMouseMove={() => { if (Date.now() - lastTouchAt.current > 1000) poke(); }}
+      onTouchStart={() => { lastTouchAt.current = Date.now(); }}
+      onPointerUp={(e) => {
+        if (e.pointerType !== 'touch') return;
+        const el = e.target as Element;
+        if (el.closest('button, a, input, select, [role="slider"], .pl-progress, .sm-menu, .pl-menu, .quality-gate, .subtitle-layer')) { poke(); return; }
+        if (menu) return;
+        if (idle) poke(); else { clearTimeout(idleTimer.current); setIdle(true); }
+      }}
       style={{
         ['--sub-scale' as any]: settings.subtitleSize,
         ['--sub-bottom' as any]: `${subPos}%`,
@@ -3521,7 +3531,6 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             return;
           }
           lastTap.current = now;
-          if (idle) poke(); else setIdle(true);
         }}
         onDoubleClick={toggleFs}
         onPlay={() => { setPlaying(true); shareState(); }}
