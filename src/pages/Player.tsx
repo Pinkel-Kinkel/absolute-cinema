@@ -2949,7 +2949,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (!el || !subSel || subSel.embedded || subSel.synced || !cuesReady || !playing) return;
     const key = `${subSel.id}|${current?.url || ''}`;
     if (audioSyncKey.current === key) return;
-    if (!canHear(el)) { console.info('[audio-sync] cannot read this source's sound'); return; }
+    if (!canHear(el)) { console.info('[audio-sync] cannot read the sound of this source'); return; }
     audioSyncKey.current = key;
     console.info('[audio-sync] listening', subSel.id);
     audioStopRef.current?.();
