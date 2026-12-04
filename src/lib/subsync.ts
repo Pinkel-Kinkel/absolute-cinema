@@ -96,7 +96,12 @@ export function applyAlignment(cues: Cue[], a: Alignment): Cue[] {
 export function pickTimingShift(target: Cue[], candidates: { cues: Cue[]; release: number }[]): Alignment | null {
   const votes: { a: Alignment; release: number }[] = [];
   for (const c of candidates) {
-    const a = align(target, c.cues);
+    if (!c.cues.length) continue;
+    // a partial reference (the first minutes of an embedded track still being extracted) is compared
+    // with the same stretch of the target only, give or take a few minutes of shift
+    const lo = c.cues[0].s - 400, hi = c.cues[c.cues.length - 1].e + 400;
+    const part = target.filter((x) => x.s >= lo && x.s <= hi);
+    const a = align(part.length >= 20 ? part : target, c.cues);
     if (a && a.confidence >= 0.3 && a.matched >= 25) votes.push({ a, release: c.release });
   }
   if (!votes.length) return null;

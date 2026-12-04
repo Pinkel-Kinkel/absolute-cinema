@@ -276,6 +276,25 @@ export function markBad(titleId: string, s: Pick<StreamInfo, 'infoHash' | 'filen
   try { localStorage.setItem(KEY, JSON.stringify(all)); } catch { /* full */ }
 }
 
+const GOOD_KEY = 'marquee-good-streams';
+/** The copy that actually played for this title (60 s+), tried first next time. */
+export function markGood(titleId: string, s: Pick<StreamInfo, 'infoHash' | 'filename' | 'sizeBytes' | 'url' | 'title'>) {
+  try {
+    const all = JSON.parse(localStorage.getItem(GOOD_KEY) || '{}') || {};
+    all[titleId] = { key: streamKey(s), at: Date.now() };
+    const ids = Object.keys(all).sort((a, b) => all[b].at - all[a].at);
+    for (const id of ids.slice(300)) delete all[id];
+    localStorage.setItem(GOOD_KEY, JSON.stringify(all));
+  } catch { /* storage unavailable */ }
+}
+export function preferGood<T extends Pick<StreamInfo, 'infoHash' | 'filename' | 'sizeBytes' | 'url' | 'title'>>(list: T[], titleId: string): T[] {
+  let key = '';
+  try { key = (JSON.parse(localStorage.getItem(GOOD_KEY) || '{}') || {})[titleId]?.key || ''; } catch { /* none */ }
+  if (!key) return list;
+  const hit = list.find((s) => streamKey(s) === key);
+  return hit ? [hit, ...list.filter((s) => s !== hit)] : list;
+}
+
 /** Copies that proved bad for this title go to the end, the rest keep their order. */
 export function demoteBad<T extends Pick<StreamInfo, 'infoHash' | 'filename' | 'sizeBytes' | 'url' | 'title'>>(list: T[], bad: string[]): T[] {
   if (!bad.length) return list;

@@ -18,7 +18,7 @@ import {
 import {
   badStreams, beginRemuxClock, checkPlayable, chooseBestProbedCandidate, demoteBad,
   evaluateSilence, formatQualityBadge, hasCueDurationMismatch, hasEmbeddedEngSub,
-  judgeProbe, markBad, nextBetter, nextSmoothSource, pickProbeCandidates, readSyncOffset,
+  judgeProbe, markBad, markGood, preferGood, nextBetter, nextSmoothSource, pickProbeCandidates, readSyncOffset,
   releaseFilename, scoreSubtitlesForRelease, settleRemuxClock, streamReleaseId,
   SYNC_RELEASE_META_KEY, syncStorageKey, writeSyncOffset,
   type ProbeLike, type ProbedCandidate, type RemuxClock, type SilenceWindow,
@@ -938,6 +938,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   const [fs, setFs] = useState(false);
   const [timingOptions, setTimingOptions] = useState<number[]>([0]);
+  const goodMarkedRef = useRef('');
   // Phones and TVs fill the whole screen by default (any screen shape); a double tap / the button shows the whole picture.
   const [fill, setFill] = useState(() => isPhoneDevice() || document.documentElement.classList.contains('tv'));
   const [flash, setFlash] = useState<'play' | 'pause' | null>(null);
@@ -966,6 +967,20 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       { releaseName: currentReleaseName },
     ).slice(0, 4);
     const cands: { cues: Cue[]; release: number }[] = [];
+    // A text subtitle inside the file itself (PC: extracted by the local server) matches this copy by
+    // definition: the first ~25 s of extraction (dozens of lines) is plenty to vote with top weight.
+    const emb = (allSubTracksRef.current || []).find((x) => x.embedded && !isSignsSub(x) && x.id !== excludeId && (x.lang === 'eng' || x.lang === 'heb'));
+    if (emb) {
+      const cached = embeddedCuesCacheRef.current.get(emb.url);
+      let got: Cue[] = cached || [];
+      if (!cached) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 25000);
+        got = await streamEmbeddedVtt(emb.url, emb.lang, ctrl.signal, (partial) => { got = partial; }).catch(() => got);
+        clearTimeout(timer);
+      }
+      if (got.length >= 25) cands.push({ cues: got, release: 1000 });
+    }
     for (const tr of pool) {
       try { const c = await load(tr); if (c.length) cands.push({ cues: c, release: tr.score }); } catch { /* skip */ }
     }
@@ -1423,7 +1438,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       setFfmpegOk(hasFfmpeg);
       setNoAddons(!r.streamAddons);
       setTorrentOnly(r.streams.filter((s) => !s.url).length);
-      const ranked = demoteBad(rankStreams(r.streams.filter((s) => s.url), rankOpts(hasFfmpeg)), badStreams(id));
+      const ranked = preferGood(demoteBad(rankStreams(r.streams.filter((s) => s.url), rankOpts(hasFfmpeg)), badStreams(id)), id);
       gateSiblings.current = r.streams;
       const gate = qualityGateDecision(ranked, meta.name, r.streams);
       cacheQualityGate(type, videoId, gate);
@@ -1756,6 +1771,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       return;
     }
     capturePlayedRanges();
+    // remembered for next time too: re-entering the title must not go back to a copy that failed
+    if (reason === 'error' || startedAt.current === 0) markBad(id, current);
     const failed = failedUrlsRef.current.includes(current.url)
       ? failedUrlsRef.current
       : [...failedUrlsRef.current, current.url];
@@ -3116,7 +3133,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (s.url === current?.url && !fatal) { setMenu(null); return; }
     capturePlayedRanges();
     if (s.quality) targetQuality.current = s.quality;
-    if (streams) setStreams(demoteBad(rankStreams(streams, rankOpts(ffmpegOkRef.current)), badStreams(id)));
+    if (streams) setStreams(preferGood(demoteBad(rankStreams(streams, rankOpts(ffmpegOkRef.current)), badStreams(id)), id));
     manualUrlRef.current = s.url;
     startAt.current = getRealTime();
     save();
@@ -3496,6 +3513,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           checkEndPrompts();
           checkSilentAudio(e.currentTarget);
           checkFrameDrops(e.currentTarget);
+          if (current?.url && goodMarkedRef.current !== current.url && e.currentTarget.currentTime - (startAt.current || 0) > 60) {
+            goodMarkedRef.current = current.url;
+            markGood(id, current);
+          }
           if (Date.now() - savedAt.current > 10000) save();
         }}
         onEnded={() => {
