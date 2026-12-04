@@ -85,3 +85,28 @@ export function worthApplying(a: Alignment | null, target: Cue[], reference: Cue
 export function applyAlignment(cues: Cue[], a: Alignment): Cue[] {
   return cues.map((c) => ({ ...c, s: c.s * a.ratio + a.offset, e: c.e * a.ratio + a.offset }));
 }
+
+/**
+ * Subtitle files for one film often come in a few timing families (releases with and without a
+ * studio logo differ by ~11 s). Without a hash-matched file we let the candidates vote: each one is
+ * aligned against `target`, alignments that agree (same ratio, offsets within 0.6 s) form a family,
+ * and the family with the best release match (then the most members) wins. Returns the shift to apply
+ * to `target`, or null when it already sits in the winning family or nothing is conclusive.
+ */
+export function pickTimingShift(target: Cue[], candidates: { cues: Cue[]; release: number }[]): Alignment | null {
+  const votes: { a: Alignment; release: number }[] = [];
+  for (const c of candidates) {
+    const a = align(target, c.cues);
+    if (a && a.confidence >= 0.3 && a.matched >= 25) votes.push({ a, release: c.release });
+  }
+  if (!votes.length) return null;
+  const families: { members: typeof votes; release: number }[] = [];
+  for (const v of votes) {
+    const fam = families.find((f) => f.members[0].a.ratio === v.a.ratio && Math.abs(f.members[0].a.offset - v.a.offset) < 0.6);
+    if (fam) { fam.members.push(v); fam.release = Math.max(fam.release, v.release); } else families.push({ members: [v], release: v.release });
+  }
+  families.sort((x, y) => y.release - x.release || y.members.length - x.members.length);
+  const best = families[0].members.sort((x, y) => y.a.confidence - x.a.confidence)[0].a;
+  if (best.ratio === 1 && Math.abs(best.offset) < 0.3) return null;
+  return best;
+}

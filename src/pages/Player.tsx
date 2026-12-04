@@ -23,7 +23,7 @@ import {
   SYNC_RELEASE_META_KEY, syncStorageKey, writeSyncOffset,
   type ProbeLike, type ProbedCandidate, type RemuxClock, type SilenceWindow,
 } from '../lib/failover';
-import { align, applyAlignment, worthApplying } from '../lib/subsync';
+import { align, applyAlignment, worthApplying, pickTimingShift, type Alignment } from '../lib/subsync';
 import {
   getState, toggleMyList, mergePlayedRanges, parseRuntimeSeconds, recordProgress,
   seriesAudio, seriesAudioLang, setSeriesAudio, setSeriesAudioLang, setSeriesSub,
@@ -251,9 +251,11 @@ export function computePictureRect(
   host: { left: number; top: number },
   videoWidth: number,
   videoHeight: number,
+  fill = false,
 ): { left: number; top: number; width: number; height: number } | null {
   if (!Number.isFinite(box.width) || !Number.isFinite(box.height) || box.width <= 0 || box.height <= 0) return null;
-  const hasNatural = videoWidth > 0 && videoHeight > 0;
+  // 'fill' crops the picture to cover the screen, so the visible picture is the whole box.
+  const hasNatural = videoWidth > 0 && videoHeight > 0 && !fill;
   const scale = hasNatural ? Math.min(box.width / videoWidth, box.height / videoHeight) : 1;
   const width = hasNatural ? videoWidth * scale : box.width;
   const height = hasNatural ? videoHeight * scale : box.height;
@@ -448,8 +450,9 @@ function formatCueHtml(text: string) {
 
 /** Cue-boundary timers + timeupdate safety sync: no per-frame work and zero Player renders. */
 const SubtitleOverlay = memo(function SubtitleOverlay({
-  videoRef, cues, offset, rtl, autoTranslated, playing, remuxGen, getTime, onDragChange,
+  videoRef, cues, offset, rtl, autoTranslated, playing, remuxGen, getTime, onDragChange, fill = false,
 }: {
+  fill?: boolean;
   videoRef: RefObject<HTMLVideoElement>;
   cues: Cue[];
   offset: number;
@@ -484,6 +487,7 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
         parent.getBoundingClientRect(),
         el.videoWidth,
         el.videoHeight,
+        fill,
       );
       if (!next) return;
       setPicture((prev) => (
@@ -530,7 +534,7 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
       vv?.removeEventListener('scroll', measure);
       orient?.removeEventListener?.('change', scheduleSettle);
     };
-  }, [videoRef]);
+  }, [videoRef, fill]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -933,6 +937,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   }, [menu]);
 
   const [fs, setFs] = useState(false);
+  // Phones and TVs fill the whole screen by default (any screen shape); a double tap / the button shows the whole picture.
+  const [fill, setFill] = useState(() => isPhoneDevice() || document.documentElement.classList.contains('tv'));
   const [flash, setFlash] = useState<'play' | 'pause' | null>(null);
 
   const [subTracks, setSubTracks] = useState<SubtitleTrack[] | null>(null);
@@ -950,6 +956,20 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const cuesTrackIdRef = useRef<string | null>(null);
   const currentReleaseId = useMemo(() => streamReleaseId(current), [current]);
   const currentReleaseName = useMemo(() => releaseFilename(current), [current]);
+  // With no hash-matched subtitle, let the loaded candidates vote on the timing family that fits
+  // this copy (see pickTimingShift); used for chosen subtitles and for the auto-translation source.
+  const familyAlign = async (cues: Cue[], excludeId: string, load: (t: SubtitleTrack) => Promise<Cue[]>): Promise<Alignment | null> => {
+    const pool = scoreSubtitlesForRelease(
+      (allSubTracksRef.current || []).filter((x) => !x.embedded && !isSignsSub(x) && x.id !== excludeId
+        && !failedSubsRef.current.has(x.id) && (x.lang === 'eng' || x.lang === 'heb')),
+      { releaseName: currentReleaseName },
+    ).slice(0, 4);
+    const cands: { cues: Cue[]; release: number }[] = [];
+    for (const tr of pool) {
+      try { const c = await load(tr); if (c.length) cands.push({ cues: c, release: tr.score }); } catch { /* skip */ }
+    }
+    return pickTimingShift(cues, cands);
+  };
   const scoredOnlineSubs = useMemo(
     () => (subTracks
       ? scoreSubtitlesForRelease(subTracks, {
@@ -2674,7 +2694,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         const cachedEmb = (allSubTracksRef.current || []).find((x) => x.embedded && !isSignsSub(x) && x.id !== subSel.id && embeddedCuesCacheRef.current.has(x.url));
         if (cachedEmb) refCues = embeddedCuesCacheRef.current.get(cachedEmb.url) || [];
       }
-      if (!live || !refCues.length) return;
+      if (!live) return;
+      if (!refCues.length) {
+        const fam = await familyAlign(mine, subSel.id, loadOnline);
+        if (!live || !fam) return;
+        setCues(applyAlignment(mine, fam));
+        setSyncNote({ offset: fam.offset, ratio: fam.ratio });
+        return;
+      }
       const a = align(mine, refCues);
       if (worthApplying(a, mine, refCues)) {
         const aligned = applyAlignment(mine, a);
@@ -2816,6 +2843,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
               if (worthApplying(a, loaded, refCues)) {
                 loaded = applyAlignment(loaded, a);
                 setSyncNote({ offset: a.offset, ratio: a.ratio });
+              }
+            } else {
+              // translate a source already moved to this copy's timing family, so the Hebrew lands in sync
+              const fam = await familyAlign(loaded, cand.id, (tr) => fetchOnline(tr));
+              if (!live || abort.signal.aborted) return;
+              if (fam) {
+                loaded = applyAlignment(loaded, fam);
+                setSyncNote({ offset: fam.offset, ratio: fam.ratio });
               }
             }
           }
@@ -3356,6 +3391,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         ref={video}
         playsInline
         autoPlay
+        style={{ objectFit: fill ? 'cover' : 'contain' }}
         onPointerUp={(e) => {
           if (menu) { setMenu(null); return; }
           if (Date.now() - menuClosedAt.current < 500) return;
@@ -3370,6 +3406,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             seekBy(third < 0.35 ? -10 : 10);
             setSkipFlash(third < 0.35 ? 'back' : 'fwd');
             setTimeout(() => setSkipFlash(null), 600);
+            lastTap.current = 0;
+            return;
+          }
+          if (now - lastTap.current < 300) {
+            setFill((f) => !f);
             lastTap.current = 0;
             return;
           }
@@ -3483,7 +3524,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         </div>
       </div> : null}
       <Reactions />
-      <SubtitleOverlay videoRef={video} cues={displayedCues} offset={offset} rtl={rtlSub} autoTranslated={autoTrEnabled} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
+      <SubtitleOverlay fill={fill} videoRef={video} cues={displayedCues} offset={offset} rtl={rtlSub} autoTranslated={autoTrEnabled} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
 
       <AnimatePresence>
         {!qualityGate && !sourcesOpen && ((!fatal && streams?.length !== 0 && !firstFrame) || debridPreparing) ? (
@@ -3613,6 +3654,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'subs' ? null : 'subs')} title={`${t('subtitles')} / ${t('audio')}`} aria-label={t('subtitles')}><IconSubs /></button>
             <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'quality' ? null : 'quality')} title={t('quality')} aria-label={t('quality')}><IconHD /></button>
             <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'speed' ? null : 'speed')} title={t('speed')} aria-label={t('speed')}><IconSpeed /></button>
+            <button className="icon-btn pl-fill-btn" onClick={() => setFill((f) => !f)} title={fill ? t('fitScreen') : t('fillScreen')} aria-label={fill ? t('fitScreen') : t('fillScreen')}>
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{fill
+                ? <><rect x="5" y="7" width="14" height="10" rx="1.5" /><path d="M2 4h4M18 4h4M2 20h4M18 20h4" /></>
+                : <><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M8 12h8M12 9v6" /></>}</svg>
+            </button>
             <button className="icon-btn" onClick={toggleFs} title={t('fullscreen')} aria-label={t('fullscreen')}>{fs ? <IconExitFull /> : <IconFull />}</button>
           </div>
         </div>

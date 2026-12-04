@@ -42,3 +42,19 @@ test('a subtitle whose lines are hours late is aligned to another subtitle', asy
   const fixed = applyAlignment(broken, a!);
   assert.ok(Math.abs(fixed[0].s - starts[1]) < 0.15, `first line at ${fixed[0].s}, expected ${starts[1]}`);
 });
+
+test('timing families: a Hebrew file 11 s late is moved to the family the matching release uses', async () => {
+  const { pickTimingShift } = await import('../src/lib/subsync.ts');
+  // Real case: 'You Can See Everything' — English files in two families 11.06 s apart, Hebrew in the late one.
+  const starts: number[] = [];
+  let t = 2.1;
+  for (let i = 0; i < 400; i++) { t += 3 + ((i * 7919) % 13); starts.push(t); }
+  const famA = starts.map((s) => ({ s, e: s + 2, t: 'a' }));
+  const famB = starts.map((s) => ({ s: s + 11.06, e: s + 13.06, t: 'b' }));
+  const hebrew = starts.filter((_, i) => i % 3 !== 0).map((s) => ({ s: s + 11.08, e: s + 13.08, t: 'he' }));
+  // The file named after the playing copy (release score 5) is in family A.
+  const shift = pickTimingShift(hebrew, [{ cues: famA, release: 5 }, { cues: famB, release: 1 }, { cues: famB, release: 1 }]);
+  assert.ok(shift && Math.abs(shift.offset + 11.08) < 0.15, `shift ${shift?.offset}`);
+  // Already in the winning family -> nothing to do.
+  assert.equal(pickTimingShift(famA, [{ cues: famA, release: 5 }, { cues: famB, release: 1 }]), null);
+});
