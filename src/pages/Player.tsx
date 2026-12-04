@@ -45,6 +45,7 @@ import { SourcesSheet, takePick } from '../components/Sources';
 import { PartyPanel, Reactions, IconPeople } from '../components/Party';
 import { EngineStats } from '../components/EngineStats';
 import { LoadingScreen } from '../components/LoadingScreen';
+import { enterImmersive, exitImmersive } from '../lib/immersive';
 import { SubtitleMenu } from '../components/SubtitleMenu';
 import { getProgress, openTorrent, saveProgress, sourceOf } from '../lib/torrents';
 import { broadcast, onPartyMessage, partyName, useParty, getParty } from '../lib/party';
@@ -1166,8 +1167,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (!isPhoneDevice()) return;
     userExitedFsRef.current = false;
     phoneImmersiveGestureRef.current = false;
-    void requestPhoneImmersive(wrap.current);
-    return () => { exitPhoneImmersive(); };
+    // Native (new APK): hides Android's status/navigation bars and paints into the notch strip;
+    // older APKs and browsers fall back to the Fullscreen API + orientation lock.
+    void enterImmersive({ el: wrap.current }).then((ok) => { if (!ok) void requestPhoneImmersive(wrap.current); });
+    return () => { void exitImmersive(); exitPhoneImmersive(); };
   }, []);
 
   // ---------- meta + season art ----------
