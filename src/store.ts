@@ -9,29 +9,31 @@ async function getApi() {
 
 export const OPENSUBTITLES_ADDON = 'https://opensubtitles-v3.strem.io/manifest.json';
 
+export const DEFAULT_SETTINGS: Settings = {
+  lang: 'he',
+  tmdbKey: '',
+  omdbKey: '',
+  mdblistKey: '',
+  addons: [OPENSUBTITLES_ADDON],
+  subtitleSize: 1,
+  preferredSub: 'heb',
+  animeAudio: 'ja',
+  autoplayNext: true,
+  defaultQuality: 1080,
+  subColor: 'white',
+  subBackground: 0,
+  reduceMotion: false,
+  appName: '',
+  appLogo: '',
+  appNameColor: 'gradient',
+  appNameFont: 'sans',
+  spotlightOn: true,
+  spotlightCatalogs: [],
+  spotlightRows: false,
+};
+
 const defaults: AppState = {
-  settings: {
-    lang: 'he',
-    tmdbKey: '',
-    omdbKey: '',
-    mdblistKey: '',
-    addons: [OPENSUBTITLES_ADDON],
-    subtitleSize: 1,
-    preferredSub: 'heb',
-    animeAudio: 'ja',
-    autoplayNext: true,
-    defaultQuality: 1080,
-    subColor: 'white',
-    subBackground: 0,
-    reduceMotion: false,
-    appName: '',
-    appLogo: '',
-    appNameColor: 'gradient',
-    appNameFont: 'sans',
-    spotlightOn: true,
-    spotlightCatalogs: [],
-    spotlightRows: false,
-  },
+  settings: { ...DEFAULT_SETTINGS },
   myList: [],
   history: {},
   watchLog: [],
@@ -45,6 +47,8 @@ const defaults: AppState = {
 
 let state: AppState = load();
 const listeners = new Set<() => void>();
+const localChangeListeners = new Set<(prev: AppState, next: AppState) => void>();
+const historyClearListeners = new Set<(at: number) => void>();
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let serverLoaded = false;
 
@@ -133,9 +137,29 @@ function emit(save = true) {
 
 export function getState() { return state; }
 
+export function onStoreChange(cb: (prev: AppState, next: AppState) => void): () => void {
+  localChangeListeners.add(cb);
+  return () => { localChangeListeners.delete(cb); };
+}
+
+export function onHistoryCleared(cb: (at: number) => void): () => void {
+  historyClearListeners.add(cb);
+  return () => { historyClearListeners.delete(cb); };
+}
+
+/** Applies a merged cloud snapshot into store + localStorage + PC server without echoing back to cloud sync. */
+export function applyRemoteStoreState(next: Partial<AppState>) {
+  state = merge(next);
+  persist();
+  listeners.forEach((l) => l());
+}
+
 export function setState(fn: (s: AppState) => AppState) {
-  state = fn(state);
+  const prev = state;
+  const next = fn(prev);
+  state = next;
   emit();
+  if (next !== prev) localChangeListeners.forEach((cb) => cb(prev, state));
 }
 
 export function useStore<T>(selector: (s: AppState) => T): T {
@@ -268,13 +292,25 @@ const RANGES_KEY = 'marquee-watched-ranges';
 let watchedRangesMap: Record<string, Array<[number, number]>> = (() => {
   try { return JSON.parse(localStorage.getItem(RANGES_KEY) || '{}') || {}; } catch { return {}; }
 })();
-function saveWatchedRanges() {
-  if (typeof window === 'undefined') return;
-  try {
-    const keys = Object.keys(watchedRangesMap);
-    if (keys.length > 200) for (const k of keys.slice(0, keys.length - 200)) delete watchedRangesMap[k];
-    localStorage.setItem(RANGES_KEY, JSON.stringify(watchedRangesMap));
-  } catch { /* ignore */ }
+const watchedRangesListeners = new Set<(map: Record<string, Array<[number, number]>>) => void>();
+export function getWatchedRanges(): Record<string, Array<[number, number]>> { return watchedRangesMap; }
+export function onWatchedRangesChange(cb: (map: Record<string, Array<[number, number]>>) => void): () => void {
+  watchedRangesListeners.add(cb);
+  return () => { watchedRangesListeners.delete(cb); };
+}
+export function applyRemoteWatchedRanges(next: Record<string, Array<[number, number]>>) {
+  watchedRangesMap = { ...next };
+  saveWatchedRanges(false);
+}
+function saveWatchedRanges(notify = true) {
+  if (typeof window !== 'undefined') {
+    try {
+      const keys = Object.keys(watchedRangesMap);
+      if (keys.length > 200) for (const k of keys.slice(0, keys.length - 200)) delete watchedRangesMap[k];
+      localStorage.setItem(RANGES_KEY, JSON.stringify(watchedRangesMap));
+    } catch { /* ignore */ }
+  }
+  if (notify) watchedRangesListeners.forEach((cb) => cb(watchedRangesMap));
 }
 
 export function recordProgress(args: {
@@ -405,12 +441,23 @@ const SERIES_AUDIO_KEY = 'marquee-series-audio';
 let seriesAudioMap: Record<string, string> = (() => {
   try { return JSON.parse(localStorage.getItem(SERIES_AUDIO_KEY) || '{}') || {}; } catch { return {}; }
 })();
+const seriesAudioListeners = new Set<(map: Record<string, string>) => void>();
+export function getSeriesAudioMap(): Record<string, string> { return seriesAudioMap; }
+export function onSeriesAudioChange(cb: (map: Record<string, string>) => void): () => void {
+  seriesAudioListeners.add(cb);
+  return () => { seriesAudioListeners.delete(cb); };
+}
+export function applyRemoteSeriesAudioMap(next: Record<string, string>) {
+  seriesAudioMap = { ...next };
+  try { localStorage.setItem(SERIES_AUDIO_KEY, JSON.stringify(seriesAudioMap)); } catch { /* ignore */ }
+}
 
 export function setSeriesAudioLang(seriesId: string, lang: string) {
   const norm = lang.toLowerCase().trim();
   if (!norm) return;
   seriesAudioMap = { ...seriesAudioMap, [seriesId]: norm };
   try { localStorage.setItem(SERIES_AUDIO_KEY, JSON.stringify(seriesAudioMap)); } catch { /* ignore */ }
+  seriesAudioListeners.forEach((cb) => cb(seriesAudioMap));
   if (norm === 'ja' || norm === 'en') setSeriesAudio(seriesId, norm);
 }
 export function seriesAudioLang(seriesId: string): string | undefined {
@@ -420,6 +467,7 @@ export function seriesAudioLang(seriesId: string): string | undefined {
 export function setSeriesAudio(seriesId: string, audio: AudioLang) {
   seriesAudioMap = { ...seriesAudioMap, [seriesId]: audio };
   try { localStorage.setItem(SERIES_AUDIO_KEY, JSON.stringify(seriesAudioMap)); } catch { /* ignore */ }
+  seriesAudioListeners.forEach((cb) => cb(seriesAudioMap));
   setState((s) => ({ ...s, seriesPrefs: { ...s.seriesPrefs, [seriesId]: { ...s.seriesPrefs[seriesId], audio } } }));
 }
 export function setSeriesSub(seriesId: string, audio: AudioLang, pref: SubPref) {
@@ -445,13 +493,26 @@ let subPos: number = (() => {
   return 8;
 })();
 const subPosListeners = new Set<() => void>();
+const subPosLocalListeners = new Set<(v: number) => void>();
 export function getSubPos() { return subPos; }
+export function onSubPosChange(cb: (v: number) => void): () => void {
+  subPosLocalListeners.add(cb);
+  return () => { subPosLocalListeners.delete(cb); };
+}
+export function applyRemoteSubPos(v: number) {
+  const next = Math.max(2, Math.min(30, Math.round(v)));
+  if (!Number.isFinite(next) || next === subPos) return;
+  subPos = next;
+  try { localStorage.setItem(SUB_POS_KEY, String(subPos)); } catch { /* ignore */ }
+  subPosListeners.forEach((l) => l());
+}
 export function setSubPos(v: number) {
   const next = Math.max(2, Math.min(30, Math.round(v)));
   if (next === subPos) return;
   subPos = next;
   try { localStorage.setItem(SUB_POS_KEY, String(subPos)); } catch { /* ignore */ }
   subPosListeners.forEach((l) => l());
+  subPosLocalListeners.forEach((cb) => cb(subPos));
 }
 export function useSubPos() {
   return useSyncExternalStore(
@@ -563,7 +624,9 @@ export function activeProfile(): ProfileMeta {
 
 /** Clears this profile's history and diary (keeps the list and likes). */
 export function clearHistory() {
+  const at = Date.now();
   watchedRangesMap = {};
   saveWatchedRanges();
+  historyClearListeners.forEach((cb) => cb(at));
   setState((s) => ({ ...s, history: {}, watchLog: [] }));
 }

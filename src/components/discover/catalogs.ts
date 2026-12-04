@@ -137,10 +137,30 @@ export function loadDiscoverSelection(): DiscoverSelection {
   }
 }
 
+const discoverListeners = new Set<(sel: DiscoverSelection) => void>();
+
+export function onDiscoverSelectionChange(cb: (sel: DiscoverSelection) => void): () => void {
+  discoverListeners.add(cb);
+  return () => { discoverListeners.delete(cb); };
+}
+
+export function applyRemoteDiscoverSelection(sel: DiscoverSelection) {
+  const clean: DiscoverSelection = {
+    type: DISCOVER_TYPES.includes(sel?.type) ? sel.type : 'movie',
+    catalog: typeof sel?.catalog === 'string' && sel.catalog !== 'freeFilms' ? sel.catalog : '',
+    genre: typeof sel?.genre === 'string' ? sel.genre : '',
+    year: typeof sel?.year === 'string' ? sel.year : '',
+  };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+  } catch { /* ignore storage quota errors */ }
+}
+
 export function saveDiscoverSelection(sel: DiscoverSelection) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(sel));
   } catch { /* ignore storage quota errors */ }
+  discoverListeners.forEach((cb) => cb(sel));
 }
 
 export function resolveGenreForCatalog(cat: DiscoverCatalog | null | undefined, current: string): string {

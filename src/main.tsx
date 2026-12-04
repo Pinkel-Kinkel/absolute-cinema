@@ -6,6 +6,7 @@ import './styles.css';
 import { App } from './App';
 import { UpdateToast } from './components/UpdateToast';
 import { getState, loadFromServer } from './store';
+import { initAccountSystem } from './api/accountSync';
 import { startTvNav } from './lib/tvnav';
 
 startTvNav();
@@ -49,6 +50,7 @@ document.documentElement.lang = s.lang;
 document.documentElement.dir = s.lang === 'he' ? 'rtl' : 'ltr';
 
 loadFromServer().finally(() => {
+  initAccountSystem();
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <App />

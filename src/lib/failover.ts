@@ -1,10 +1,12 @@
 // When a source that opened is still the wrong copy (foreign audio, tiny picture, a trailer or a different cut),
 // playable check (browser-safe audio, anime English subtitles, silence escalation),
 // and which copies of a title already proved bad, so the player moves on by itself.
-import type { StreamInfo } from '../types';
+import type { Cue, StreamInfo, SubtitleTrack } from '../types';
 import {
-  isBrowserSafeAudio, isRawAnime, likelyCompatibleAudio, likelyHasEnglishSubs,
-  likelyUnsupportedAudio, parseLangs, type AudioContainerHint,
+  hasUnwantedAudio, isBrowserSafeAudio, isDebridPlaceholder, isDebridPlaceholderUrl,
+  isExtra, isForeignHardSub, isHardVideoProbe, isLikelyHardVideo, isRawAnime, isRdCached,
+  isSmoothH264Probe, isUncachedRd, likelyCompatibleAudio, likelyHasEnglishSubs,
+  likelyUnsupportedAudio, parseLangs, parseQuality, type AudioContainerHint,
 } from './streams.ts';
 import { isCommentaryAudio, isSignsSub } from './subs.ts';
 
@@ -54,7 +56,7 @@ export interface ProbeLike {
   container?: string;
   placeholder?: boolean;
   finalUrl?: string;
-  video?: { codec?: string; height?: number } | null;
+  video?: { codec?: string; pix_fmt?: string; width?: number; height?: number; fps?: number } | null;
   audio?: ProbeAudioLike[];
   subtitles?: ProbeSubLike[];
 }
@@ -308,4 +310,641 @@ export function nextBetter(
     if (notUnsup) return notUnsup;
   }
   return pool[0];
+}
+
+// ---------- smooth video selection (prevent stutter & switch on frame drops) ----------
+
+/** Maps actual video dimensions (including 2.39:1 cinema crops like 1920x800 / 3840x1608) to a standard quality tier. */
+export function videoResolutionQuality(width?: number, height?: number): number {
+  const w = width && Number.isFinite(width) && width > 0 ? width : 0;
+  const h = height && Number.isFinite(height) && height > 0 ? height : 0;
+  if (!w && !h) return 0;
+  if (w >= 3600 || h >= 2000) return 2160;
+  if (w >= 2400 || h >= 1350) return 1440;
+  if (w >= 1800 || h >= 1000) return 1080;
+  if (w >= 1200 || h >= 680) return 720;
+  if (w >= 800 || h >= 460) return 480;
+  return 0;
+}
+
+export function qualityToLabel(q: number): string {
+  if (q >= 2160) return '4K';
+  if (q >= 1440) return '1440p';
+  if (q >= 1080) return '1080p';
+  if (q >= 720) return '720p';
+  if (q >= 480) return '480p';
+  return 'SD';
+}
+
+/**
+ * Honest quality badge: uses probed/decoded dimensions when known (including cinema aspect ratios),
+ * keeps CAM honest, and strips HDR/DV when transcoded to 8-bit SDR H.264.
+ */
+export function formatQualityBadge(opts: {
+  stream: Pick<StreamInfo, 'qualityLabel' | 'hdr'>;
+  probedVideo?: { width?: number; height?: number } | null;
+  decodedVideo?: { width?: number; height?: number } | null;
+  hlsHeight?: number;
+  transcodedH264?: boolean;
+}): string {
+  if (opts.stream.qualityLabel === 'CAM') return 'CAM';
+  let label = opts.stream.qualityLabel || 'SD';
+  if (opts.hlsHeight && opts.hlsHeight > 0) {
+    const q = videoResolutionQuality(0, opts.hlsHeight);
+    if (q) label = qualityToLabel(q);
+  } else {
+    const dims = (opts.probedVideo?.width || opts.probedVideo?.height)
+      ? opts.probedVideo
+      : opts.decodedVideo;
+    if (dims) {
+      const q = videoResolutionQuality(dims.width, dims.height);
+      if (q) label = qualityToLabel(q);
+    }
+  }
+  const hdr = opts.stream.hdr && !opts.transcodedH264 ? ` · ${opts.stream.hdr}` : '';
+  return `${label}${hdr}`;
+}
+
+function isDisqualifiedCopy(s: StreamInfo): boolean {
+  const txt = `${s.name} ${s.title} ${s.filename || ''}`;
+  return s.qualityLabel === 'CAM' || hasUnwantedAudio(s) || isForeignHardSub(txt) || isExtra(txt);
+}
+
+/**
+ * Picks up to `max` (default 3) top non-HLS streams to probe in parallel before playback on PC:
+ * always includes the top ranked copy, plus the best H.264-likely same-or-higher-resolution alternatives
+ * so an HEVC/10-bit/AV1 top choice is replaced by a smooth H.264 copy before the first frame.
+ */
+export function pickProbeCandidates(
+  ranked: StreamInfo[],
+  opts?: { failedUrls?: string[]; badKeys?: string[]; max?: number },
+): StreamInfo[] {
+  const max = Math.max(1, opts?.max ?? 3);
+  const failed = opts?.failedUrls || [];
+  const bad = opts?.badKeys || [];
+  const eligible = ranked.filter((s) =>
+    !!s.url && !failed.includes(s.url) && !bad.includes(streamKey(s)) && !isDebridPlaceholderUrl(s.url));
+  const first = eligible[0];
+  if (!first || first.isHls) return [];
+
+  const chosen: StreamInfo[] = [first];
+  const seenUrls = new Set<string>([first.url!]);
+  const seenKeys = new Set<string>([streamKey(first)]);
+  const firstCached = isRdCached(first);
+  const minQ = first.quality || 0;
+
+  const rest = eligible.slice(1).filter((s) => {
+    if (s.isHls || !s.url || seenUrls.has(s.url) || seenKeys.has(streamKey(s))) return false;
+    if (isDisqualifiedCopy(s)) return false;
+    if (firstCached && isUncachedRd(s)) return false;
+    if (minQ > 0 && s.quality > 0 && s.quality < minQ) return false;
+    return true;
+  });
+
+  const altRank = (s: StreamInfo, idx: number): number => {
+    let score = 0;
+    const hard = isLikelyHardVideo(s);
+    if (s.codec === 'H.264' && !hard) score += 4000;
+    else if (!hard) score += 2500;
+    if (isRdCached(s)) score += 1000;
+    if (minQ > 0 && s.quality === minQ) score += 500;
+    else if (minQ > 0 && s.quality > minQ) score += 250;
+    if (s.audioLangs.join() === first.audioLangs.join()) score += 100;
+    return score - idx;
+  };
+
+  const ordered = rest
+    .map((s, idx) => ({ s, score: altRank(s, idx) }))
+    .sort((a, b) => b.score - a.score)
+    .map((x) => x.s);
+
+  for (const s of ordered) {
+    if (chosen.length >= max) break;
+    seenUrls.add(s.url!);
+    seenKeys.add(streamKey(s));
+    chosen.push(s);
+  }
+  return chosen;
+}
+
+export interface ProbedCandidate {
+  stream: StreamInfo;
+  probe: ProbeLike | null;
+}
+
+export interface ChosenProbedCandidate {
+  stream: StreamInfo;
+  probe: ProbeLike | null;
+  playable: PlayableResult | null;
+  smooth: boolean;
+}
+
+/**
+ * Feeds parallel /api/probe results (video.codec, video.pix_fmt, audio, duration, placeholder) back into stream selection:
+ * prefers a playable smooth H.264 8-bit copy at the same or higher resolution over an HEVC/AV1/10-bit copy,
+ * and falls back to the best playable copy only when no good H.264 copy exists.
+ */
+export function chooseBestProbedCandidate(
+  candidates: ProbedCandidate[],
+  opts: PlayableCheckOpts & { targetQuality?: number } = {},
+): ChosenProbedCandidate | null {
+  if (!candidates.length) return null;
+  const first = candidates[0];
+  const minQ = opts.targetQuality || first.stream.quality || 0;
+
+  const evals = candidates.map((c, idx) => {
+    const p = c.probe;
+    if (!p) return { ...c, idx, playable: null as PlayableResult | null, smooth: false, placeholder: false, effQ: c.stream.quality || 0 };
+    const placeholder = !!p.placeholder || isDebridPlaceholder({
+      duration: p.duration,
+      expectedRuntimeSec: opts.expectedRuntimeSec,
+      url: p.finalUrl || c.stream.url,
+    });
+    const playable = placeholder
+      ? null
+      : checkPlayable(p, { ...opts, url: p.finalUrl || c.stream.url, filename: c.stream.filename });
+    const probedQ = videoResolutionQuality(p.video?.width, p.video?.height);
+    const effQ = probedQ || c.stream.quality || 0;
+    const smooth = !!playable?.ok && isSmoothH264Probe(p.video);
+    return { ...c, idx, playable, smooth, placeholder, effQ };
+  });
+
+  const validSmoothSameOrHigher = evals.filter((e) =>
+    e.smooth && !isDisqualifiedCopy(e.stream) && (minQ <= 0 || e.effQ >= minQ));
+  if (validSmoothSameOrHigher.length) {
+    validSmoothSameOrHigher.sort((a, b) => {
+      const cacheDiff = Number(isRdCached(b.stream)) - Number(isRdCached(a.stream));
+      if (cacheDiff) return cacheDiff;
+      if (minQ > 0) {
+        const sameDiff = Number(b.effQ === minQ) - Number(a.effQ === minQ);
+        if (sameDiff) return sameDiff;
+      }
+      const audioDiff = Number(!b.playable?.needAudioRemux) - Number(!a.playable?.needAudioRemux);
+      if (audioDiff) return audioDiff;
+      return a.idx - b.idx;
+    });
+    const win = validSmoothSameOrHigher[0];
+    return { stream: win.stream, probe: win.probe, playable: win.playable, smooth: true };
+  }
+
+  const firstEval = evals[0];
+  if (firstEval.playable?.ok && !firstEval.placeholder) {
+    return { stream: firstEval.stream, probe: firstEval.probe, playable: firstEval.playable, smooth: firstEval.smooth };
+  }
+
+  // First candidate wasn't playable: pick the best playable alternative (preferring smooth H.264 8-bit).
+  const playableAlts = evals.filter((e) => e.playable?.ok && !e.placeholder && !isDisqualifiedCopy(e.stream));
+  if (playableAlts.length) {
+    playableAlts.sort((a, b) => {
+      const smoothDiff = Number(b.smooth) - Number(a.smooth);
+      if (smoothDiff) return smoothDiff;
+      const cacheDiff = Number(isRdCached(b.stream)) - Number(isRdCached(a.stream));
+      if (cacheDiff) return cacheDiff;
+      const resDiff = b.effQ - a.effQ;
+      if (resDiff) return resDiff;
+      return a.idx - b.idx;
+    });
+    const win = playableAlts[0];
+    return { stream: win.stream, probe: win.probe, playable: win.playable, smooth: win.smooth };
+  }
+
+  return { stream: firstEval.stream, probe: firstEval.probe, playable: firstEval.playable, smooth: firstEval.smooth };
+}
+
+/**
+ * On detected stutter (frame drops) or before transcoding: finds the next good H.264 copy
+ * at the same or higher resolution (RD-cached preferred, never degrading resolution or picking CAM/foreign/HEVC).
+ */
+export function nextSmoothSource(
+  current: StreamInfo,
+  ranked: StreamInfo[],
+  failedUrls: string[],
+  bad: string[],
+  opts?: {
+    knownProbes?: Map<string, ProbeLike>;
+    judgeOpts?: JudgeProbeOpts;
+    allowUncachedRd?: boolean;
+  },
+): StreamInfo | null {
+  const curKey = streamKey(current);
+  const minQ = current.quality || 0;
+  const curCached = isRdCached(current);
+  const sameAudio = (s: StreamInfo) => s.audioLangs.join() === current.audioLangs.join();
+
+  const pool = ranked.filter((s) => {
+    if (!s.url || s.isHls || s.url === current.url || failedUrls.includes(s.url)) return false;
+    const k = streamKey(s);
+    if (k === curKey || bad.includes(k)) return false;
+    if (isDebridPlaceholderUrl(s.url) || isDisqualifiedCopy(s)) return false;
+    if (!opts?.allowUncachedRd && curCached && isUncachedRd(s)) return false;
+
+    const probed = opts?.knownProbes?.get(s.url);
+    if (probed) {
+      if (probed.placeholder) return false;
+      if (opts?.judgeOpts && judgeProbe(probed, opts.judgeOpts) !== null) return false;
+      if (isHardVideoProbe(probed.video, s)) return false;
+      const effQ = videoResolutionQuality(probed.video?.width, probed.video?.height) || s.quality || 0;
+      if (minQ >= 720 && effQ > 0 && effQ < minQ) return false;
+      return true;
+    }
+
+    if (isLikelyHardVideo(s)) return false;
+    if (minQ >= 720 && s.quality > 0 && s.quality < minQ) return false;
+    return true;
+  });
+
+  if (!pool.length) return null;
+
+  const score = (s: StreamInfo, idx: number): number => {
+    const probed = s.url ? opts?.knownProbes?.get(s.url) : undefined;
+    const effQ = (probed ? videoResolutionQuality(probed.video?.width, probed.video?.height) : 0) || s.quality || 0;
+    let pts = 0;
+    if (isRdCached(s)) pts += 4000;
+    else if (isUncachedRd(s)) pts -= 3000;
+    if (probed && isSmoothH264Probe(probed.video)) pts += 2500;
+    else if (s.codec === 'H.264') pts += 1500;
+    if (minQ > 0 && effQ === minQ) pts += 800;
+    else if (minQ > 0 && effQ > minQ) pts += 400;
+    if (sameAudio(s)) pts += 200;
+    return pts - idx;
+  };
+
+  return pool
+    .map((s, idx) => ({ s, pts: score(s, idx) }))
+    .sort((a, b) => b.pts - a.pts)[0]?.s || null;
+}
+
+// ---------- remux clock & subtitle real-film-time mapping ----------
+
+export interface RemuxClock {
+  active: boolean;
+  requestedStart: number;
+  shift: number;
+  needsSettle: boolean;
+  pending: number | null;
+}
+
+export function directClock(pending: number | null = null): RemuxClock {
+  return { active: false, requestedStart: 0, shift: 0, needsSettle: false, pending };
+}
+
+/** Starts a remux clock at requestedStart (clamped to film duration, integer seconds matching /api/remux?t=). */
+export function beginRemuxClock(requestedStart: number, duration = 0): RemuxClock {
+  const safe = Number.isFinite(requestedStart) ? requestedStart : 0;
+  const clamped = Math.max(0, duration > 0 ? Math.min(Math.max(0, duration - 0.1), safe) : safe);
+  const start = Math.floor(clamped);
+  return { active: true, requestedStart: start, shift: start, needsSettle: true, pending: start };
+}
+
+/**
+ * Normalizes the fragmented MP4's first buffered timestamp (origin = el.buffered.start(0)) exactly once
+ * so that realFilmTime(origin) === requestedStart for both the player HUD and subtitle cues.
+ */
+export function settleRemuxClock(
+  clock: RemuxClock,
+  bufferedStart: number,
+  mediaCurrentTime: number,
+): { clock: RemuxClock; seekMediaTo: number | null; settled: boolean } {
+  if (!clock.active || !clock.needsSettle || !Number.isFinite(bufferedStart) || bufferedStart < 0) {
+    return { clock, seekMediaTo: null, settled: false };
+  }
+  const next: RemuxClock = {
+    active: true,
+    requestedStart: clock.requestedStart,
+    shift: clock.requestedStart - bufferedStart,
+    needsSettle: false,
+    pending: null,
+  };
+  const seekMediaTo = mediaCurrentTime < bufferedStart ? bufferedStart + 0.001 : null;
+  return { clock: next, seekMediaTo, settled: true };
+}
+
+/** Real film timestamp in seconds (identical clock for timeline, progress saving and subtitles). */
+export function realFilmTime(mediaTime: number, clock: Pick<RemuxClock, 'shift' | 'pending'>, duration = 0): number {
+  const raw = clock.pending !== null
+    ? clock.pending
+    : clock.shift + (Number.isFinite(mediaTime) ? mediaTime : 0);
+  return Math.max(0, duration > 0 ? Math.min(duration, raw) : raw);
+}
+
+/** Subtitle cue lookup time given the active remux/direct clock and user manual sync offset. */
+export function subtitleCueTime(
+  mediaTime: number,
+  clock: Pick<RemuxClock, 'shift' | 'pending'>,
+  userOffset = 0,
+  duration = 0,
+): number {
+  const off = Number.isFinite(userOffset) ? userOffset : 0;
+  return realFilmTime(mediaTime, clock, duration) - off;
+}
+
+// ---------- release-matched subtitles & per-release sync offset ----------
+
+const NON_GROUP_TOKENS = new Set([
+  'dl', 'rip', 'ray', 'hd', 'sd', 'uhd', 'fhd', 'hdr', 'hdr10', 'sdr', 'dv', 'ma', 'es', 'x', 'hq', 'cam', 'ts', 'tc',
+  '264', '265', 'x264', 'x265', 'h264', 'h265', 'hevc', 'avc', 'av1', 'bit', '10bit', '8bit', 'aac', 'ac3', 'eac3',
+  'dd', 'ddp', 'dts', 'truehd', 'atmos', 'flac', 'opus', 'mp3', '5', '1', '2', '0', '7', 'web', 'bluray', 'bdrip',
+  'brrip', 'webrip', 'webdl', 'remux', 'hdtv', 'dvdrip', 'hdrip', 'proper', 'repack', 'internal', 'readnfo', 'dual',
+  'multi', 'sub', 'subs', 'esub', 'esubs', 'dub', 'dubbed', 'heb', 'eng', 'he', 'en', 'jpn', 'ja', 'srt', 'vtt', 'ass',
+  'mkv', 'mp4', 'avi', 'mov', 'webm', 'fps', 'pal', 'ntsc', 'cut', 'edition', 'extended', 'unrated', 'theatrical',
+  'remastered', 'imax', 'uncut', 'complete', 'season', 'episode', 'part',
+]);
+
+/** Best release filename string for a stream (prefers behaviorHints.filename, else first release line of title). */
+export function releaseFilename(stream?: Pick<StreamInfo, 'filename' | 'title'> | null): string {
+  if (!stream) return '';
+  const clean = (raw: string) => raw
+    .replace(/^\[RD[^\]]*\]\s*/i, '')
+    .replace(/^\s*⚡\s*/, '')
+    .trim();
+  if (stream.filename && stream.filename.trim()) return clean(stream.filename);
+  const lines = (stream.title || '').split(/\r?\n/).map(clean).filter(Boolean);
+  const firstLine = lines.find((l) => !/^[👤👥💾⚙️🌐🔊🎬]/.test(l));
+  return firstLine || '';
+}
+
+/** Stable release identity for scoping per-release manual subtitle sync offsets (never contains URLs/tokens). */
+export function streamReleaseId(stream?: Pick<StreamInfo, 'infoHash' | 'filename' | 'sizeBytes' | 'url' | 'title'> | null): string {
+  if (!stream) return '';
+  const rel = releaseFilename(stream).toLowerCase();
+  if (rel.length >= 6) return 'rel:' + rel;
+  return streamKey(stream);
+}
+
+export interface ReleaseMeta {
+  tokens: Set<string>;
+  group?: string;
+  source?: 'bluray' | 'web' | 'hdtv' | 'dvd' | 'hdrip';
+  edition?: string;
+  fps?: number;
+  quality: number;
+}
+
+function parseFpsFromText(text: string): number | undefined {
+  const m = /(?:^|[^0-9])(23[.,]976|23[.,]98|23976|24(?:[.,]000?)?|25(?:[.,]000?)?|29[.,]97|2997|30(?:[.,]000?)?)\s*fps\b/i.exec(text)
+    || /\b(23[.,]976|23[.,]98|29[.,]97)\b/.exec(text);
+  if (m) {
+    const raw = m[1].replace(',', '.');
+    if (raw === '23976' || raw === '23.98') return 23.976;
+    if (raw === '2997') return 29.97;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 10 && n < 120) return n;
+  }
+  if (/\bpal\b/i.test(text)) return 25;
+  if (/\bntsc\b/i.test(text)) return 23.976;
+  return undefined;
+}
+
+function parseSourceFamily(text: string): ReleaseMeta['source'] {
+  if (/\b(blu-?ray|bd-?rip|br-?rip|bd-?remux|remux|bdmv|uhd)\b/i.test(text)) return 'bluray';
+  if (/\b(web[\s._-]?(dl|rip)|webdl|webrip|amzn|nf|netflix|dsnp|hmax|atvp|hulu|pcok|itunes)\b/i.test(text)) return 'web';
+  if (/\b(hdtv|pdtv|dsr)\b/i.test(text)) return 'hdtv';
+  if (/\b(dvd-?rip|dvdscr|dvd)\b/i.test(text)) return 'dvd';
+  if (/\b(hd-?rip)\b/i.test(text)) return 'hdrip';
+  return undefined;
+}
+
+function parseEdition(text: string): string | undefined {
+  if (/\bextended\b/i.test(text)) return 'extended';
+  if (/\bdirector'?s?[\s._-]?cut\b|\b\(?dc\)?\b/i.test(text) && !/\bdc[\s._-]?comics\b/i.test(text)) return 'directors';
+  if (/\bunrated\b/i.test(text)) return 'unrated';
+  if (/\bremaster(ed)?\b/i.test(text)) return 'remastered';
+  if (/\bimax\b/i.test(text)) return 'imax';
+  if (/\buncut\b/i.test(text)) return 'uncut';
+  if (/\bfinal[\s._-]?cut\b/i.test(text)) return 'final';
+  if (/\bopen[\s._-]?matte\b/i.test(text)) return 'openmatte';
+  if (/\btheatrical\b/i.test(text)) return 'theatrical';
+  return undefined;
+}
+
+function normalizeGroup(raw: string): string | undefined {
+  const g = raw.toLowerCase().trim();
+  if (!g || g.length < 2 || g.length > 20 || /^\d+$/.test(g)) return undefined;
+  if (/^yts(?:\.[a-z]+)?$|^yify$/i.test(g)) return 'yts';
+  if (NON_GROUP_TOKENS.has(g)) return undefined;
+  return g;
+}
+
+function parseReleaseGroup(name: string): string | undefined {
+  let s = name.trim()
+    .replace(/^(?:wizdom|ktuvit|opensubtitles)\s*[·:\-]\s*/i, '')
+    .replace(/^\[(?:rd[^\]]*|ktuvit|wizdom)\]\s*/i, '')
+    .replace(/\.(?:mkv|mp4|m4v|avi|mov|webm|srt|vtt|ass|ssa|sub)$/i, '')
+    .replace(/[._\s-]+(?:heb|hebrew|eng|english|he|en|sdh|hi|cc)$/i, '')
+    .replace(/\s*\[[0-9a-f]{8}\]\s*$/i, '')
+    .trim();
+
+  // Leading anime group tag: [SubsPlease] Title - 01
+  const lead = /^\[([a-z0-9][a-z0-9._-]{1,19})\]/i.exec(s);
+  if (lead) {
+    const g = normalizeGroup(lead[1]);
+    if (g) return g;
+  }
+  // Trailing bracketed group: -[YTS.MX] or [YTS.LT] or (YIFY)
+  const tailBr = /(?:-|[\s._])[\[(]([a-z0-9][a-z0-9._]{1,18})[\])]$/i.exec(s);
+  if (tailBr) {
+    const g = normalizeGroup(tailBr[1]);
+    if (g) return g;
+  }
+  // Standard scene hyphenated group: ...x264-SPARKS
+  const tailDash = /-([a-z0-9]{2,18})(?:\.[a-z]{2,4})?$/i.exec(s);
+  if (tailDash) {
+    const g = normalizeGroup(tailDash[1]);
+    if (g) return g;
+  }
+  return undefined;
+}
+
+export function parseReleaseMeta(text: string, probedFps?: number): ReleaseMeta {
+  const stripped = text
+    .replace(/^(?:wizdom|ktuvit|opensubtitles)\s*[·:\-]\s*/i, '')
+    .replace(/\.(?:mkv|mp4|m4v|avi|mov|webm|srt|vtt|ass|ssa|sub)$/i, '');
+  const tokens = new Set(
+    stripped
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((x) => x.length > 1 && !/^(19|20)\d\d$/.test(x)),
+  );
+  return {
+    tokens,
+    group: parseReleaseGroup(text),
+    source: parseSourceFamily(stripped),
+    edition: parseEdition(stripped),
+    fps: probedFps && Number.isFinite(probedFps) && probedFps > 0 ? probedFps : parseFpsFromText(stripped),
+    quality: parseQuality(stripped).quality,
+  };
+}
+
+function tokenJaccard(a: Set<string>, b: Set<string>): number {
+  if (!a.size || !b.size) return 0;
+  let inter = 0;
+  a.forEach((x) => { if (b.has(x)) inter++; });
+  return inter / (a.size + b.size - inter);
+}
+
+/**
+ * Scores an online subtitle track against the currently playing release using
+ * hash-sync, release group, source family (BluRay vs WEB-DL), edition, FPS, resolution and filename token overlap.
+ */
+export function scoreSubtitleForRelease(
+  track: SubtitleTrack,
+  ctx: { releaseName?: string; fps?: number; quality?: number },
+): number {
+  if (track.embedded || track.id === 'local') return track.score;
+  const relName = (ctx.releaseName || '').trim();
+  if (!relName && !ctx.fps) return track.score;
+  const base = track.synced ? 120 : 0;
+
+  const rel = parseReleaseMeta(relName, ctx.fps);
+  const sub = parseReleaseMeta(track.label || '');
+  let score = base;
+
+  if (rel.group && sub.group && rel.group === sub.group) score += 55;
+  if (rel.source && sub.source) {
+    if (rel.source === sub.source) score += 25;
+    else score -= 15;
+  }
+  if (rel.edition || sub.edition) {
+    if (rel.edition && sub.edition && rel.edition === sub.edition) score += 35;
+    else if (rel.edition !== sub.edition && (rel.edition !== 'theatrical' || sub.edition)) score -= 40;
+  }
+  if (rel.fps && sub.fps) {
+    const diff = Math.abs(rel.fps - sub.fps);
+    if (diff <= 0.05) score += 30;
+    else if (diff > 0.15) score -= 45;
+  }
+  if (rel.tokens.size && sub.tokens.size) {
+    score += tokenJaccard(rel.tokens, sub.tokens) * 45;
+  }
+  const targetQ = ctx.quality || rel.quality;
+  if (targetQ > 0 && sub.quality > 0 && targetQ === sub.quality) score += 6;
+  if (/\b(cam|hdcam|telesync|ts)\b/i.test(track.label || '') && !/\b(cam|hdcam|telesync|ts)\b/i.test(relName)) {
+    score -= 40;
+  }
+  return Math.round(score * 100) / 100;
+}
+
+export function scoreSubtitlesForRelease(
+  tracks: SubtitleTrack[],
+  ctx: { releaseName?: string; fps?: number; quality?: number },
+): SubtitleTrack[] {
+  return tracks
+    .map((t) => (t.embedded || t.id === 'local' ? t : { ...t, score: scoreSubtitleForRelease(t, ctx) }))
+    .sort((a, b) => Number(b.synced) - Number(a.synced) || b.score - a.score);
+}
+
+/**
+ * Detects a clear duration/cut/FPS mismatch between an unsynced subtitle file and the video duration
+ * (e.g. Extended-cut or 23.976fps cues running well past a Theatrical/25fps video, or stopping far too early).
+ */
+export function hasCueDurationMismatch(cues: Pick<Cue, 's' | 'e'>[], videoDurationSec?: number): boolean {
+  if (!videoDurationSec || !Number.isFinite(videoDurationSec) || videoDurationSec <= 600) return false;
+  if (cues.length < 20) return false;
+  let lastEnd = 0;
+  for (const c of cues) if (c.e > lastEnd) lastEnd = c.e;
+  if (lastEnd > videoDurationSec * 1.035 + 30) return true;
+  if (lastEnd < videoDurationSec * 0.72) return true;
+  return false;
+}
+
+export function syncStorageKey(videoId: string): string {
+  return 'marquee-sync-' + videoId;
+}
+
+export const SYNC_RELEASE_META_KEY = 'marquee-subsync-rel';
+
+interface StoredSyncEntry {
+  release?: string;
+  offset?: number;
+  byRelease?: Record<string, number>;
+  at?: number;
+}
+
+/**
+ * Reads the user's saved manual subtitle sync offset from 'marquee-sync-<videoId>' paired with
+ * per-release metadata ('marquee-subsync-rel'). Keeps the offset ONLY for the exact same release;
+ * returns 0 for any different or unverified release. Also tolerates JSON stored directly in raw.
+ */
+export function readSyncOffset(
+  raw: string | null | undefined,
+  releaseId?: string,
+  metaRaw?: string | null,
+  videoId?: string,
+): number {
+  const numFromRaw = (s: string | null | undefined): number | null => {
+    if (!s) return null;
+    const t = s.trim();
+    if (!t || t.startsWith('{')) return null;
+    const n = Number(t);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  // Check companion release-meta map first when provided.
+  let entry: StoredSyncEntry | null = null;
+  if (metaRaw && videoId) {
+    try {
+      const map = JSON.parse(metaRaw) as Record<string, StoredSyncEntry>;
+      if (map && typeof map === 'object' && map[videoId]) entry = map[videoId];
+    } catch { /* ignore */ }
+  }
+  if (!entry && raw && raw.trim().startsWith('{')) {
+    try {
+      entry = JSON.parse(raw.trim()) as StoredSyncEntry;
+    } catch { /* ignore */ }
+  }
+
+  if (entry) {
+    if (!releaseId) return 0;
+    const rawNum = numFromRaw(raw);
+    if (entry.release === releaseId) {
+      if (rawNum !== null) return rawNum;
+      if (typeof entry.offset === 'number' && Number.isFinite(entry.offset)) return entry.offset;
+    }
+    const fromMap = entry.byRelease?.[releaseId];
+    if (typeof fromMap === 'number' && Number.isFinite(fromMap)) return fromMap;
+    return 0;
+  }
+
+  // Untagged plain numeric string: only apply when release scoping isn't applicable (no releaseId).
+  if (!releaseId) return numFromRaw(raw) ?? 0;
+  return 0;
+}
+
+/**
+ * Produces both the plain numeric value for 'marquee-sync-<videoId>' (compatible with accountSync)
+ * and the updated per-release metadata JSON for 'marquee-subsync-rel'.
+ */
+export function writeSyncOffset(
+  prevMetaRaw: string | null | undefined,
+  videoId: string,
+  releaseId: string,
+  offset: number,
+): { value: string; metaRaw: string } {
+  const clean = Number.isFinite(offset) ? Math.round(offset * 100) / 100 : 0;
+  let all: Record<string, StoredSyncEntry> = {};
+  if (prevMetaRaw) {
+    try {
+      const parsed = JSON.parse(prevMetaRaw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) all = parsed;
+    } catch { /* ignore */ }
+  }
+  const prev = all[videoId];
+  const byRelease: Record<string, number> = {};
+  if (prev?.byRelease && typeof prev.byRelease === 'object') {
+    for (const [k, v] of Object.entries(prev.byRelease)) {
+      if (typeof v === 'number' && Number.isFinite(v)) byRelease[k] = v;
+    }
+  } else if (prev?.release && typeof prev.offset === 'number' && Number.isFinite(prev.offset)) {
+    byRelease[prev.release] = prev.offset;
+  }
+  if (releaseId) {
+    if (clean === 0) delete byRelease[releaseId];
+    else byRelease[releaseId] = clean;
+    const keys = Object.keys(byRelease);
+    for (const old of keys.slice(0, Math.max(0, keys.length - 12))) delete byRelease[old];
+  }
+  all[videoId] = { release: releaseId, offset: clean, byRelease, at: Date.now() };
+  const vids = Object.keys(all).sort((a, b) => (all[b].at || 0) - (all[a].at || 0));
+  for (const oldVid of vids.slice(200)) delete all[oldVid];
+  return { value: String(clean), metaRaw: JSON.stringify(all) };
 }

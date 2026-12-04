@@ -135,14 +135,27 @@ async function swapDistAtomically(rootDir, distDir, distNew) {
   try {
     await renameWithRetry(distNew, distDir);
   } catch (err) {
-    if (hadDist && !fs.existsSync(distDir) && fs.existsSync(distOld)) {
-      try { fs.renameSync(distOld, distDir); } catch { /* best-effort rollback */ }
+    // Windows can refuse the rename while another program watches the folder; copying still works.
+    try {
+      fs.cpSync(distNew, distDir, { recursive: true });
+      fs.rmSync(distNew, { recursive: true, force: true });
+    } catch {
+      fs.rmSync(distDir, { recursive: true, force: true });
+      if (hadDist && fs.existsSync(distOld)) fs.cpSync(distOld, distDir, { recursive: true });
+      throw err;
     }
-    throw err;
   }
   try {
     fs.rmSync(distOld, { recursive: true, force: true });
   } catch { /* cleaned up on next update */ }
+}
+
+/** A swap cut short (crash, locked folder) can leave only dist.old behind: put it back before serving. */
+export function restoreInterruptedSwap(rootDir = DEFAULT_ROOT, distDir = DEFAULT_DIST) {
+  const distOld = path.join(rootDir, 'dist.old');
+  if (!fs.existsSync(path.join(distDir, 'index.html')) && fs.existsSync(path.join(distOld, 'index.html'))) {
+    fs.cpSync(distOld, distDir, { recursive: true });
+  }
 }
 
 export async function checkForUpdates({ rootDir = DEFAULT_ROOT, distDir = DEFAULT_DIST } = {}) {
@@ -189,6 +202,7 @@ export async function checkForUpdates({ rootDir = DEFAULT_ROOT, distDir = DEFAUL
 }
 
 export function startAutoUpdate(opts) {
+  try { restoreInterruptedSwap(opts?.rootDir, opts?.distDir); } catch { /* serve whatever exists */ }
   if (started || process.env.MARQUEE_NO_UPDATE === '1') return;
   started = true;
   void checkForUpdates(opts);

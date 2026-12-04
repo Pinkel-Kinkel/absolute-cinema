@@ -1111,3 +1111,184 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   .nav-search input { font-size: 13.5px; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------- Firebase Account, Pairing & Connected Devices ---------- */
+.acct-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.acct-badge {
+  width: 38px; height: 38px; border-radius: 11px; flex: none; display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff;
+  box-shadow: 0 6px 20px rgba(255, 77, 90, 0.32);
+}
+.acct-badge svg { width: 21px; height: 21px; }
+.acct-head-text { flex: 1; min-width: 0; }
+.acct-head-text h3 { margin: 0 0 2px; font-size: 17px; }
+.acct-head-text .set-hint { margin: 0; }
+
+.acct-signin-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.btn-google {
+  background: #fff; color: #1f1f24; border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.28);
+}
+.btn-google:hover { background: #f0f0f5; box-shadow: 0 8px 28px rgba(255, 255, 255, 0.18); }
+.acct-note { margin: 10px 0 0; font-size: 12.5px; color: var(--faint); }
+.acct-revoked-note {
+  margin: 0 0 12px; padding: 10px 12px; border-radius: 11px; font-size: 13.5px;
+  background: rgba(255, 77, 90, 0.12); border: 1px solid rgba(255, 77, 90, 0.3); color: #ffd4d8;
+}
+
+.acct-user {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 14px;
+  border-radius: 14px; background: rgba(255, 255, 255, 0.035); border: 1px solid var(--line);
+}
+.acct-avatar {
+  width: 50px; height: 50px; border-radius: 50%; flex: none; overflow: hidden;
+  display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #fff; font-weight: 800; font-size: 20px;
+}
+.acct-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.acct-user-info { flex: 1; min-width: 180px; }
+.acct-user-name { font-weight: 700; font-size: 16px; line-height: 1.25; }
+.acct-user-email { color: var(--muted); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-sync-line { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 5px; font-size: 13px; color: #d6d6e0; }
+.acct-dot {
+  width: 8px; height: 8px; border-radius: 50%; flex: none;
+  background: var(--good); box-shadow: 0 0 8px rgba(61, 220, 132, 0.6);
+}
+.acct-dot.syncing { background: var(--accent-2); box-shadow: 0 0 8px rgba(255, 179, 71, 0.6); animation: acctPulse 1s ease-in-out infinite; }
+.acct-dot.warn { background: var(--accent); box-shadow: 0 0 8px rgba(255, 77, 90, 0.6); }
+.acct-dot.off { background: var(--faint); box-shadow: none; }
+@keyframes acctPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.8); } }
+.acct-chip {
+  font-size: 11.5px; font-weight: 700; padding: 1px 7px; border-radius: 6px;
+  background: rgba(255, 255, 255, 0.1); color: #e2e2ec;
+}
+.acct-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.acct-signout-btn { color: #f3b5bb; }
+.acct-signout-btn:hover { background: rgba(255, 77, 90, 0.16); color: #fff; }
+
+.acct-approve-box {
+  margin-top: 12px; padding: 14px; border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 179, 71, 0.25);
+}
+.acct-approve-head { margin-bottom: 10px; }
+.acct-approve-head label { font-weight: 700; font-size: 14.5px; }
+.acct-code-input {
+  font-family: ui-monospace, 'Cascadia Mono', 'Courier New', monospace;
+  font-weight: 800; font-size: 18px; letter-spacing: 0.24em; text-transform: uppercase;
+  text-align: center; max-width: 220px;
+}
+
+.acct-devices { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.acct-devices-head {
+  display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; color: #dcdce6; margin-bottom: 8px;
+}
+.acct-devices-count {
+  font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 999px;
+  background: var(--surface-2); color: var(--muted);
+}
+.acct-devices-list { display: flex; flex-direction: column; gap: 6px; }
+.acct-device-row {
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line);
+}
+.acct-device-row .grow { flex: 1; min-width: 0; }
+.acct-device-icon {
+  width: 34px; height: 34px; border-radius: 9px; flex: none; display: grid; place-items: center;
+  background: var(--surface-2); color: #e6e6f0;
+}
+.acct-device-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; font-size: 14.5px; }
+.acct-this-device {
+  font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+  background: rgba(61, 220, 132, 0.16); color: var(--good);
+}
+.acct-device-sub { font-size: 12px; color: var(--muted); }
+.acct-remove-dev { flex: none; gap: 6px; }
+
+/* Pairing code + QR display */
+.acct-pair-box {
+  padding: 16px; border-radius: 16px;
+  background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.acct-pair-box.compact { padding: 14px; }
+.acct-pair-loading { display: flex; align-items: center; gap: 12px; color: var(--muted); padding: 8px 0; }
+.acct-pair-error { display: flex; flex-direction: column; gap: 12px; }
+.acct-pair-grid { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
+.acct-pair-qr-col { flex: none; }
+.acct-qr-frame {
+  border-radius: 14px; overflow: hidden; background: #fff;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.acct-qr-frame svg { display: block; width: 100%; height: 100%; }
+.acct-pair-info-col { flex: 1; min-width: 220px; }
+.acct-pair-label { font-size: 13px; color: var(--muted); font-weight: 600; margin-bottom: 4px; }
+.acct-pair-code {
+  font-family: ui-monospace, 'Cascadia Mono', 'Courier New', monospace;
+  font-size: clamp(30px, 4.5vw, 44px); font-weight: 900; letter-spacing: 0.16em; line-height: 1.1;
+  color: #fff; margin: 4px 0 10px; user-select: all;
+}
+.acct-pair-code.expired { opacity: 0.4; text-decoration: line-through; }
+.acct-pair-steps { margin: 0 0 10px; font-size: 13.5px; color: #d6d6e0; line-height: 1.5; }
+.acct-pair-meta { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+.acct-expired-tag { color: var(--accent); font-weight: 700; }
+
+/* Dedicated /#/pair page */
+.pair-page { display: grid; place-items: center; min-height: calc(100vh - 80px); }
+.pair-card { width: min(460px, 100%); text-align: center; padding: 28px 24px; }
+.pair-title { margin: 0 0 14px; font-size: clamp(22px, 3vw, 28px); font-weight: 800; }
+.pair-signin, .pair-form, .pair-done { display: flex; flex-direction: column; align-items: center; }
+.pair-code-pill {
+  font-family: ui-monospace, 'Cascadia Mono', 'Courier New', monospace;
+  font-size: 32px; font-weight: 900; letter-spacing: 0.18em;
+  padding: 10px 22px; border-radius: 14px; background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--line); margin: 4px 0 18px;
+}
+.pair-label { font-weight: 600; font-size: 14px; margin-bottom: 8px; }
+.pair-big-input { width: 100%; max-width: 260px; height: 52px; font-size: 24px; }
+.pair-preview-device {
+  display: inline-flex; align-items: center; gap: 8px; margin-top: 12px;
+  padding: 8px 14px; border-radius: 10px; background: rgba(61, 220, 132, 0.12); color: #e2ffe9; font-size: 14px;
+}
+.pair-done-icon {
+  width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(61, 220, 132, 0.18); color: var(--good); margin-bottom: 10px;
+}
+.pair-done h2 { margin: 0 0 4px; font-size: 20px; }
+
+/* First-run phone/TV pairing prompt modal */
+.acct-prompt-backdrop {
+  position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; padding: 20px;
+  background: rgba(5, 5, 10, 0.78); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+}
+.acct-prompt-card {
+  position: relative; width: min(560px, 100%); max-height: 92vh; overflow-y: auto;
+  padding: 26px 24px; border-radius: 22px;
+  background: radial-gradient(ellipse at top right, rgba(255, 77, 90, 0.16), transparent 60%), rgba(18, 18, 28, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+}
+.acct-prompt-close { position: absolute; top: 12px; inset-inline-end: 12px; }
+.acct-prompt-title { margin: 0 0 6px; font-size: clamp(20px, 2.6vw, 26px); font-weight: 800; padding-inline-end: 36px; }
+.acct-prompt-desc { margin: 0 0 18px; color: var(--muted); font-size: 14.5px; line-height: 1.55; }
+.acct-prompt-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+
+/* TV focus & readability for pairing UI */
+.tv .acct-pair-code { font-size: 52px; letter-spacing: 0.22em; }
+.tv .acct-prompt-card { width: min(680px, 92vw); padding: 32px; }
+.tv .acct-device-row button:focus,
+.tv .acct-actions button:focus,
+.tv .acct-signin-actions button:focus,
+.tv .acct-prompt-actions button:focus { outline: 3px solid #fff; outline-offset: 4px; }
+
+@media (max-width: 760px) {
+  .acct-user { gap: 10px; padding: 12px; }
+  .acct-user-info { min-width: 0; }
+  .acct-actions { width: 100%; }
+  .acct-actions .btn { flex: 1 1 110px; justify-content: center; }
+  .acct-signin-actions .btn { width: 100%; justify-content: center; }
+  .acct-pair-grid { flex-direction: column; align-items: center; text-align: center; }
+  .acct-pair-info-col { width: 100%; min-width: 0; }
+  .acct-code-input { max-width: 100%; width: 100%; }
+  .acct-device-row { flex-wrap: wrap; }
+  .acct-prompt-card { padding: 20px 16px; border-radius: 18px; }
+  .acct-prompt-actions .btn { width: 100%; justify-content: center; }
+}

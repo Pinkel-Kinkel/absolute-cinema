@@ -8,12 +8,17 @@ import { getStreams, getSubtitles } from '../api/addons';
 import { useSeasonArt } from '../api/seasonArt';
 import {
   debridPlaceholderKind, isDebridPlaceholder, isDebridPlaceholderUrl,
-  isUndecodableCodec, likelyUnsupportedAudio, nextSource, parseStream, rankStreams,
-  shouldTranscodeVideoToH264, type AudioContainerHint, type VideoProbeInfo,
+  isHardVideoProbe, isUndecodableCodec, likelyUnsupportedAudio,
+  nextSource, parseStream, rankStreams, shouldTranscodeVideoToH264,
+  type AudioContainerHint, type VideoProbeInfo,
 } from '../lib/streams';
 import {
-  badStreams, checkPlayable, demoteBad, evaluateSilence, hasEmbeddedEngSub,
-  judgeProbe, markBad, nextBetter, type ProbeLike, type SilenceWindow,
+  badStreams, beginRemuxClock, checkPlayable, chooseBestProbedCandidate, demoteBad,
+  evaluateSilence, formatQualityBadge, hasCueDurationMismatch, hasEmbeddedEngSub,
+  judgeProbe, markBad, nextBetter, nextSmoothSource, pickProbeCandidates, readSyncOffset,
+  releaseFilename, scoreSubtitlesForRelease, settleRemuxClock, streamReleaseId,
+  SYNC_RELEASE_META_KEY, syncStorageKey, writeSyncOffset,
+  type ProbeLike, type ProbedCandidate, type RemuxClock, type SilenceWindow,
 } from '../lib/failover';
 import { align, applyAlignment, worthApplying } from '../lib/subsync';
 import {
@@ -64,6 +69,12 @@ interface ProbeAudio {
   codec?: string;
   default?: boolean;
 }
+
+type ProbeData = Omit<ProbeLike, 'video' | 'audio' | 'subtitles'> & {
+  video?: VideoProbeInfo;
+  audio?: ProbeAudio[];
+  subtitles?: { index: number; lang?: string; title?: string; codec?: string; forced?: boolean; hearing_impaired?: boolean }[];
+};
 
 interface RemuxState {
   active: boolean;
@@ -276,15 +287,16 @@ function formatCueHtml(text: string) {
     .replace(/&lt;\/?[a-z][^&]*?&gt;|\{\\[^}]*\}/gi, '');
 }
 
-/** Cue-boundary timers: no per-frame work and no Player renders. */
+/** Cue-boundary timers + timeupdate safety sync: no per-frame work and zero Player renders. */
 const SubtitleOverlay = memo(function SubtitleOverlay({
-  videoRef, cues, offset, rtl, playing, getTime, onDragChange,
+  videoRef, cues, offset, rtl, playing, remuxGen, getTime, onDragChange,
 }: {
   videoRef: RefObject<HTMLVideoElement>;
   cues: Cue[];
   offset: number;
   rtl: boolean;
   playing: boolean;
+  remuxGen: number;
   getTime: () => number;
   onDragChange: (active: boolean) => void;
 }) {
@@ -293,6 +305,10 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ y: number; pos: number; height: number; pointer: number } | null>(null);
   const lastRef = useRef('');
+  const boundaries = useMemo(
+    () => [...new Set(cues.flatMap((c) => [c.s, c.e]))].sort((a, b) => a - b),
+    [cues],
+  );
 
   useEffect(() => {
     const el = videoRef.current;
@@ -303,7 +319,6 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
     }
 
     let timer: ReturnType<typeof setTimeout>;
-    const boundaries = [...new Set(cues.flatMap((c) => [c.s, c.e]))].sort((a, b) => a - b);
     const update = () => {
       clearTimeout(timer);
       const now = getTime() - offset;
@@ -319,15 +334,15 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
       }
     };
 
-    // Always evaluate immediately (covers paused seeks, sync nudges, and new cue loads).
+    // Always evaluate immediately (covers remux origin settle, paused seeks, sync nudges, and new cue loads).
     update();
-    const events = ['seeked', 'playing', 'pause', 'waiting', 'ratechange', 'loadedmetadata'];
+    const events = ['seeked', 'playing', 'canplay', 'pause', 'waiting', 'ratechange', 'loadedmetadata', 'timeupdate'];
     events.forEach((event) => el.addEventListener(event, update));
     return () => {
       clearTimeout(timer);
       events.forEach((event) => el.removeEventListener(event, update));
     };
-  }, [videoRef, cues, offset, playing, getTime]);
+  }, [videoRef, cues, boundaries, offset, playing, remuxGen, getTime]);
 
   if (!cueText && !dragging) return null;
   return (
@@ -633,6 +648,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const h264EncoderRef = useRef<string | null>(null);
   const videoNeedsH264Ref = useRef(false);
   const dropWindowRef = useRef<FrameDropWindow | null>(null);
+  const probeCacheRef = useRef<Map<string, ProbeData>>(new Map());
+  const preprobedCheckedRef = useRef<string | null>(null);
+  const [probedVideo, setProbedVideo] = useState<VideoProbeInfo | null>(null);
+  const [decodedVideo, setDecodedVideo] = useState<{ width: number; height: number } | null>(null);
+  const [videoTranscoded, setVideoTranscoded] = useState(false);
 
   const [playing, setPlaying] = useState(false);
   const [waiting, setWaiting] = useState(true);
@@ -673,14 +693,27 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   const [subTracks, setSubTracks] = useState<SubtitleTrack[] | null>(null);
   const [embeddedSubs, setEmbeddedSubs] = useState<SubtitleTrack[]>([]);
+  const currentReleaseId = useMemo(() => streamReleaseId(current), [current]);
+  const currentReleaseName = useMemo(() => releaseFilename(current), [current]);
+  const scoredOnlineSubs = useMemo(
+    () => (subTracks
+      ? scoreSubtitlesForRelease(subTracks, {
+          releaseName: currentReleaseName,
+          fps: probedVideo?.fps,
+          quality: current?.quality,
+        })
+      : null),
+    [subTracks, currentReleaseName, probedVideo?.fps, current?.quality],
+  );
   const allSubTracks = useMemo(() => {
-    const raw = subTracks ? [...embeddedSubs, ...subTracks] : embeddedSubs.length ? embeddedSubs : null;
+    const raw = scoredOnlineSubs ? [...embeddedSubs, ...scoredOnlineSubs] : embeddedSubs.length ? embeddedSubs : null;
     return raw ? raw.filter((s) => s.lang === 'heb' || s.lang === 'eng') : null;
-  }, [subTracks, embeddedSubs]);
+  }, [scoredOnlineSubs, embeddedSubs]);
   const allSubTracksRef = useRef(allSubTracks);
   allSubTracksRef.current = allSubTracks;
   const [subSel, setSubSel] = useState<SubtitleTrack | null>(null);
-  const manualSub = useRef<{ key: string; lang: string } | null>(null);
+  const manualSub = useRef<{ key: string; lang: string; trackId?: string } | null>(null);
+  const sessionSubLangRef = useRef<string | null>(null);
   const [subRetry, setSubRetry] = useState(0);
   const failedSubsRef = useRef<Set<string>>(new Set());
   const sparseSubsRef = useRef<Set<string>>(new Set());
@@ -706,7 +739,26 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const embeddedCuesCacheRef = useRef<Map<string, Cue[]>>(new Map());
   const subSelRef = useRef<SubtitleTrack | null>(null);
   subSelRef.current = subSel;
-  const [offset, setOffset] = useState(() => Number(localStorage.getItem('marquee-sync-' + videoId) || 0));
+  const [offset, setOffsetState] = useState(0);
+  useEffect(() => {
+    const raw = localStorage.getItem(syncStorageKey(videoId));
+    const metaRaw = localStorage.getItem(SYNC_RELEASE_META_KEY);
+    setOffsetState(readSyncOffset(raw, currentReleaseId || undefined, metaRaw, videoId));
+  }, [videoId, currentReleaseId]);
+  const setOffset = useCallback((nextOrFn: number | ((prev: number) => number)) => {
+    setOffsetState((prev) => {
+      const rawNext = typeof nextOrFn === 'function' ? nextOrFn(prev) : nextOrFn;
+      const next = Number.isFinite(rawNext) ? Math.round(rawNext * 100) / 100 : 0;
+      try {
+        const key = syncStorageKey(videoId);
+        const { value, metaRaw } = writeSyncOffset(localStorage.getItem(SYNC_RELEASE_META_KEY), videoId, currentReleaseId, next);
+        localStorage.setItem(SYNC_RELEASE_META_KEY, metaRaw);
+        if (next === 0) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      } catch { /* storage full */ }
+      return next;
+    });
+  }, [videoId, currentReleaseId]);
 
   const [hlsLevels, setHlsLevels] = useState<{ height: number; i: number }[]>([]);
   const [hlsLevel, setHlsLevel] = useState(-1);
@@ -911,6 +963,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     playedRangesRef.current = [];
     probedDurRef.current = 0;
     knownDurRef.current = 0;
+    probeCacheRef.current.clear();
+    preprobedCheckedRef.current = null;
+    sessionSubLangRef.current = null;
+    setProbedVideo(null);
+    setDecodedVideo(null);
+    setVideoTranscoded(false);
     clearTimeout(debridTimerRef.current);
     debridSleepingRef.current = false;
     debridCandidateRef.current = null;
@@ -926,16 +984,51 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     setFilmOpen(false);
   }, [videoId]);
 
+  const probeStreamOnce = useCallback(async (
+    absUrl: string,
+    parentSignal: AbortSignal,
+    timeoutMs: number,
+  ): Promise<{ data: ProbeData | null; unavailable?: boolean }> => {
+    const cached = probeCacheRef.current.get(absUrl);
+    if (cached) return { data: cached };
+    const reqCtrl = new AbortController();
+    const onCancel = () => reqCtrl.abort();
+    parentSignal.addEventListener('abort', onCancel, { once: true });
+    const timer = setTimeout(() => reqCtrl.abort(), timeoutMs);
+    try {
+      const r = await fetch(`./api/probe?url=${encodeURIComponent(absUrl)}`, { signal: reqCtrl.signal });
+      if (parentSignal.aborted) return { data: null };
+      if (r.status === 501) return { data: null, unavailable: true };
+      if (!r.ok) return { data: null };
+      const j = (await r.json()) as ProbeData;
+      if (j && !j.placeholder && (!j.duration || j.duration >= 120)) {
+        if (probeCacheRef.current.size > 30) {
+          const oldest = probeCacheRef.current.keys().next().value;
+          if (oldest) probeCacheRef.current.delete(oldest);
+        }
+        probeCacheRef.current.set(absUrl, j);
+      }
+      return { data: j };
+    } catch {
+      return { data: null };
+    } finally {
+      clearTimeout(timer);
+      parentSignal.removeEventListener('abort', onCancel);
+    }
+  }, []);
+
   // ---------- streams ----------
   useEffect(() => {
     if (!meta) return;
     let live = true;
+    const pickCtrl = new AbortController();
     clearTimeout(debridTimerRef.current);
     debridSleepingRef.current = false;
     debridCandidateRef.current = null;
     debridSinceRef.current = 0;
     placeholderHitRef.current = false;
     failedUrlsRef.current = [];
+    preprobedCheckedRef.current = null;
     setDebridPreparing(false);
     setSourcesOpen(false);
     setStreams(null); setCurrent(null); setFatal(false);
@@ -951,12 +1044,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         setStreams([s]);
         setCurrent(s);
       })();
-      return () => { live = false; };
+      return () => { live = false; pickCtrl.abort(); };
     }
     Promise.all([
       getStreams(type, videoId, { originalLang: meta.originalLanguage, anime }),
       checkFfmpegInfo(),
-    ]).then(([r, ffInfo]) => {
+    ]).then(async ([r, ffInfo]) => {
       if (!live) return;
       const hasFfmpeg = ffInfo.ok;
       ffmpegOkRef.current = hasFfmpeg;
@@ -967,15 +1060,100 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const playable = demoteBad(rankStreams(r.streams.filter((s) => s.url), rankOpts(hasFfmpeg)), badStreams(id));
       setStreams(playable);
       const picked = takePick(videoId);
-      const first = picked && picked.url ? playable.find((s) => s.url === picked.url) || picked : playable[0];
-      manualUrlRef.current = picked && picked.url ? picked.url : null;
-      if (first) setCurrent(first);
+      if (picked && picked.url) {
+        const first = playable.find((s) => s.url === picked.url) || picked;
+        manualUrlRef.current = picked.url;
+        setCurrent(first);
+        return;
+      }
+      manualUrlRef.current = null;
+      const first = playable[0];
+      if (!first) return;
+      if (!hasFfmpeg || first.isHls || first.magnet || playable.length < 2) {
+        setCurrent(first);
+        return;
+      }
+      // On PC: probe top 2-3 candidates in parallel so an HEVC/10-bit/AV1 top choice yields to a smooth H.264 8-bit copy
+      // at the same or higher resolution before playback starts. Fast-exits with 0 extra latency when #0 is already smooth H.264.
+      const candidates = pickProbeCandidates(playable, { badKeys: badStreams(id), max: 3 });
+      if (candidates.length < 2) {
+        setCurrent(first);
+        return;
+      }
+      const wantLang = anime ? seriesAudio(id) : (type === 'series' ? seriesAudioLang(id) : undefined);
+      const checkOpts = {
+        ...judgeOptsRef.current,
+        expectedRuntimeSec: metaRuntimeRef.current,
+        wantAudioLang: wantLang,
+        targetQuality: first.quality || targetQuality.current,
+      };
+      const parCtrl = new AbortController();
+      const abortPar = () => parCtrl.abort();
+      pickCtrl.signal.addEventListener('abort', abortPar, { once: true });
+      try {
+        const results: ProbedCandidate[] = candidates.map((stream) => ({ stream, probe: null }));
+        const settled = candidates.map(() => false);
+        let fastWin: StreamInfo | null = null;
+        await new Promise<void>((resolve) => {
+          let remaining = candidates.length;
+          const finish = (win?: StreamInfo) => {
+            if (fastWin) return;
+            if (win) fastWin = win;
+            parCtrl.abort();
+            resolve();
+          };
+          candidates.forEach((cand, idx) => {
+            const abs = new URL(cand.url!, location.href).href;
+            probeStreamOnce(abs, parCtrl.signal, cand.torrentId ? 12000 : 8000).then(({ data, unavailable }) => {
+              if (!live || fastWin) return;
+              if (unavailable) {
+                ffmpegOkRef.current = false;
+                h264EncoderRef.current = null;
+                setFfmpegOk(false);
+                finish(first);
+                return;
+              }
+              results[idx] = { stream: cand, probe: data };
+              settled[idx] = true;
+              // As soon as a prefix 0..k has all settled and contains a playable smooth H.264 8-bit winner, start immediately.
+              let settledPrefix = 0;
+              while (settledPrefix < settled.length && settled[settledPrefix]) settledPrefix++;
+              if (settledPrefix > 0) {
+                const bestSoFar = chooseBestProbedCandidate(results.slice(0, settledPrefix), checkOpts);
+                if (bestSoFar && bestSoFar.smooth) {
+                  finish(bestSoFar.stream);
+                  return;
+                }
+              }
+              if (--remaining <= 0) resolve();
+            });
+          });
+        });
+        if (!live) return;
+        const chosen = fastWin || chooseBestProbedCandidate(results, checkOpts)?.stream || first;
+        for (const item of results) {
+          if (item.stream.url === chosen.url || !item.probe || item.probe.placeholder) continue;
+          const isPh = isDebridPlaceholder({
+            duration: item.probe.duration,
+            expectedRuntimeSec: metaRuntimeRef.current,
+            url: item.probe.finalUrl || item.stream.url,
+          });
+          if (isPh) continue;
+          if (judgeProbe(item.probe, { ...judgeOptsRef.current, expectedRuntimeSec: metaRuntimeRef.current })) {
+            markBad(id, item.stream);
+          }
+        }
+        if (chosen.url) preprobedCheckedRef.current = chosen.url;
+        setCurrent(chosen);
+      } finally {
+        pickCtrl.signal.removeEventListener('abort', abortPar);
+      }
     }).catch(() => live && setStreams([]));
     // resume point
     const h = getState().history[id];
     const v = h?.videos[videoId];
     startAt.current = v && !v.finished && v.position > 30 ? v.position - 3 : 0;
-    return () => { live = false; };
+    return () => { live = false; pickCtrl.abort(); };
   }, [meta, videoId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------- remux helpers ----------
@@ -997,16 +1175,18 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     silentWindowRef.current = null;
     if (silentStageRef.current !== 'done') silentStageRef.current = 'remux';
     const duration = probedDurRef.current || knownDurRef.current;
-    const tStart = Math.floor(playbackTime(startSec, 0, null, duration ? Math.max(0, duration - 0.1) : 0));
+    const clock = beginRemuxClock(startSec, duration);
+    const tStart = clock.requestedStart;
     const resume = forceResume ? true : (sourcePending.current !== null ? resumeAfterLoad.current : !el.paused);
     const useH264 = videoH264 || videoNeedsH264Ref.current;
     const absUrl = new URL(sourceUrl, location.href).href;
     const remuxUrl = `./api/remux?url=${encodeURIComponent(absUrl)}&a=${audioIdx}&t=${tStart}${useH264 ? '&v=h264' : ''}`;
     remuxRef.current = { active: true, url: absUrl, audioIdx, start: tStart, reason, prevAudioIdx, videoH264: useH264 };
-    remuxStartRef.current = tStart;
-    sourcePending.current = tStart;
+    remuxStartRef.current = clock.shift;
+    sourcePending.current = clock.pending;
     resumeAfterLoad.current = resume;
-    remuxNeedsStart.current = true;
+    remuxNeedsStart.current = clock.needsSettle;
+    setVideoTranscoded(useH264);
     setRemuxGen((n) => n + 1);
     setWaiting(true);
     setAudioTrack(audioIdx);
@@ -1029,6 +1209,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     remuxRef.current = { active: false, url: '', audioIdx: targetIdx, start: 0, reason: 'none', prevAudioIdx: targetIdx, videoH264: false };
     remuxStartRef.current = 0;
     remuxNeedsStart.current = false;
+    setVideoTranscoded(false);
     setRemuxGen((n) => n + 1);
     startAt.current = Math.max(0, startSec);
     sourcePending.current = startAt.current;
@@ -1191,6 +1372,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (!failedUrlsRef.current.includes(source.url)) failedUrlsRef.current = [...failedUrlsRef.current, source.url];
     const next = nextBetter(source, streams, failedUrlsRef.current, badStreams(id), opts);
     if (!next) return false;
+    const at = getRealTime();
+    if (at > 1) startAt.current = at;
     autoSwitchRef.current += 1;
     toast(t('switchingSource'));
     setCurrent(next);
@@ -1232,6 +1415,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     probeAudioCountRef.current = -1;
     probingRef.current = false;
     setProbing(false);
+    setProbedVideo(null);
+    setDecodedVideo(null);
+    setVideoTranscoded(false);
     silentStageRef.current = 'direct';
     silentWindowRef.current = null;
     videoNeedsH264Ref.current = false;
@@ -1248,10 +1434,30 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const wantSeriesLang = anime ? seriesAudio(id) : (type === 'series' ? seriesAudioLang(id) : undefined);
 
     const attachDirect = (sourceUrl: string) => {
+      if (keepTime > 0) {
+        sourcePending.current = keepTime;
+        resumeAfterLoad.current = true;
+      }
       el.src = sourceUrl;
       el.currentTime = keepTime;
       el.playbackRate = rateRef.current;
       el.play().catch(() => {});
+    };
+
+    const trySmoothAlternativeBeforePlay = (): boolean => {
+      if (direct || !streams || !current.url || manualUrlRef.current === current.url) return false;
+      if (preprobedCheckedRef.current === current.url || autoSwitchRef.current >= 5) return false;
+      const alt = nextSmoothSource(current, streams, failedUrlsRef.current, badStreams(id), {
+        knownProbes: probeCacheRef.current,
+        judgeOpts: { ...judgeOptsRef.current, expectedRuntimeSec: metaRuntimeRef.current },
+        allowUncachedRd: false,
+      });
+      if (!alt) return false;
+      if (!failedUrlsRef.current.includes(current.url)) failedUrlsRef.current = [...failedUrlsRef.current, current.url];
+      autoSwitchRef.current += 1;
+      startAt.current = keepTime;
+      setCurrent(alt);
+      return true;
     };
 
     const attachNonHls = (sourceUrl: string) => {
@@ -1269,7 +1475,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           return;
         }
 
-        // PC (ffmpeg available): always /api/probe first before starting playback.
+        // PC (ffmpeg available): always /api/probe first before starting playback (reuses pre-play probe cache when present).
         probingRef.current = true;
         setProbing(true);
         setLoadP((x) => Math.max(x, 0.35));
@@ -1286,6 +1492,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           });
           if (cancelled) return;
           if (upfrontH264) {
+            if (trySmoothAlternativeBeforePlay()) return;
             videoNeedsH264Ref.current = true;
             startRemux(absUrl, 0, keepTime, 'video', 0, true, true);
           } else if (hasFfmpeg && likelyUnsupportedAudio(current)) {
@@ -1297,33 +1504,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         };
 
         const probeTimeoutMs = current.torrentId ? 20000 : 12000;
-        const reqCtrl = new AbortController();
-        const onCancel = () => reqCtrl.abort();
-        probeCtrl.signal.addEventListener('abort', onCancel, { once: true });
-        const timer = setTimeout(() => reqCtrl.abort(), probeTimeoutMs);
-        let j: (Omit<ProbeLike, 'video' | 'audio' | 'subtitles'> & {
-          video?: VideoProbeInfo;
-          audio?: ProbeAudio[];
-          subtitles?: { index: number; lang?: string; title?: string; codec?: string; forced?: boolean; hearing_impaired?: boolean }[];
-        }) | null = null;
-        try {
-          const r = await fetch(`./api/probe?url=${encodeURIComponent(absUrl)}`, { signal: reqCtrl.signal });
-          if (cancelled) return;
-          if (r.status === 501) {
-            ffmpegOkRef.current = false;
-            h264EncoderRef.current = null;
-            setFfmpegOk(false);
-            await finishFallback(false, null);
-            return;
-          }
-          if (r.ok) j = await r.json();
-        } catch {
-          /* probe unavailable or timed out: fall back to direct / filename-hinted remux + silence detector */
-        } finally {
-          clearTimeout(timer);
-          probeCtrl.signal.removeEventListener('abort', onCancel);
-        }
+        const { data: j, unavailable } = await probeStreamOnce(absUrl, probeCtrl.signal, probeTimeoutMs);
         if (cancelled) return;
+        if (unavailable) {
+          ffmpegOkRef.current = false;
+          h264EncoderRef.current = null;
+          setFfmpegOk(false);
+          await finishFallback(false, null);
+          return;
+        }
         if (!j) {
           await finishFallback(ff.ok, ff.h264Encoder);
           return;
@@ -1378,6 +1567,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           return;
         }
 
+        // Prevent stutter/transcode: if this copy probed as HEVC/AV1/10-bit and an untried good H.264 copy exists, switch first.
+        if (isHardVideoProbe(j.video, current) && trySmoothAlternativeBeforePlay()) {
+          probingRef.current = false;
+          setProbing(false);
+          return;
+        }
+
+        setProbedVideo(j.video || null);
         probeContainerRef.current = {
           container: j.container,
           format: j.format,
@@ -1688,7 +1885,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         } catch { /* no hash: subtitles by title/id */ }
       }
       if (!live) return;
-      const fn = current.filename || englishTitle || undefined;
+      const fn = releaseFilename(current) || englishTitle || undefined;
       const jobs: Promise<SubtitleTrack[]>[] = [
         getSubtitles(type, imdbVideoId, { hash, size, filename: fn }).catch(() => [] as SubtitleTrack[]),
       ];
@@ -1825,7 +2022,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   subAudioLangRef.current = subAudioLang;
 
   const chooseSub = useCallback((s: SubtitleTrack | null) => {
-    manualSub.current = { key: current?.url || '', lang: s?.lang || 'off' };
+    manualSub.current = { key: current?.url || '', lang: s?.lang || 'off', trackId: s?.id };
+    sessionSubLangRef.current = s?.lang || 'off';
     setSubErr(null);
     autoFallbackCountRef.current = 0;
     if (s) {
@@ -1844,12 +2042,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const autoSubKey = useRef('');
   useEffect(() => {
     if (!allSubTracks) return;
-    const key = (current?.url || '') + '|' + subAudioLang + '|' + (subTracks !== null ? '1' : '0') + '|' + allSubTracks.map((s) => s.id).join(',');
+    const key = (current?.url || '') + '|' + subAudioLang + '|' + (subTracks !== null ? '1' : '0')
+      + '|' + (probedVideo?.fps || 0) + '|' + allSubTracks.map((s) => `${s.id}:${s.score}`).join(',');
     if (autoSubKey.current === key) return;
     autoSubKey.current = key;
     autoFallbackCountRef.current = 0;
     const usable = allSubTracks.filter((s) => !failedSubsRef.current.has(s.id) && !sparseSubsRef.current.has(s.id));
-    const manualLang = manualSub.current && manualSub.current.key === current?.url ? manualSub.current.lang : undefined;
+    const sameStreamManual = manualSub.current && manualSub.current.key === current?.url;
+    const manualLang = sameStreamManual ? manualSub.current!.lang : (sessionSubLangRef.current || undefined);
     const saved = anime && (audioLang === 'ja' || audioLang === 'en') ? getState().seriesPrefs[id]?.subs?.[audioLang] : undefined;
     const picked = pickImmediateSub(usable, {
       audio: subAudioLang,
@@ -1861,8 +2061,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       allowEmbedded: subTracks !== null,
     });
     const cur = subSelRef.current;
-    // Keep already-working online subtitles in the same language instead of flickering when more tracks arrive.
+    // Never abort/refetch the exact same subtitle track when score metadata refreshes.
+    if (cur && picked && cur.id === picked.id && cur.url === picked.url) return;
+    // Keep already-working online subtitles in the same language UNLESS a materially better release-matched or hash-synced track arrived.
+    const curLatest = cur ? allSubTracks.find((x) => x.id === cur.id) || cur : null;
+    const pickedMuchBetter = !!picked && !!curLatest && !sameStreamManual
+      && ((picked.synced && !curLatest.synced) || picked.score >= curLatest.score + 20);
     if (cur && picked && !cur.embedded && !picked.embedded && cur.lang === picked.lang
+      && !pickedMuchBetter
       && cueLanguage.current === cur.lang && !failedSubsRef.current.has(cur.id) && !sparseSubsRef.current.has(cur.id)) {
       return;
     }
@@ -1873,7 +2079,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       return;
     }
     if (picked || subTracks !== null) setSubSel(picked);
-  }, [allSubTracks, subTracks, audioLang, subAudioLang]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [allSubTracks, subTracks, audioLang, subAudioLang, probedVideo?.fps]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Background embedded extraction: ONLY when embedded is a better match (dub case, or embedded Hebrew when online lacked Hebrew).
   useEffect(() => {
@@ -1967,7 +2173,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     run.then(async (mine) => {
       if (!live) return;
       const effDur = getEffDuration();
-      if (subSel.id !== 'local' && isSparseSub(mine.length, effDur)) {
+      const sparseOrDurationBad = subSel.id !== 'local'
+        && (isSparseSub(mine.length, effDur) || (!subSel.synced && hasCueDurationMismatch(mine, effDur)));
+      if (sparseOrDurationBad) {
         const remaining = orderSubs(
           (allSubTracksRef.current || []).filter(
             (x) => x.lang === subSel.lang && x.id !== subSel.id && !failedSubsRef.current.has(x.id) && !sparseSubsRef.current.has(x.id),
@@ -1977,10 +2185,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         const nextFull = remaining.find((x) => !isSignsSub(x));
         if (nextFull && autoFallbackCountRef.current < 5) {
           sparseSubsRef.current.add(subSel.id);
-          if (subSel.embedded) {
-            setEmbeddedSubs((list) => list.map((x) => (x.id === subSel.id ? { ...x, forced: true } : x)));
-          } else {
-            setSubTracks((list) => (list ? list.map((x) => (x.id === subSel.id ? { ...x, forced: true } : x)) : list));
+          if (isSparseSub(mine.length, effDur)) {
+            if (subSel.embedded) {
+              setEmbeddedSubs((list) => list.map((x) => (x.id === subSel.id ? { ...x, forced: true } : x)));
+            } else {
+              setSubTracks((list) => (list ? list.map((x) => (x.id === subSel.id ? { ...x, forced: true } : x)) : list));
+            }
           }
           autoFallbackCountRef.current++;
           setSubSel({ ...nextFull });
@@ -1993,9 +2203,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       cueLanguage.current = subSel.lang;
       setCues(mine);
       if (subSel.synced) return;
-      const ref = (allSubTracksRef.current || []).find((x) => !x.embedded && x.synced && !isSignsSub(x) && x.id !== subSel.id && !failedSubsRef.current.has(x.id) && !sparseSubsRef.current.has(x.id));
-      if (!ref) return;
-      const refCues = await loadOnline(ref).catch(() => [] as Cue[]);
+      const onlineRef = (allSubTracksRef.current || []).find((x) => !x.embedded && x.synced && !isSignsSub(x) && x.id !== subSel.id && !failedSubsRef.current.has(x.id) && !sparseSubsRef.current.has(x.id));
+      let refCues: Cue[] = [];
+      if (onlineRef) {
+        refCues = await loadOnline(onlineRef).catch(() => [] as Cue[]);
+      } else {
+        const cachedEmb = (allSubTracksRef.current || []).find((x) => x.embedded && !isSignsSub(x) && x.id !== subSel.id && embeddedCuesCacheRef.current.has(x.url));
+        if (cachedEmb) refCues = embeddedCuesCacheRef.current.get(cachedEmb.url) || [];
+      }
       if (!live || !refCues.length) return;
       const a = align(mine, refCues);
       if (worthApplying(a, mine, refCues)) {
@@ -2022,8 +2237,6 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
     return () => { live = false; abort.abort(); };
   }, [subSel, subRetry]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => { localStorage.setItem('marquee-sync-' + videoId, String(offset)); }, [offset, videoId]);
 
   // ---------- progress ----------
   const save = useCallback(() => {
@@ -2326,9 +2539,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     }
   }, [current, audioTrack, getRealTime, startRemux, t]);
 
-  // Safety-net stutter detector: if direct play drops > 8% frames over 6 s while playing, switch to H.264 remux.
+  // Safety-net stutter detector: on > 8% dropped frames over 6 s, switch to the next good H.264 copy
+  // (keeping position); fall back to high-quality H.264 transcode only when no smooth copy exists.
   const checkFrameDrops = useCallback((el: HTMLVideoElement) => {
-    if (!current?.url || current.isHls || remuxRef.current.videoH264 || !ffmpegOkRef.current || !h264EncoderRef.current) return;
+    if (!current?.url || current.isHls || remuxRef.current.videoH264) return;
     if (el.paused || el.seeking || el.readyState < 3 || sourcePending.current !== null || document.visibilityState === 'hidden') {
       dropWindowRef.current = null;
       return;
@@ -2341,13 +2555,33 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       total: q.totalVideoFrames,
     });
     dropWindowRef.current = res.nextWindow;
-    if (res.trigger) {
-      videoNeedsH264Ref.current = true;
-      dropWindowRef.current = null;
-      const activeAudioIdx = remuxRef.current.active ? remuxRef.current.audioIdx : (audioTrack || 0);
-      startRemux(current.url, activeAudioIdx, getRealTime(), 'video', activeAudioIdx, true);
+    if (!res.trigger) return;
+    dropWindowRef.current = null;
+    const curPos = getRealTime();
+    const alt = !direct && streams && autoSwitchRef.current < 5
+      ? nextSmoothSource(current, streams, failedUrlsRef.current, badStreams(id), {
+          knownProbes: probeCacheRef.current,
+          judgeOpts: { ...judgeOptsRef.current, expectedRuntimeSec: metaRuntimeRef.current },
+          allowUncachedRd: false,
+        })
+      : null;
+    if (alt) {
+      capturePlayedRanges();
+      markBad(id, current);
+      if (!failedUrlsRef.current.includes(current.url)) failedUrlsRef.current = [...failedUrlsRef.current, current.url];
+      autoSwitchRef.current += 1;
+      manualUrlRef.current = null;
+      startAt.current = curPos > 1 ? curPos : startAt.current;
+      toast(t('switchingSmoother'));
+      setCurrent(alt);
+      return;
     }
-  }, [current?.url, current?.isHls, audioTrack, getRealTime, startRemux]);
+    if (ffmpegOkRef.current && h264EncoderRef.current) {
+      videoNeedsH264Ref.current = true;
+      const activeAudioIdx = remuxRef.current.active ? remuxRef.current.audioIdx : (audioTrack || 0);
+      startRemux(current.url, activeAudioIdx, curPos, 'video', activeAudioIdx, true);
+    }
+  }, [current, direct, streams, id, audioTrack, getRealTime, capturePlayedRanges, startRemux, t]);
 
   const title = pickAppTitle({
     lang,
@@ -2371,12 +2605,24 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   const settleRemux = (el: HTMLVideoElement) => {
     if (!remuxNeedsStart.current || !el.buffered.length) return;
-    // MP4 timestamps can start at a nonzero keyframe. Normalize that origin exactly once.
+    // MP4 timestamps can start at a nonzero keyframe. Normalize that origin exactly once and notify subtitles/HUD.
     const origin = el.buffered.start(0);
-    remuxStartRef.current = remuxRef.current.start - origin;
-    remuxNeedsStart.current = false;
-    sourcePending.current = null;
-    if (el.currentTime < origin) el.currentTime = origin + 0.001;
+    const end = el.buffered.end(0);
+    if (!Number.isFinite(origin) || !Number.isFinite(end) || end <= origin) return;
+    const curClock: RemuxClock = {
+      active: remuxRef.current.active,
+      requestedStart: remuxRef.current.start,
+      shift: remuxStartRef.current,
+      needsSettle: remuxNeedsStart.current,
+      pending: sourcePending.current,
+    };
+    const { clock: next, seekMediaTo, settled } = settleRemuxClock(curClock, origin, el.currentTime);
+    if (!settled) return;
+    remuxStartRef.current = next.shift;
+    remuxNeedsStart.current = next.needsSettle;
+    sourcePending.current = next.pending;
+    setRemuxGen((n) => n + 1);
+    if (seekMediaTo !== null) el.currentTime = seekMediaTo;
     if (resumeAfterLoad.current) el.play().catch(() => {});
   };
 
@@ -2455,20 +2701,28 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             handleDebridPlaceholder(current, el.currentSrc || current.url);
             return;
           }
+          if (el.videoWidth > 0 && el.videoHeight > 0) {
+            setDecodedVideo({ width: el.videoWidth, height: el.videoHeight });
+          }
+          if (remuxRef.current.active) settleRemux(el);
           bumpLoad(el);
           syncDur();
           refreshNativeAudio();
-          if (startAt.current && !hlsRef.current && !remuxRef.current.active && Math.abs(el.currentTime - startAt.current) > 2) {
-            el.currentTime = startAt.current;
-          }
           if (!remuxRef.current.active && sourcePending.current !== null) {
             el.currentTime = sourcePending.current;
             sourcePending.current = null;
+            startAt.current = 0;
+            setRemuxGen((n) => n + 1);
             if (resumeAfterLoad.current) el.play().catch(() => {});
+          } else if (startAt.current && !hlsRef.current && !remuxRef.current.active) {
+            if (Math.abs(el.currentTime - startAt.current) > 0.5) el.currentTime = startAt.current;
+            startAt.current = 0;
+            setRemuxGen((n) => n + 1);
           }
         }}
         onDurationChange={() => syncDur()}
         onTimeUpdate={(e) => {
+          if (remuxNeedsStart.current) settleRemux(e.currentTarget);
           if (sourcePending.current !== null) return;
           checkEndPrompts();
           checkSilentAudio(e.currentTarget);
@@ -2485,7 +2739,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       />
 
       <Reactions />
-      <SubtitleOverlay videoRef={video} cues={cues} offset={offset} rtl={rtlSub} playing={playing} getTime={getRealTime} onDragChange={setSubtitleDragging} />
+      <SubtitleOverlay videoRef={video} cues={cues} offset={offset} rtl={rtlSub} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
 
       <AnimatePresence>
         {!sourcesOpen && ((!fatal && streams?.length !== 0 && !firstFrame) || debridPreparing) ? (
@@ -2566,7 +2820,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             <div className="t2">{subtitle}</div>
           </div>
           {current ? (
-            <span className="tag" style={{ fontSize: 12 }}>{current.qualityLabel || 'SD'}{current.hdr ? ' · ' + current.hdr : ''}</span>
+            <span className="tag" style={{ fontSize: 12 }}>
+              {formatQualityBadge({
+                stream: current,
+                probedVideo,
+                decodedVideo,
+                hlsHeight: hlsLevel >= 0 ? hlsLevels.find((l) => l.i === hlsLevel)?.height : undefined,
+                transcodedH264: videoTranscoded,
+              })}
+            </span>
           ) : null}
         </div>
 

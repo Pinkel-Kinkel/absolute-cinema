@@ -1,0 +1,71 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isPairedDevice(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid)) &&
+        get(/databases/$(database)/documents/users/$(uid)).data.get('devices', []) is list &&
+        request.auth.uid in get(/databases/$(database)/documents/users/$(uid)).data.get('devices', []);
+    }
+
+    function isAccountMember(uid) {
+      return isSignedIn() && (request.auth.uid == uid || isPairedDevice(uid));
+    }
+
+    // Account root document: { devices: [anonUids], deviceInfo: {...}, profile: {...} }
+    match /users/{uid} {
+      allow get: if isSignedIn() && (
+        request.auth.uid == uid ||
+        (
+          resource != null &&
+          resource.data.get('devices', []) is list &&
+          request.auth.uid in resource.data.get('devices', [])
+        )
+      );
+      allow list: if false;
+      allow create: if isSignedIn() && request.auth.uid == uid;
+      allow update: if isSignedIn() && (
+        request.auth.uid == uid ||
+        (
+          resource != null &&
+          resource.data.get('devices', []) is list &&
+          request.auth.uid in resource.data.get('devices', [])
+        )
+      );
+      allow delete: if isSignedIn() && request.auth.uid == uid;
+
+      // Synced user state subcollection: users/{uid}/state/{key}
+      match /{subpath=**} {
+        allow read, write: if isAccountMember(uid);
+      }
+    }
+
+    // Short-lived device pairing codes (10 min expiry enforced by clients)
+    match /pairs/{code} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn() && (
+        request.resource.data.get('deviceUid', '') == request.auth.uid ||
+        request.resource.data.get('uid', '') == request.auth.uid
+      );
+      allow update: if isSignedIn() &&
+        resource.data.get('status', '') == 'pending' &&
+        request.resource.data.get('deviceUid', '') == resource.data.get('deviceUid', '') &&
+        request.resource.data.get('uid', '') is string &&
+        isAccountMember(request.resource.data.uid);
+      allow delete: if isSignedIn() && (
+        resource.data.get('deviceUid', '') == request.auth.uid ||
+        (resource.data.get('uid', '') is string && isAccountMember(resource.data.uid))
+      );
+    }
+
+    // Deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

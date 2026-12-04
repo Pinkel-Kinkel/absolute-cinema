@@ -562,6 +562,21 @@ function writeJsonStorage(key: string, val: unknown) {
   } catch { /* storage full */ }
 }
 
+const stremioMetaListeners = new Set<() => void>();
+export function onStremioMetaChange(cb: () => void): () => void {
+  stremioMetaListeners.add(cb);
+  return () => { stremioMetaListeners.delete(cb); };
+}
+export function getStremioMetaSnapshot(): { syncMeta: Record<string, LocalSyncMeta>; syncedLikes: Record<string, 1 | 2> } {
+  return { syncMeta: { ...getSyncMeta() }, syncedLikes: { ...getSyncedLikes() } };
+}
+export function applyRemoteStremioMeta(syncMeta: Record<string, LocalSyncMeta>, syncedLikes: Record<string, 1 | 2>) {
+  syncMetaCache = { ...syncMeta };
+  syncedLikesCache = { ...syncedLikes };
+  writeJsonStorage(SYNC_META_KEY, syncMetaCache);
+  writeJsonStorage(SYNC_LIKES_KEY, syncedLikesCache);
+}
+
 let syncMetaCache: Record<string, LocalSyncMeta> | null = null;
 function getSyncMeta(): Record<string, LocalSyncMeta> {
   return (syncMetaCache ??= readJsonStorage<Record<string, LocalSyncMeta>>(SYNC_META_KEY, {}));
@@ -569,6 +584,7 @@ function getSyncMeta(): Record<string, LocalSyncMeta> {
 function saveSyncMeta(m: Record<string, LocalSyncMeta>) {
   syncMetaCache = m;
   writeJsonStorage(SYNC_META_KEY, m);
+  stremioMetaListeners.forEach((cb) => cb());
 }
 
 let syncedLikesCache: Record<string, 1 | 2> | null = null;
@@ -578,6 +594,7 @@ function getSyncedLikes(): Record<string, 1 | 2> {
 function saveSyncedLikes(m: Record<string, 1 | 2>) {
   syncedLikesCache = m;
   writeJsonStorage(SYNC_LIKES_KEY, m);
+  stremioMetaListeners.forEach((cb) => cb());
 }
 
 let remoteAddonsCache: StremioAddonDescriptor[] | null = null;

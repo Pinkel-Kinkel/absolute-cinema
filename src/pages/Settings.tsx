@@ -9,6 +9,7 @@ import { testOmdbKey } from '../api/meta';
 import { testMdblistKey } from '../api/ratings';
 import { ImportHistory } from '../components/ImportHistory';
 import { RealDebrid } from '../components/RealDebrid';
+import { AccountSection } from '../components/AccountSection';
 import { StremioAccount } from '../components/StremioAccount';
 import { notifyAddonsChanged } from '../api/stremioAccount';
 import { IconPuzzle, IconTrash } from '../components/Icons';
@@ -24,7 +25,7 @@ import {
   type SpotlightCatalogEntry,
 } from '../components/SpotlightPicker';
 
-const SECTIONS = ['secStremio', 'secProfile', 'secHome', 'secBrand', 'secLanguage', 'secPlayback', 'secSubtitles', 'secAddons', 'secServices', 'secImport', 'secData', 'secShortcuts', 'secAbout'] as const;
+const SECTIONS = ['secAccount', 'secStremio', 'secProfile', 'secHome', 'secBrand', 'secLanguage', 'secPlayback', 'secSubtitles', 'secAddons', 'secServices', 'secImport', 'secData', 'secShortcuts', 'secAbout'] as const;
 
 export function Settings() {
   const t = useT();
@@ -38,14 +39,14 @@ export function Settings() {
     list: useStore((x) => x.myList.length),
     likes: useStore((x) => Object.values(x.ratings).filter((v) => v > 0).length),
   };
-  const [active, setActive] = useState<string>('secStremio');
+  const [active, setActive] = useState<string>('secAccount');
   const refs = useRef<Record<string, HTMLElement | null>>({});
 
   // highlight the section being read
   useEffect(() => {
     const io = new IntersectionObserver((entries) => {
       const vis = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
-      if (vis) setActive(vis.target.getAttribute('data-sec') || 'secStremio');
+      if (vis) setActive(vis.target.getAttribute('data-sec') || 'secAccount');
     }, { rootMargin: '-90px 0px -60% 0px' });
     Object.values(refs.current).forEach((el) => el && io.observe(el));
     return () => io.disconnect();
@@ -66,6 +67,10 @@ export function Settings() {
       </aside>
 
       <div className="settings">
+        <section {...sec('secAccount')}>
+          <AccountSection />
+        </section>
+
         <section {...sec('secStremio')}>
           <StremioAccount />
         </section>

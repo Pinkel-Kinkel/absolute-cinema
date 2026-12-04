@@ -17,6 +17,8 @@ import { Search } from './pages/Search';
 import { Diary } from './pages/Diary';
 import { MyList } from './pages/MyList';
 import { Settings } from './pages/Settings';
+import { Pair } from './pages/Pair';
+import { AccountPrompt } from './components/AccountPrompt';
 import { Person } from './pages/Person';
 import { TorrentPlayerPage } from './pages/TorrentPlayer';
 import type { Kind } from './types';
@@ -85,7 +87,7 @@ export function App() {
 
   const head = parts[0] || '';
   // "Who's watching?" first, like Netflix, when the account has more than one profile
-  if (profileCount > 1 && !picked && head !== 'watch') {
+  if (profileCount > 1 && !picked && head !== 'watch' && head !== 'pair') {
     return <MotionConfig reducedMotion={reduce ? 'always' : 'user'}><ProfilePicker onDone={() => setPicked(true)} /><Toasts /></MotionConfig>;
   }
   if (head === 'profiles') {
@@ -121,6 +123,7 @@ export function App() {
     case 'list': page = <MyList />; break;
     case 'diary': page = <Diary />; break;
     case 'settings': page = <Settings />; break;
+    case 'pair': page = <Pair initialCode={query.get('code') || ''} />; key = 'pair|' + lang; break;
     case 'torrent': page = <TorrentPlayerPage key={query.get('go') || 't'} />; key = 'torrent' + (query.get('go') || ''); break;
     case 'person': page = <Person name={parts[1] || ''} />; key = path + lang; break;
     default: page = <Browse tab="home" />;
@@ -135,6 +138,7 @@ export function App() {
         <PageGuard key={key}>{page}</PageGuard>
       </main>
       <Toasts />
+      {head !== 'pair' ? <AccountPrompt /> : null}
       {dropping ? <div className="drop-overlay"><div>{t('dropToPlay')}</div></div> : null}
     </div>
     </MotionConfig>

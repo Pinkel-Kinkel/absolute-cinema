@@ -213,7 +213,7 @@ test('shouldTranscodeVideoToH264 decides based on codec, mediaCapabilities power
     await shouldTranscodeVideoToH264({
       hasFfmpeg: true,
       hasH264Encoder: true,
-      video: { codec: 'hevc', pix_fmt: 'yuv420p10le', width: 1920, height: 1080, fps: 23.976 },
+      video: { codec: 'hevc', pix_fmt: 'yuv420p', width: 1920, height: 1080, fps: 23.976 },
       decodingInfo: softDecode,
     }),
     true,
@@ -243,6 +243,17 @@ test('shouldTranscodeVideoToH264 decides based on codec, mediaCapabilities power
       decodingInfo: hwDecode,
     }),
     false,
+  );
+
+  // Probed 10-bit HEVC -> transcode even when the engine claims hardware decode (WebView2 does)
+  assert.equal(
+    await shouldTranscodeVideoToH264({
+      hasFfmpeg: true,
+      hasH264Encoder: true,
+      video: { codec: 'hevc', pix_fmt: 'yuv420p10le', width: 1920, height: 800, fps: 24 },
+      decodingInfo: hwDecode,
+    }),
+    true,
   );
 
   // Unsupported codec -> transcode

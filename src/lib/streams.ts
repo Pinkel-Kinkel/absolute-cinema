@@ -133,7 +133,7 @@ export function parseStream(s: any, addonName: string, originalLang: string | un
   }
   const seeders = parseSeeders(`${name}\n${title}`);
   const hdr = /\b(DV|dolby[\s.]?vision)\b/i.test(text) ? 'DV' : /\bHDR10\+?\b|\bHDR\b/i.test(text) ? 'HDR' : undefined;
-  const codec = /\b(x265|h\.?265|hevc)\b/i.test(text) ? 'HEVC' : /\b(av1)\b/i.test(text) ? 'AV1' : /\b(x264|h\.?264|avc)\b/i.test(text) ? 'H.264' : undefined;
+  const codec = HEVC_NAME_RE.test(text) ? 'HEVC' : AV1_NAME_RE.test(text) ? 'AV1' : H264_NAME_RE.test(text) ? 'H.264' : undefined;
   const url: string | undefined = s.url;
   return {
     addon: addonName,
@@ -297,6 +297,41 @@ export interface VideoTranscodeInput {
 
 const HEVC_NAME_RE = /(?:^|[^a-z0-9])(x265|h\.?265|hevc)(?:[^a-z0-9]|$)/i;
 const AV1_NAME_RE = /(?:^|[^a-z0-9])(av1|av01)(?:[^a-z0-9]|$)/i;
+const H264_NAME_RE = /(?:^|[^a-z0-9])(x264|h\.?264|avc1?)(?:[^a-z0-9]|$)/i;
+const TEN_BIT_NAME_RE = /(?:^|[^a-z0-9])(10[\s._-]?bit|hi10p?|main[\s._-]?10)(?:[^a-z0-9]|$)/i;
+const TEN_BIT_PIX_FMT_RE = /(?:p1[0246](?:le|be)?|p01[06](?:le|be)?|10(?:le|be|bit)|12(?:le|be|bit))$/i;
+
+/** True when an ffprobe pixel format uses >8 bits per channel (e.g. yuv420p10le, p010le). */
+export function isTenBitPixFmt(pixFmt?: string): boolean {
+  return !!pixFmt && TEN_BIT_PIX_FMT_RE.test(pixFmt.trim());
+}
+
+/** True when probed video is 8-bit H.264/AVC (plays smoothly in hardware across browsers/WebView2). */
+export function isSmoothH264Probe(video?: VideoProbeInfo | null): boolean {
+  if (!video?.codec) return false;
+  return /^(h\.?264|avc1?|x264)$/i.test(video.codec.trim()) && !isTenBitPixFmt(video.pix_fmt);
+}
+
+/** True when a stream's name/metadata indicates HEVC, AV1, 10-bit or HDR (likely software-decoded / stutter-prone). */
+export function isLikelyHardVideo(
+  stream?: Pick<StreamInfo, 'codec' | 'hdr' | 'name' | 'title' | 'filename' | 'url'> | null,
+): boolean {
+  if (!stream) return false;
+  if (stream.codec === 'HEVC' || stream.codec === 'AV1' || !!stream.hdr) return true;
+  const text = `${stream.name || ''} ${stream.title || ''} ${stream.filename || ''} ${stream.url || ''}`;
+  return HEVC_NAME_RE.test(text) || AV1_NAME_RE.test(text) || TEN_BIT_NAME_RE.test(text);
+}
+
+/** True when probed video (or metadata before probe) is HEVC, AV1, or >8-bit (10-bit/Hi10P). */
+export function isHardVideoProbe(
+  video?: VideoProbeInfo | null,
+  stream?: Pick<StreamInfo, 'codec' | 'hdr' | 'name' | 'title' | 'filename' | 'url'> | null,
+): boolean {
+  if (video?.codec) {
+    return detectTranscodeCodec(video) !== null || isTenBitPixFmt(video.pix_fmt);
+  }
+  return isLikelyHardVideo(stream);
+}
 
 /** Identifies whether a video stream is HEVC or AV1 (probed codec wins over filename hints). */
 export function detectTranscodeCodec(
@@ -340,15 +375,19 @@ export function buildDecodingConfig(
 
 /**
  * Decides whether to play a non-HLS source through /api/remux?v=h264:
- * true when local ffmpeg can encode H.264, source is HEVC/AV1, and the engine lacks power-efficient HW decode.
+ * true when local ffmpeg can encode H.264, source is HEVC/AV1 (or >8-bit video), and the engine lacks power-efficient HW decode.
  */
 export async function shouldTranscodeVideoToH264(input: VideoTranscodeInput): Promise<boolean> {
   if (!input.hasFfmpeg || input.hasH264Encoder === false || input.isHls) return false;
   const family = detectTranscodeCodec(input.video, input.stream);
-  if (!family) return false;
+  if (!family) return !!input.video && isTenBitPixFmt(input.video.pix_fmt);
+  // Edge/WebView2 reports HEVC as power-efficient yet has no hardware decode profiles at all
+  // (measured: ~15% of frames dropped on a 10-bit film), so its answer is not trusted.
+  if (input.video && isTenBitPixFmt(input.video.pix_fmt)) return true;
+  const edge = typeof navigator !== 'undefined' && /\bEdg\//.test(navigator.userAgent || '');
   const check = input.decodingInfo !== undefined
     ? input.decodingInfo
-    : (typeof navigator !== 'undefined' && typeof navigator.mediaCapabilities?.decodingInfo === 'function'
+    : (!edge && typeof navigator !== 'undefined' && typeof navigator.mediaCapabilities?.decodingInfo === 'function'
       ? (cfg: VideoDecodingConfig) => navigator.mediaCapabilities.decodingInfo(cfg)
       : null);
   if (!check) return true;
@@ -383,6 +422,13 @@ export function qualityFit(q: number, target = 1080) {
 export function isRdCached(s: Pick<StreamInfo, 'name' | 'title'>): boolean {
   const txt = `${s.name} ${s.title}`;
   return txt.includes('[RD⚡]') || txt.includes('[RD+]') || /⚡\s*real-?debrid/i.test(txt);
+}
+
+/** True when a stream is an uncached Real-Debrid source (may return a downloading placeholder clip). */
+export function isUncachedRd(s: Pick<StreamInfo, 'name' | 'title' | 'url'>): boolean {
+  if (isRdCached(s)) return false;
+  const txt = `${s.name} ${s.title}`;
+  return /\[RD\b/i.test(txt) || !!s.url?.includes('/api/rd/play?');
 }
 
 const DEBRID_PLACEHOLDER_URL_RE = /\/videos\/[^?#]*(?:downloading|failed|denied|limit)/i;
@@ -446,10 +492,13 @@ export function streamScore(s: StreamInfo, prefer: Prefer = {}) {
   }
   // HEVC (x265), and 10-bit above all, plays with dropped frames in Chromium on many PCs: an H.264 copy of the
   // same quality goes first, HEVC stays for when there is nothing else
-  if (/\b(x265|hevc|h\.?265)\b/i.test(label)) score -= /10.?bit|hdr|main ?10/i.test(label) ? 450 : 300;
+  const isHevcName = HEVC_NAME_RE.test(label);
+  const isTenBitName = TEN_BIT_NAME_RE.test(label);
+  if (isHevcName) score -= isTenBitName || /\bhdr\b/i.test(label) ? 450 : 300;
+  else if (isTenBitName) score -= 350;
   // AV1 has no hardware decoding on most PCs, TVs and phones (a GTX 1060 included) and stutters or never starts;
   // MKV is only half supported by the browser engine: an H.264 MP4 of the same quality goes first
-  if (/\bav1\b/i.test(label)) score -= 700;
+  if (AV1_NAME_RE.test(label)) score -= 700;
   if (/\.mkv\b|\bmkv\b/i.test(label)) score -= 150;
   if (prefer.audio) {
     // anime: the language chosen for this series decides; when ffmpeg isn't available to pick an internal track,
@@ -474,6 +523,7 @@ export function streamScore(s: StreamInfo, prefer: Prefer = {}) {
   }
   if (s.codec === 'HEVC' || s.codec === 'AV1') score -= 400; // often not playable in a browser
   if (s.hdr === 'DV') score -= 300;
+  else if (s.hdr === 'HDR' && !isHevcName) score -= 200;
   if (s.notWebReady) score -= 150;
   if (s.isHls) score += 60;
   if ((s as StreamInfo & { torrentId?: string }).torrentId) score += 3000; // built-in BitTorrent engine first
