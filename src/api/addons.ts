@@ -3,7 +3,15 @@ import { getJson, withTimeout } from './http';
 import { getState } from '../store';
 import { parseStream } from '../lib/streams';
 import { freeFilmStreams } from './freeFilms';
-import { api, runMode } from './backendClient';
+import { runMode } from './backendClient';
+import {
+  decorateLazyRdStream,
+  fetchTorrentioStreams,
+  isExtraSourcesEnabled,
+  mergeStreams,
+  rdCache,
+  type ExtraSourcesSettings,
+} from './sources';
 import type { Kind, StreamInfo, SubtitleTrack } from '../types';
 
 const PUBLIC_TRACKERS = [
@@ -11,8 +19,8 @@ const PUBLIC_TRACKERS = [
   'udp://tracker.torrent.eu.org:451/announce', 'udp://exodus.desync.com:6969/announce', 'wss://tracker.openwebtorrent.com',
 ];
 
-function activeRdKey(): string {
-  if (runMode !== 'server') return '';
+export function activeRdKey(): string {
+  if (runMode !== 'server' && runMode !== 'native') return '';
   const { rdKey, rdEnabled } = getState().settings;
   if (rdEnabled === false) return '';
   return (rdKey || '').trim();
@@ -34,56 +42,29 @@ function parseEpisodeId(type: Kind, videoId: string): { season?: number; episode
   return {};
 }
 
-function addRdBadge(text: string, badge: string): string {
-  if (!text) return badge;
-  if (/^\[RD[^\]]*\]/.test(text)) return text.replace(/^\[RD[^\]]*\]/, badge);
-  return `${badge} ${text}`;
-}
-
 /** A torrent source from an addon plays through Real-Debrid (when configured) or the built-in BitTorrent engine. */
-function withEngine(raw: any, s: StreamInfo, ep: { season?: number; episode?: number }, rdKey: string): StreamInfo {
-  if (s.url || !raw.infoHash || runMode !== 'server') return s;
-  const hash = String(raw.infoHash).toLowerCase();
+function withEngine(
+  raw: any,
+  s: StreamInfo,
+  ep: { season?: number; episode?: number },
+  rdKey: string,
+  allowWebTorrent = true,
+): StreamInfo {
+  if (s.url || !raw?.infoHash) return s;
+  const hash = String(raw.infoHash).trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(hash)) return s;
-  const fileIdx = Number.isInteger(raw.fileIdx) && raw.fileIdx >= 0 ? raw.fileIdx : undefined;
-  const base = typeof location !== 'undefined' ? location.href : 'http://localhost/';
+  const fileIdx = Number.isInteger(raw.fileIdx) && raw.fileIdx >= 0 ? raw.fileIdx : s.fileIdx;
   if (rdKey) {
-    const params = new URLSearchParams({ hash });
-    if (fileIdx !== undefined) params.set('file', String(fileIdx));
-    if (ep.season !== undefined) params.set('season', String(ep.season));
-    if (ep.episode !== undefined) params.set('episode', String(ep.episode));
-    const url = new URL(`/api/rd/play?${params.toString()}`, base).href;
-    const badge = '[RD]';
-    return {
-      ...s,
-      url,
-      infoHash: hash,
-      fileIdx,
-      name: addRdBadge(s.name, badge),
-      title: addRdBadge(s.title, badge),
-    };
+    return decorateLazyRdStream({ ...s, infoHash: hash, fileIdx }, ep, rdCache);
   }
+  if (runMode !== 'server' || !allowWebTorrent) return { ...s, infoHash: hash, fileIdx };
+  const base = typeof location !== 'undefined' ? location.href : 'http://localhost/';
   const fromAddon = (raw.sources || []).filter((x: string) => typeof x === 'string' && x.startsWith('tracker:')).map((x: string) => x.slice(8));
   const trackers = [...new Set([...fromAddon, ...PUBLIC_TRACKERS])];
   const dn = raw.behaviorHints?.filename || s.title.split(/\r?\n/)[0] || hash;
   const magnet = `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(dn)}${trackers.map((t) => '&tr=' + encodeURIComponent(t)).join('')}`;
   const url = new URL(`./api/torrent/stream/${hash}${fileIdx !== undefined ? `?f=${fileIdx}` : ''}`, base).href;
-  return { ...s, url, torrentId: hash, magnet, fileIdx };
-}
-
-async function checkRdInstant(hashes: string[], rdKey: string): Promise<Record<string, boolean> | null> {
-  try {
-    const r = await withTimeout(
-      api(`/api/rd/instant?hashes=${hashes.slice(0, 40).join(',')}`, { headers: { 'x-rd': rdKey } }),
-      4000,
-    );
-    if (!r.ok) return null;
-    const j = await r.json();
-    if (!j || !j.supported || !j.available || typeof j.available !== 'object') return null;
-    return j.available as Record<string, boolean>;
-  } catch {
-    return null;
-  }
+  return { ...s, url, infoHash: hash, torrentId: hash, magnet, fileIdx };
 }
 
 export interface Manifest {
@@ -142,40 +123,38 @@ async function installed(): Promise<{ url: string; m: Manifest }[]> {
 
 export interface StreamResult { streams: StreamInfo[]; streamAddons: number; failed: number }
 
-export async function getStreams(type: Kind, videoId: string, ctx: { originalLang?: string; anime?: boolean }): Promise<StreamResult> {
+export async function getStreams(
+  type: Kind,
+  videoId: string,
+  ctx: { originalLang?: string; anime?: boolean; imdbId?: string },
+): Promise<StreamResult> {
   const all = await installed();
   const targets = all.filter((a) => supports(a.m, 'stream', type, videoId));
   const rdKey = activeRdKey();
   const ep = parseEpisodeId(type, videoId);
+  const extraEnabled = isExtraSourcesEnabled(getState().settings as ExtraSourcesSettings);
   let failed = 0;
-  const lists = await Promise.all(targets.map(async ({ url, m }) => {
+
+  const addonPromise = Promise.all(targets.map(async ({ url, m }) => {
     try {
       const j = await withTimeout(getJson(`${addonBase(url)}/stream/${type}/${encodeURIComponent(videoId)}.json`, { ttl: 1800 }), 30000);
-      return (j.streams || []).map((s: any) => withEngine(s, parseStream(s, m.name, ctx.originalLang, !!ctx.anime), ep, rdKey));
+      return (j.streams || []).map((s: any) => withEngine(s, parseStream(s, m.name, ctx.originalLang, !!ctx.anime), ep, rdKey, true));
     } catch {
       failed++;
       return [] as StreamInfo[];
     }
   }));
+
+  const extraPromise = extraEnabled
+    ? fetchTorrentioStreams(type, videoId, ctx).then((list) =>
+        list.map((s) => withEngine({ infoHash: s.infoHash, fileIdx: s.fileIdx }, s, ep, rdKey, false)))
+    : Promise.resolve([] as StreamInfo[]);
+
+  const [lists, extraStreams] = await Promise.all([addonPromise, extraPromise]);
   const free = freeFilmStreams(videoId);
-  let streams = [...free, ...lists.flat()];
-  if (rdKey) {
-    const isRd = (s: StreamInfo) => !!s.url?.includes('/api/rd/play?') && !!s.infoHash;
-    const hashes = [...new Set(streams.filter(isRd).map((s) => s.infoHash!.toLowerCase()))];
-    if (hashes.length) {
-      const avail = await checkRdInstant(hashes, rdKey);
-      if (avail) {
-        const isCached = (s: StreamInfo) => isRd(s) && !!avail[s.infoHash!.toLowerCase()];
-        streams = streams.map((s) => (isCached(s)
-          ? { ...s, name: addRdBadge(s.name, '[RD⚡]'), title: addRdBadge(s.title, '[RD⚡]') }
-          : s));
-        const cached = streams.filter(isCached);
-        const rest = streams.filter((s) => !isCached(s));
-        streams = [...cached, ...rest];
-      }
-    }
-  }
-  return { streams, streamAddons: targets.length + (free.length ? 1 : 0), failed };
+  const streams = mergeStreams([...free, ...lists.flat()], extraStreams);
+  const hasOwnSearch = extraEnabled && (extraStreams.length > 0 || !!rdKey);
+  return { streams, streamAddons: targets.length + (free.length ? 1 : 0) + (hasOwnSearch ? 1 : 0), failed };
 }
 
 const LANGS: Record<string, string> = { heb: 'heb', he: 'heb', eng: 'eng', en: 'eng', jpn: 'jpn', ja: 'jpn' };

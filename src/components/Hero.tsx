@@ -2,28 +2,33 @@ import { useMemo, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import type { Item } from '../types';
 import { navigate, titleHref } from '../router';
-import { IconFilm, IconInfo, IconPlay, IconX, TomatoIcon } from './Icons';
+import { IconCheck, IconFilm, IconInfo, IconPlay, IconPlus, IconX, TomatoIcon } from './Icons';
 import { getMeta } from '../api/meta';
 import { selectDisplayLogo } from '../api/tmdb';
 import { useLocalDescription } from '../api/translate';
 import { releaseLabel } from '../lib/release';
 import { formatRuntime, genreLabel, useLang, useT } from '../i18n';
-import { useStore } from '../store';
+import { toggleMyList, useStore } from '../store';
 import { useNameInLang, useProfile } from './Cards';
 import { matchPercent } from '../lib/recommend';
 import { useCardRatings } from '../api/ratings';
 import { api } from '../api/backendClient';
 import { interleaveSpotlight, SPOTLIGHT_MAX_ITEMS, SPOTLIGHT_PER_CATALOG } from './SpotlightPicker';
+import { usePhoneLayout } from './MobileTabs';
 import './hero.css';
 
 const SLIDE_MS = 9000;
 const MAX_FEATURED = 4;
 const HAS_HEBREW = /[\u0590-\u05FF]/;
 
+const viaProxy = (src?: string) => (src && src.startsWith('https://image.tmdb.org/') ? 'https://wsrv.nl/?url=' + src.slice(8) : src);
+
 interface HeroMeta {
   name?: string;
   originalName?: string;
   logo?: string;
+  poster?: string;
+  genres?: string[];
   description?: string;
   runtime: string;
   release: string | null;
@@ -58,12 +63,14 @@ export function Hero({
 }) {
   const t = useT();
   const lang = useLang();
+  const isPhone = usePhoneLayout();
   const tmdbKey = useStore((s) => s.settings.tmdbKey);
   const profile = useProfile();
   const [i, setI] = useState(0);
   const [paused, setPaused] = useState(false);
   const [trailer, setTrailer] = useState<string | null>(null);
   const [failedLogos, setFailedLogos] = useState<Record<string, true>>({});
+  const [failedPosters, setFailedPosters] = useState<Record<string, true>>({});
   const list = useMemo(() => {
     if (catalogs !== undefined) {
       if (!catalogs) return [];
@@ -79,14 +86,16 @@ export function Hero({
     return () => clearTimeout(id);
   }, [i, paused, list.length]);
 
-  // preload the next backdrop
+  // preload the next slide artwork
   useEffect(() => {
     const next = list[(i + 1) % Math.max(1, list.length)];
-    if (next?.background) { const im = new Image(); im.src = next.background; }
-  }, [i, list]);
+    const src = isPhone ? viaProxy(next?.poster || next?.background) : next?.background;
+    if (src) { const im = new Image(); im.src = src; }
+  }, [i, list, isPhone]);
 
   const go = (d: number) => setI((x) => (x + d + list.length) % Math.max(1, list.length));
   const swipe = useRef<{ x: number; y: number } | null>(null);
+  const swiped = useRef(false);
   const rtl = lang === 'he';
   // arrow keys move the banner while the page is at the top
   useEffect(() => {
@@ -109,6 +118,7 @@ export function Hero({
   }); // eslint-disable-line react-hooks/exhaustive-deps
   const idx = list.length ? (i < list.length ? i : 0) : 0;
   const cur = list[idx];
+  const inList = useStore((s) => !!cur && s.myList.some((x) => x.id === cur.id));
   // The same IMDb + Rotten Tomatoes lookup as the cards (OMDb, through the core's cache).
   const heroRatings = useCardRatings(cur || ({ id: '' } as Item), !!cur);
   const heroImdb = heroRatings.imdb || undefined;
@@ -134,6 +144,8 @@ export function Hero({
             name: m.name,
             originalName: m.originalName,
             logo: m.logo,
+            poster: m.poster,
+            genres: m.genres,
             description: m.description,
             runtime: m.runtime || '',
             release: slide.type === 'movie' ? releaseLabel(m.releaseDate, lang) : null,
@@ -155,6 +167,7 @@ export function Hero({
       ...cur,
       name: curMeta.name || cur.name,
       originalName: curMeta.originalName || cur.originalName,
+      poster: curMeta.poster || cur.poster,
     };
   }, [cur, curMeta]);
   const displayName = useNameInLang(heroItem, !!cur);
@@ -163,7 +176,18 @@ export function Hero({
     : (desc || curMeta?.description || cur?.description);
   const shownDesc = useLocalDescription(rawDesc, lang);
 
-  if (!list.length) return <div className="hero"><div className="skel" style={{ position: 'absolute', inset: 0, borderRadius: 0 }} /></div>;
+  if (!list.length) {
+    if (isPhone) {
+      return (
+        <div className="hero-phone">
+          <div className="hero-phone-card">
+            <div className="skel" style={{ position: 'absolute', inset: 0, borderRadius: 0 }} />
+          </div>
+        </div>
+      );
+    }
+    return <div className="hero"><div className="skel" style={{ position: 'absolute', inset: 0, borderRadius: 0 }} /></div>;
+  }
   const it = list[idx];
   const match = matchPercent(profile, it);
   // In Hebrew mode only a verified TMDB Hebrew logo is allowed; otherwise render the Hebrew title as styled text
@@ -174,6 +198,161 @@ export function Hero({
     itemLogo: it.logo,
     failed: failedLogos,
   });
+
+  if (isPhone) {
+    const bgProxy = viaProxy(it.background);
+    const posterCandidates = [curMeta?.poster, it.poster, it.background]
+      .map(viaProxy)
+      .filter((u): u is string => Boolean(u));
+    const cardArt = posterCandidates.find((u) => !failedPosters[u]) || bgProxy || '';
+    const isPosterArt = Boolean(cardArt && cardArt !== bgProxy);
+    const typeLabel = it.anime ? t('anime') : it.type === 'series' ? t('seriesSingle') : t('movieSingle');
+    const genres = (it.genres?.length ? it.genres : curMeta?.genres) || [];
+    const phoneTags = [...new Set([typeLabel, ...genres.map((g) => genreLabel(g, lang))].filter(Boolean))].slice(0, 4);
+
+    return (
+      <section className="hero-phone" aria-label={displayName}>
+        <div
+          className="hero-phone-card"
+          onPointerDown={(e) => {
+            swiped.current = false;
+            if (e.pointerType !== 'mouse') swipe.current = { x: e.clientX, y: e.clientY };
+          }}
+          onPointerUp={(e) => {
+            const s0 = swipe.current;
+            swipe.current = null;
+            if (!s0) return;
+            const dx = e.clientX - s0.x;
+            if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(e.clientY - s0.y)) {
+              swiped.current = true;
+              go((dx > 0) === rtl ? 1 : -1);
+            }
+          }}
+          onClick={() => {
+            if (swiped.current) { swiped.current = false; return; }
+            navigate(titleHref(it.type, it.id));
+          }}
+        >
+          <AnimatePresence mode="sync">
+            <motion.div
+              key={it.id}
+              className="hero-phone-bg"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.75, ease: 'easeInOut' }}
+            >
+              {cardArt ? (
+                <img
+                  src={cardArt}
+                  alt=""
+                  className={isPosterArt ? 'is-poster' : 'is-backdrop'}
+                  onError={() => {
+                    if (cardArt) setFailedPosters((m) => (m[cardArt] ? m : { ...m, [cardArt]: true }));
+                  }}
+                />
+              ) : null}
+            </motion.div>
+          </AnimatePresence>
+          <div className="hero-phone-shade" />
+          <div className="hero-phone-content">
+            <motion.div
+              key={it.id}
+              className="hero-phone-body"
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+            >
+              {logoUrl ? (
+                <img
+                  className="hero-phone-logo"
+                  src={logoUrl}
+                  alt={displayName}
+                  onError={() => setFailedLogos((m) => (m[logoUrl] ? m : { ...m, [logoUrl]: true }))}
+                />
+              ) : (
+                <h1 className="hero-phone-title" dir="auto">{displayName}</h1>
+              )}
+              {phoneTags.length ? (
+                <div className="hero-phone-tags" aria-label={t('genres')}>
+                  {phoneTags.map((tag, k) => (
+                    <span key={`${tag}-${k}`} className="hero-phone-tag">
+                      {k > 0 ? <span className="hero-phone-sep" aria-hidden="true">•</span> : null}
+                      <span>{tag}</span>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              <div className="hero-phone-actions">
+                {curMeta?.release ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary hero-phone-btn"
+                    disabled
+                    title={curMeta.release}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {t('notOutYet')} · {curMeta.release}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-primary hero-phone-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      navigate(titleHref(it.type, it.id) + '?play=1');
+                    }}
+                  >
+                    <IconPlay />
+                    <span>{t('play')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`btn btn-glass hero-phone-btn${inList ? ' in-list' : ''}`}
+                  aria-pressed={inList}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleMyList(heroItem);
+                  }}
+                >
+                  {inList ? <IconCheck /> : <IconPlus />}
+                  <span>{inList ? t('inList') : t('myList')}</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        </div>
+        {list.length > 1 ? (
+          <div className="hero-phone-dots">
+            {list.map((x, k) => {
+              const active = k === idx;
+              return (
+                <button
+                  key={x.id}
+                  type="button"
+                  className={active ? 'hero-phone-dot active' : 'hero-phone-dot'}
+                  onClick={() => setI(k)}
+                  aria-label={x.name}
+                  aria-current={active ? 'true' : undefined}
+                >
+                  <span className="hero-phone-dot-track">
+                    {active ? (
+                      <span
+                        key={'p' + idx}
+                        className="dot-fill"
+                        style={{ animationDuration: `${SLIDE_MS}ms`, animationPlayState: paused ? 'paused' : 'running' }}
+                      />
+                    ) : null}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+      </section>
+    );
+  }
 
   return (
     <div

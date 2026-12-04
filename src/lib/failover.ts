@@ -347,7 +347,7 @@ export function formatQualityBadge(opts: {
   hlsHeight?: number;
   transcodedH264?: boolean;
 }): string {
-  if (opts.stream.qualityLabel === 'CAM') return 'CAM';
+  if (['CAM', 'EXTRA', 'HC'].includes(opts.stream.qualityLabel)) return opts.stream.qualityLabel;
   let label = opts.stream.qualityLabel || 'SD';
   if (opts.hlsHeight && opts.hlsHeight > 0) {
     const q = videoResolutionQuality(0, opts.hlsHeight);

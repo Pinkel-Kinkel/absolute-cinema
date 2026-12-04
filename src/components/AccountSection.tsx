@@ -290,7 +290,7 @@ export function AccountSection() {
         const code = String(err?.code || '');
         if (code === 'auth/popup-blocked') setGoogleErr(t('accountPopupBlocked'));
         else if (code === 'auth/native-plugin-unavailable') setGoogleErr(t('accountNativeUnavailable'));
-        else setGoogleErr(t('accountSignInFailed'));
+        else setGoogleErr(`${t('accountSignInFailed')} (${String(err?.code || err?.message || 'unknown').slice(0, 80)})`);
       }
     } finally {
       setGoogleBusy(false);
@@ -410,7 +410,7 @@ export function AccountSection() {
             </div>
           </div>
           <div className="acct-actions">
-            <button type="button" className="btn btn-accent btn-sm" onClick={() => { setShowApproveForm((v) => !v); setApproveErr(''); }}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => { setShowApproveForm((v) => !v); setApproveErr(''); }}>
               {t('accountLinkDevice')}
             </button>
             <button type="button" className="btn btn-glass btn-sm" onClick={handleSyncNow} disabled={syncBusy || sync.state === 'syncing'}>
@@ -441,7 +441,7 @@ export function AccountSection() {
                 spellCheck={false}
                 autoFocus
               />
-              <button type="submit" className="btn btn-accent btn-sm" style={{ height: 42 }} disabled={approveBusy || !isPairCodeValid(enterCode)}>
+              <button type="submit" className="btn btn-primary btn-sm" style={{ height: 42 }} disabled={approveBusy || !isPairCodeValid(enterCode)}>
                 {approveBusy ? '…' : t('accountApproveBtn')}
               </button>
             </div>

@@ -1,0 +1,63 @@
+import type { StreamInfo } from '../types';
+import { isCamRip, isExtra, isForeignHardSub } from './streams.ts';
+
+export type QualityGateReason = 'cam' | 'extra' | 'hardsub';
+type Source = Pick<StreamInfo, 'name' | 'title' | 'filename'> & Partial<Pick<StreamInfo, 'sizeBytes' | 'infoHash' | 'fileIdx'>>;
+/** A full-file probe much shorter than the film is a clip; debrid placeholders are handled separately. */
+export function isProbedClip(duration?: number, expectedRuntimeSec?: number): boolean {
+  return !!duration && Number.isFinite(duration) && duration > 0
+    && !!expectedRuntimeSec && Number.isFinite(expectedRuntimeSec) && expectedRuntimeSec > 600
+    && duration < expectedRuntimeSec * 0.75;
+}
+function ownReason(s: Source, title: string): QualityGateReason | null {
+  const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
+  if (isExtra(text, title)) return 'extra';
+  if (isForeignHardSub(text) || /hard-?sub|korsub|\bhc\b/i.test(text)) return 'hardsub';
+  if (isCamRip(text)) return 'cam';
+  return null;
+}
+
+/**
+ * Re-uploads drop the tags: 'Jujutsu Kaisen Execution 2025 1080p' (4.56 GB) is the same file as the
+ * 'TELESYNC x264-RGB' copy (4.56 GB). An untagged copy within 0.2% of the size of a flagged one
+ * inherits its reason.
+ */
+export function qualityGateReason(s: Source, title = '', siblings: Source[] = []): QualityGateReason | null {
+  const own = ownReason(s, title);
+  if (own) return own;
+  const sHash = s.infoHash?.trim().toLowerCase() || '';
+  for (const o of siblings) {
+    if (o === s) continue;
+    const oHash = o.infoHash?.trim().toLowerCase() || '';
+    const sameHash = !!sHash && !!oHash && sHash === oHash
+      && (s.fileIdx === undefined || o.fileIdx === undefined || s.fileIdx === o.fileIdx);
+    const sameSize = !!s.sizeBytes && !!o.sizeBytes && Math.abs(o.sizeBytes - s.sizeBytes) <= s.sizeBytes * 0.002;
+    if (!sameHash && !sameSize) continue;
+    const r = ownReason(o, title);
+    if (r) return r;
+  }
+  return null;
+}
+
+/** Input is ranked: preserve that order when choosing the least-bad copy. */
+export function qualityGateDecision<T extends Source>(sources: T[], title = '', siblings: Source[] = sources) {
+  const proper = sources.find((s) => !qualityGateReason(s, title, siblings));
+  const selected = proper || sources[0];
+  return { blocked: !!selected && !proper, selected, reason: selected ? qualityGateReason(selected, title, siblings) : null };
+}
+
+export interface QualityGateCache { blocked: boolean; reason: QualityGateReason | null; checkedAt: number }
+const PREFIX = 'marquee-quality-gate:';
+const TTL = 24 * 60 * 60 * 1000;
+export function cacheQualityGate(type: string, videoId: string, decision: Pick<QualityGateCache, 'blocked' | 'reason'>) {
+  try { localStorage.setItem(PREFIX + type + ':' + videoId, JSON.stringify({ blocked: decision.blocked, reason: decision.reason, checkedAt: Date.now() })); } catch { /* storage unavailable */ }
+}
+export function readQualityGate(type: string, videoId: string): QualityGateCache | null {
+  try {
+    const value = JSON.parse(localStorage.getItem(PREFIX + type + ':' + videoId) || 'null');
+    if (!value || typeof value.blocked !== 'boolean' || !Number.isFinite(value.checkedAt)
+      || Date.now() - value.checkedAt > TTL || value.checkedAt > Date.now()
+      || ![null, 'cam', 'extra', 'hardsub'].includes(value.reason)) return null;
+    return value;
+  } catch { return null; }
+}

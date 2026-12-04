@@ -1,0 +1,1346 @@
+/* ==========================================================================
+   Settings Redesign — PC (sticky sidebar + max-w 760px cards),
+   TV (:root.tv D-pad, >=56px rows, high-contrast focus),
+   and Phone (<=760px iOS-style group index -> subpage with back bar).
+   ========================================================================== */
+
+.set-page {
+  padding-top: 92px;
+  padding-bottom: 72px;
+}
+
+/* ---------- PC & TV two-column layout ---------- */
+.set-shell {
+  max-width: 1060px;
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: 248px minmax(0, 760px);
+  gap: 36px;
+  align-items: start;
+}
+
+.set-sidebar {
+  position: sticky;
+  top: 88px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.set-sidebar-title {
+  margin: 0;
+  padding-inline: 12px;
+  font-size: clamp(24px, 2.4vw, 30px);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.set-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.set-nav-btn {
+  position: relative;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  text-align: start;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 14.5px;
+  transition: color 0.18s, background 0.18s;
+}
+
+.set-nav-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.set-nav-btn.on {
+  color: #fff;
+}
+
+.set-nav-pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  z-index: 0;
+}
+
+.set-nav-ico {
+  position: relative;
+  z-index: 1;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted);
+  transition: background 0.2s, color 0.2s;
+}
+
+.set-nav-ico svg {
+  width: 16px;
+  height: 16px;
+}
+
+.set-nav-btn:hover .set-nav-ico {
+  color: var(--text);
+}
+
+.set-nav-btn.on .set-nav-ico {
+  background: var(--grp-accent, var(--accent));
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+}
+
+.set-nav-label {
+  position: relative;
+  z-index: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Main content pane ---------- */
+.set-main {
+  min-width: 0;
+  width: 100%;
+  max-width: 760px;
+}
+
+.set-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 24px;
+}
+
+.set-head-ico {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--grp-accent, var(--accent));
+  color: #fff;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.34);
+}
+
+.set-head-ico svg {
+  width: 21px;
+  height: 21px;
+}
+
+.set-head-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.set-head-text h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.set-head-text p {
+  margin: 3px 0 0;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.set-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* ---------- Cards ---------- */
+.set-card,
+.set-embedded-import .set-section {
+  background: rgba(255, 255, 255, 0.036);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overflow: hidden;
+  margin: 0;
+}
+
+.set-embedded-import .set-section {
+  padding: 20px 24px;
+}
+
+.set-embedded-import .set-section h3 {
+  margin: 0 0 4px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.set-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 24px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.set-card-head-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.set-card-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.set-card-desc {
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.set-card-badge {
+  flex: none;
+}
+
+.set-card-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.set-card-padded .set-card-body {
+  padding: 20px 24px;
+}
+
+/* Subtle danger zone at the bottom */
+.set-card-danger {
+  border-color: rgba(255, 77, 90, 0.24);
+  background: rgba(255, 77, 90, 0.024);
+}
+
+.set-card-danger .set-card-head {
+  border-bottom-color: rgba(255, 77, 90, 0.16);
+}
+
+.set-card-danger .set-card-title {
+  color: #ff9ba3;
+}
+
+.set-btn-danger {
+  background: rgba(255, 77, 90, 0.12);
+  color: #ff9ba3;
+  border: 1px solid rgba(255, 77, 90, 0.28);
+  font-weight: 600;
+}
+
+.set-btn-danger:hover {
+  background: rgba(255, 77, 90, 0.22);
+  color: #fff;
+  border-color: rgba(255, 77, 90, 0.5);
+}
+
+/* ---------- Uniform setting rows ---------- */
+.set-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  min-height: 56px;
+  padding: 14px 24px;
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+  transition: background 0.16s;
+}
+
+.set-card-body > .set-item:first-child {
+  border-top: 0;
+}
+
+.set-item.is-clickable {
+  cursor: pointer;
+}
+
+.set-item:hover {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.set-item.is-stacked {
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+
+.set-item-info {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.set-item-title {
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.set-item-desc {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.set-item-ctrl {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+}
+
+.set-item-note {
+  margin: 0;
+  flex: 1 0 100%;
+  font-size: 12.5px;
+  color: var(--accent-2);
+  line-height: 1.45;
+}
+
+.set-inline-tip {
+  padding: 10px 24px 12px;
+  font-size: 13px;
+  color: var(--accent-2);
+  background: rgba(255, 179, 71, 0.05);
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.set-preview-pad {
+  padding: 16px 24px;
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+}
+
+.set-card-body > .set-preview-pad:first-child {
+  border-top: 0;
+}
+
+.set-preview-pad .spot-preview-wrap {
+  padding: 0;
+}
+
+/* ---------- Status & count badges ---------- */
+.set-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.set-status-pill.ok {
+  background: rgba(61, 220, 132, 0.14);
+  color: var(--good);
+}
+
+.set-status-pill.bad {
+  background: rgba(255, 77, 90, 0.16);
+  color: #ff8e96;
+}
+
+.set-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Key field & inputs ---------- */
+.set-key-head {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.set-key-field {
+  width: 100%;
+  align-items: center;
+}
+
+.set-field-btn {
+  height: 42px;
+  min-width: 78px;
+  justify-content: center;
+  flex: none;
+}
+
+.set-file-btn {
+  cursor: pointer;
+}
+
+/* ---------- Sliders ---------- */
+.set-slider-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.set-val-pill {
+  min-width: 50px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.set-range {
+  width: 172px;
+  height: 28px;
+  accent-color: #fff;
+  cursor: pointer;
+}
+
+.set-reset-link {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 4px 6px;
+  border-radius: 7px;
+  transition: color 0.15s, background 0.15s;
+}
+
+.set-reset-link:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* ---------- Select trigger & focusable choice modal (TV + long phone lists) ---------- */
+.set-select-btn {
+  min-height: 38px;
+  min-width: 128px;
+  padding: 0 14px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  transition: background 0.18s, border-color 0.18s;
+}
+
+.set-select-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.set-select-btn svg {
+  color: var(--muted);
+  flex: none;
+}
+
+.set-choice-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.set-choice-wrap .scrim {
+  z-index: 110;
+}
+
+.set-choice-sheet {
+  position: relative;
+  z-index: 111;
+  width: min(440px, calc(100vw - 32px));
+  max-height: min(76vh, 520px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  background: rgba(18, 18, 26, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+
+.set-choice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.set-choice-head h4 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 800;
+}
+
+.set-choice-list {
+  padding: 8px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.set-choice-opt {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: start;
+  color: #dcdce6;
+  transition: background 0.15s, color 0.15s;
+}
+
+.set-choice-opt:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.set-choice-opt.on {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.set-choice-opt-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.set-choice-opt-text b {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.set-choice-opt-text small {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.set-choice-ck {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  color: var(--good);
+  flex: none;
+}
+
+/* ---------- Profiles group ---------- */
+.set-profile-hero {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.set-profile-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.set-profile-name {
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.set-profile-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.set-profile-stats b {
+  color: var(--text);
+}
+
+.set-profiles-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.set-profile-pick {
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 24px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: start;
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+  transition: background 0.15s;
+}
+
+.set-profiles-list > .set-profile-pick:first-child {
+  border-top: 0;
+}
+
+.set-profile-pick:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.set-profile-pick.active {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.set-profile-pick-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Subtitles preview ---------- */
+.set-sub-preview {
+  height: 132px;
+  margin-bottom: 0;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: padding-bottom 0.18s var(--ease);
+}
+
+/* ---------- Addons & embedded RealDebrid inside Sources ---------- */
+.set-addons-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.set-addon-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 24px;
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+}
+
+.set-addon-logo {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  object-fit: contain;
+  padding: 4px;
+  background: var(--surface-2);
+  flex: none;
+}
+
+.set-addon-ph {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+.set-addon-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.set-addon-info b {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.set-addon-info span {
+  display: block;
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  unicode-bidi: plaintext;
+}
+
+.set-addon-del {
+  flex: none;
+  color: var(--muted);
+}
+
+.set-addon-del:hover {
+  color: #ff9ba3;
+  background: rgba(255, 77, 90, 0.14);
+}
+
+.set-embedded-rd .set-row {
+  padding: 14px 24px;
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+  min-height: 56px;
+}
+
+.set-embedded-rd .set-row:first-of-type {
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+}
+
+.set-embedded-rd .set-row label {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.set-embedded-rd .set-hint {
+  font-size: 13px;
+}
+
+/* ---------- Shortcuts ---------- */
+.set-shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.set-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  padding: 12px 24px;
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+}
+
+.set-shortcut-row:nth-child(-n + 2) {
+  border-top: 0;
+}
+
+.set-shortcut-row:nth-child(odd) {
+  border-inline-end: 1px solid rgba(255, 255, 255, 0.065);
+}
+
+.set-shortcut-label {
+  font-size: 14.5px;
+  color: #e2e2ea;
+}
+
+/* ---------- About ---------- */
+.set-about-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 20px 24px;
+}
+
+.set-about-mark {
+  width: 52px;
+  height: 52px;
+  flex: none;
+  display: block;
+}
+
+.set-about-mark svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.set-about-name {
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.set-about-ver {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.set-about-credits {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.65;
+}
+
+/* ---------- Account & Stremio cards inside Settings ---------- */
+.set-page .acct-head,
+.set-page .stremio-head {
+  margin-bottom: 16px;
+}
+
+.set-page .acct-head-text h3,
+.set-page .stremio-head-text h3 {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.set-page .btn-google,
+.set-page .acct-signin-actions .btn {
+  height: 40px;
+  padding: 0 16px;
+  font-size: 14.5px;
+  border-radius: 10px;
+}
+
+:root.tv .set-page .btn-google,
+:root.tv .set-page .acct-signin-actions .btn {
+  height: 48px;
+  padding: 0 20px;
+  font-size: 16px;
+  border-radius: 12px;
+}
+
+:root.tv .spot-card:focus,
+:root.tv .spot-modal button:focus,
+:root.tv .spot-modal input:focus {
+  outline: 3px solid #fff;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(255, 179, 71, 0.34);
+}
+
+/* ---------- Medium desktop / tablet (761px - 980px) ---------- */
+@media (max-width: 980px) and (min-width: 761px) {
+  .set-shell {
+    grid-template-columns: 204px minmax(0, 1fr);
+    gap: 24px;
+  }
+  .set-item,
+  .set-card-head,
+  .set-card-padded .set-card-body,
+  .set-preview-pad,
+  .set-addon-row,
+  .set-embedded-rd .set-row,
+  .set-embedded-import .set-section {
+    padding-inline: 18px;
+  }
+  .set-range {
+    width: 140px;
+  }
+}
+
+/* ==========================================================================
+   TV Mode (:root.tv) — >=56px rows, large type, strong D-pad focus rings
+   ========================================================================== */
+:root.tv .set-page {
+  padding-top: 96px;
+}
+
+:root.tv .set-shell {
+  max-width: 1200px;
+  grid-template-columns: 290px minmax(0, 820px);
+  gap: 40px;
+}
+
+:root.tv .set-sidebar-title {
+  font-size: 32px;
+}
+
+:root.tv .set-nav-list {
+  gap: 6px;
+}
+
+:root.tv .set-nav-btn {
+  min-height: 56px;
+  padding: 8px 16px;
+  border-radius: 14px;
+  font-size: 17.5px;
+  gap: 14px;
+}
+
+:root.tv .set-nav-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+
+:root.tv .set-nav-ico svg {
+  width: 19px;
+  height: 19px;
+}
+
+:root.tv .set-main {
+  max-width: 820px;
+}
+
+:root.tv .set-head-text h2 {
+  font-size: 28px;
+}
+
+:root.tv .set-head-text p {
+  font-size: 15.5px;
+}
+
+:root.tv .set-card-title {
+  font-size: 18px;
+}
+
+:root.tv .set-card-desc {
+  font-size: 14.5px;
+}
+
+:root.tv .set-item,
+:root.tv .set-embedded-rd .set-row,
+:root.tv .set-profile-pick,
+:root.tv .set-addon-row {
+  min-height: 64px;
+  padding: 16px 24px;
+}
+
+:root.tv .set-item-title,
+:root.tv .set-embedded-rd .set-row label,
+:root.tv .set-profile-pick-name,
+:root.tv .set-addon-info b {
+  font-size: 17.5px;
+}
+
+:root.tv .set-item-desc,
+:root.tv .set-embedded-rd .set-hint,
+:root.tv .set-addon-info span {
+  font-size: 14.5px;
+}
+
+:root.tv .set-select-btn {
+  min-height: 46px;
+  min-width: 156px;
+  padding: 0 18px;
+  font-size: 16px;
+  border-radius: 12px;
+}
+
+:root.tv .set-range {
+  width: 220px;
+  height: 36px;
+}
+
+:root.tv .set-val-pill {
+  font-size: 15px;
+  min-width: 58px;
+  padding: 5px 10px;
+}
+
+:root.tv .set-shell .btn-sm {
+  height: 44px;
+  padding: 0 18px;
+  font-size: 15.5px;
+  border-radius: 12px;
+}
+
+:root.tv .set-shell .field .btn {
+  height: 48px !important;
+}
+
+:root.tv .set-shell .input {
+  height: 48px;
+  font-size: 16px;
+}
+
+:root.tv .set-choice-sheet {
+  width: min(520px, 90vw);
+}
+
+:root.tv .set-choice-head h4 {
+  font-size: 21px;
+}
+
+:root.tv .set-choice-opt {
+  min-height: 60px;
+  padding: 12px 18px;
+}
+
+:root.tv .set-choice-opt-text b {
+  font-size: 17.5px;
+}
+
+:root.tv .set-item:focus-within,
+:root.tv .set-embedded-rd .set-row:focus-within {
+  background: rgba(255, 255, 255, 0.075);
+}
+
+:root.tv .set-shell button:focus,
+:root.tv .set-shell a:focus,
+:root.tv .set-shell input:focus,
+:root.tv .set-shell label[tabindex]:focus,
+:root.tv .set-choice-opt:focus {
+  outline: 3px solid #fff;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(255, 179, 71, 0.34);
+  border-radius: 12px;
+}
+
+:root.tv .set-shell .switch:focus {
+  border-radius: 999px;
+}
+
+/* ==========================================================================
+   Phone Mode (<=760px, not TV) — iOS-style group index -> subpage with back
+   ========================================================================== */
+@media (max-width: 760px) {
+  :root:not(.tv) .set-page {
+    padding-top: calc(64px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* iOS-style Settings index */
+  .set-mob-index {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .set-mob-profile {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 16px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--line);
+    text-align: start;
+    transition: background 0.15s;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .set-mob-profile:active {
+    background: rgba(255, 255, 255, 0.09);
+  }
+
+  .set-mob-profile-info {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .set-mob-profile-name {
+    font-size: 17px;
+    font-weight: 800;
+    line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .set-mob-profile-sub {
+    margin-top: 2px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .set-mob-group {
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--line);
+    overflow: hidden;
+  }
+
+  .set-mob-row {
+    width: 100%;
+    min-height: 56px;
+    padding: 11px 14px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    text-align: start;
+    border-top: 1px solid rgba(255, 255, 255, 0.065);
+    transition: background 0.14s;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .set-mob-group > .set-mob-row:first-child {
+    border-top: 0;
+  }
+
+  .set-mob-row:active {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .set-mob-ico {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    background: var(--grp-accent, var(--accent));
+    color: #fff;
+  }
+
+  .set-mob-ico svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .set-mob-row-main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .set-mob-row-title {
+    font-size: 15.5px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.25;
+  }
+
+  .set-mob-row-val {
+    max-width: 42%;
+    font-size: 13px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: end;
+  }
+
+  .set-mob-chev {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    color: var(--faint);
+    display: grid;
+    place-items: center;
+  }
+
+  /* Chevron points forward into the subpage (left in RTL, right in LTR) */
+  [dir='ltr'] .set-mob-chev svg {
+    transform: scaleX(-1);
+  }
+
+  /* Group subpage header with back button */
+  .set-mob-detail {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .set-mob-bar {
+    position: sticky;
+    top: calc(54px + env(safe-area-inset-top, 0px));
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 0 12px;
+    margin-bottom: 6px;
+    background: linear-gradient(var(--bg) 82%, transparent);
+  }
+
+  .set-mob-back {
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid var(--line);
+    color: var(--text);
+    flex: none;
+  }
+
+  .set-mob-back svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  [dir='rtl'] .set-mob-back svg {
+    transform: scaleX(-1);
+  }
+
+  .set-mob-bar-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Full-width phone cards & rows (override legacy styles.css rules cleanly) */
+  :root:not(.tv) .set-stack {
+    gap: 16px;
+  }
+
+  :root:not(.tv) .set-card,
+  :root:not(.tv) .set-embedded-import .set-section {
+    border-radius: 14px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  :root:not(.tv) .set-card-head,
+  :root:not(.tv) .set-card-padded .set-card-body,
+  :root:not(.tv) .set-embedded-import .set-section {
+    padding: 14px 16px;
+  }
+
+  :root:not(.tv) .set-item,
+  :root:not(.tv) .set-preview-pad,
+  :root:not(.tv) .set-addon-row,
+  :root:not(.tv) .set-profile-pick,
+  :root:not(.tv) .set-about-hero,
+  :root:not(.tv) .set-embedded-rd .set-row {
+    padding: 14px 16px;
+  }
+
+  :root:not(.tv) .set-inline-tip {
+    padding: 10px 16px;
+  }
+
+  /* Keep switch rows side-by-side on phone; stack wider controls full-width */
+  :root:not(.tv) .set-item-ctrl:has(.set-slider-ctrl, .seg, .set-actions, .brand-name-input, .spot-open-btn) {
+    flex: 1 0 100%;
+    width: 100%;
+  }
+
+  :root:not(.tv) .set-slider-ctrl {
+    width: 100%;
+  }
+
+  :root:not(.tv) .set-range {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+
+  :root:not(.tv) .set-item-ctrl .seg {
+    display: flex;
+    width: 100%;
+  }
+
+  :root:not(.tv) .set-item-ctrl .seg button {
+    flex: 1;
+    min-width: 0;
+    padding: 7px 6px;
+    font-size: 13px;
+    text-align: center;
+  }
+
+  :root:not(.tv) .set-item-ctrl .brand-name-input {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  :root:not(.tv) .set-item-ctrl .set-actions {
+    width: 100%;
+  }
+
+  :root:not(.tv) .set-item-ctrl .set-actions .btn {
+    flex: 1 1 120px;
+    justify-content: center;
+  }
+
+  :root:not(.tv) .set-item-ctrl .spot-open-btn {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  :root:not(.tv) .set-key-field {
+    flex-wrap: wrap;
+  }
+
+  :root:not(.tv) .set-key-field .input {
+    flex: 1 1 180px;
+    min-width: 0;
+  }
+
+  :root:not(.tv) .set-embedded-rd .set-row {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  :root:not(.tv) .set-embedded-rd .set-row > .grow {
+    flex: 1 1 180px;
+    width: auto;
+  }
+
+  :root:not(.tv) .set-embedded-rd .field {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  :root:not(.tv) .set-embedded-rd .field .input {
+    flex: 1 1 100%;
+    min-width: 0 !important;
+  }
+
+  :root:not(.tv) .set-embedded-rd .field .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  :root:not(.tv) .set-shortcuts-grid {
+    grid-template-columns: 1fr;
+  }
+
+  :root:not(.tv) .set-shortcut-row {
+    padding: 12px 16px;
+    border-inline-end: 0 !important;
+  }
+
+  :root:not(.tv) .set-shortcut-row:nth-child(2) {
+    border-top: 1px solid rgba(255, 255, 255, 0.065);
+  }
+
+  :root:not(.tv) .set-profile-hero .avatar {
+    width: 56px !important;
+    height: 56px !important;
+    font-size: 23px !important;
+  }
+
+  :root:not(.tv) .set-profile-name {
+    font-size: 19px;
+  }
+}

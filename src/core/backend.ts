@@ -980,6 +980,283 @@ export function createBackend(ctx: Ctx) {
     }
   }
 
+  // ---------- automatic subtitle translation (cache + Gemini / Google Translate) ----------
+  const SUB_TR_KEY_RE = /^[a-zA-Z0-9_.:-]{4,120}$/;
+  const SUB_TR_MAX_TRACKS = 80;
+  const SUB_TR_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  const SUB_TR_LANG_MAP: Record<string, string> = {
+    he: 'iw', heb: 'iw', iw: 'iw', en: 'en', eng: 'en', ja: 'ja', jpn: 'ja',
+    es: 'es', spa: 'es', fr: 'fr', fre: 'fr', fra: 'fr', de: 'de', ger: 'de', deu: 'de',
+    ru: 'ru', rus: 'ru', ko: 'ko', kor: 'ko', zh: 'zh-CN', zho: 'zh-CN', chi: 'zh-CN',
+    ar: 'ar', ara: 'ar', it: 'it', ita: 'it', pt: 'pt', por: 'pt', tr: 'tr', tur: 'tr',
+    pl: 'pl', pol: 'pl', nl: 'nl', nld: 'nl', uk: 'uk', ukr: 'uk', auto: 'auto',
+  };
+  const subTrGoogleLang = (code?: string) => {
+    const raw = String(code || '').trim().toLowerCase().replace(/_/g, '-');
+    return SUB_TR_LANG_MAP[raw] || SUB_TR_LANG_MAP[raw.split('-')[0]] || 'auto';
+  };
+  const subTrLangName = (code?: string) => {
+    const c = String(code || '').trim().toLowerCase();
+    if (c === 'he' || c === 'heb' || c === 'iw') return 'Hebrew';
+    if (c === 'en' || c === 'eng') return 'English';
+    if (c === 'ja' || c === 'jpn') return 'Japanese';
+    return c && c !== 'auto' ? c : 'the source language';
+  };
+
+  async function googleTranslateSingle(text: string, sl: string, tl: string): Promise<string> {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
+    const r = await ctx.fetch(url, {}, 20000);
+    if (!r.ok) throw new Error('google ' + r.status);
+    const j = await r.json();
+    return Array.isArray(j?.[0]) ? j[0].map((part: any) => (Array.isArray(part) ? part[0] : '')).join('') : '';
+  }
+
+  async function googleTranslateBatchServer(texts: string[], from: string, to: string): Promise<string[]> {
+    const sl = subTrGoogleLang(from);
+    const tl = subTrGoogleLang(to || 'he');
+    const out = [...texts];
+    const jobs: Array<{ idx: number; prepared: string }> = [];
+    for (let i = 0; i < texts.length; i++) {
+      const stripped = texts[i].replace(/<\/?[ibu]>/gi, '').trim();
+      if (!/\p{L}/u.test(stripped)) continue;
+      jobs.push({ idx: i, prepared: stripped });
+    }
+    const splitSentinels = (txt: string, prefix: string, count: number): string[] | null => {
+      if (count === 1) return [txt.trim()];
+      const re = new RegExp(`\\s*${prefix}(\\d{3})\\s*`, 'g');
+      const marks: Array<{ idx: number; start: number; end: number }> = [];
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(txt))) marks.push({ idx: Number(m[1]), start: m.index, end: m.index + m[0].length });
+      if (marks.length !== count - 1) return null;
+      for (let i = 0; i < marks.length; i++) if (marks[i].idx !== i + 1) return null;
+      const parts: string[] = [];
+      let pos = 0;
+      for (const mk of marks) { parts.push(txt.slice(pos, mk.start).trim()); pos = mk.end; }
+      parts.push(txt.slice(pos).trim());
+      return parts;
+    };
+    const runSlice = async (slice: typeof jobs): Promise<void> => {
+      if (!slice.length) return;
+      if (slice.length === 1) {
+        const t = await googleTranslateSingle(slice[0].prepared, sl, tl);
+        if (t) out[slice[0].idx] = t;
+        return;
+      }
+      const combined = slice.map((x) => x.prepared).join('\n');
+      let prefix = '907';
+      for (let b = 907; b < 999; b++) if (!combined.includes(`${b}0`)) { prefix = String(b); break; }
+      const joined = slice.map((x, i) => (i === 0 ? x.prepared : `\n\n${prefix}${String(i).padStart(3, '0')}\n\n${x.prepared}`)).join('');
+      const translated = await googleTranslateSingle(joined, sl, tl);
+      const parts = splitSentinels(translated, prefix, slice.length);
+      if (parts && parts.length === slice.length && parts.every(Boolean)) {
+        for (let i = 0; i < slice.length; i++) out[slice[i].idx] = parts[i];
+        return;
+      }
+      const mid = Math.floor(slice.length / 2);
+      await runSlice(slice.slice(0, mid));
+      await runSlice(slice.slice(mid));
+    };
+    let cur: typeof jobs = [];
+    let curLen = 0;
+    for (const job of jobs) {
+      const addLen = job.prepared.length + 14;
+      if (cur.length && (cur.length >= 18 || curLen + addLen > 1100)) {
+        await runSlice(cur);
+        cur = [];
+        curLen = 0;
+      }
+      cur.push(job);
+      curLen += addLen;
+    }
+    if (cur.length) await runSlice(cur);
+    return out;
+  }
+
+  function parseGeminiSubJson(payload: any, count: number): Array<string | null> | null {
+    const parts = payload?.candidates?.[0]?.content?.parts;
+    let raw = Array.isArray(parts)
+      ? parts.filter((p: any) => typeof p?.text === 'string' && !p?.thought).map((p: any) => p.text).join('').trim()
+      : '';
+    if (!raw) return null;
+    const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(raw);
+    if (fenced) raw = fenced[1].trim();
+    let parsed: any;
+    try { parsed = JSON.parse(raw); } catch {
+      const a = raw.indexOf('{'), b = raw.lastIndexOf('}');
+      if (a >= 0 && b > a) { try { parsed = JSON.parse(raw.slice(a, b + 1)); } catch { return null; } }
+      else return null;
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const inner = parsed.translations && typeof parsed.translations === 'object' ? parsed.translations : parsed;
+      if (Array.isArray(inner)) parsed = inner;
+      else {
+        const out: Array<string | null> = Array(count).fill(null);
+        let hits = 0;
+        for (let i = 0; i < count; i++) {
+          const v = inner[String(i)] ?? inner[i];
+          if (typeof v === 'string' && v.trim()) { out[i] = v; hits++; }
+        }
+        return hits > 0 ? out : null;
+      }
+    }
+    if (Array.isArray(parsed)) {
+      const out: Array<string | null> = Array(count).fill(null);
+      let hits = 0;
+      if (parsed.every((x) => typeof x === 'string')) {
+        if (parsed.length !== count) return null;
+        for (let i = 0; i < count; i++) if (parsed[i].trim()) { out[i] = parsed[i]; hits++; }
+        return hits > 0 ? out : null;
+      }
+      for (const e of parsed) {
+        const idx = Number(e?.i ?? e?.index ?? e?.id);
+        const val = e?.t ?? e?.text ?? e?.translation;
+        if (Number.isInteger(idx) && idx >= 0 && idx < count && typeof val === 'string' && val.trim()) { out[idx] = val; hits++; }
+      }
+      return hits > 0 ? out : null;
+    }
+    return null;
+  }
+
+  async function geminiTranslateBatchServer(
+    apiKey: string,
+    opts: { texts: string[]; prevContext?: string[]; nextContext?: string[]; from: string; to: string; title?: string },
+  ): Promise<{ ok: true; texts: Array<string | null> } | { ok: false; status: number }> {
+    const toName = subTrLangName(opts.to || 'he');
+    const isHe = toName === 'Hebrew';
+    const systemText = [
+      `You are an expert film and TV subtitle translator translating from ${subTrLangName(opts.from)} to natural, idiomatic ${toName}.`,
+      isHe ? 'Use natural spoken Israeli Hebrew. Keep character/place names consistent and accurately transliterated. Match tone, slang, and gender from context.' : 'Keep names consistent and match tone.',
+      'Keep subtitle lines concise (max ~42 chars per line, max 2 lines). Preserve \\n line breaks (especially "- ...\\n- ..." dialogue turns) and HTML tags (<i>, <b>, <u>).',
+      'Return ONLY a valid JSON object mapping each string index ("0", "1", ...) to its translated string. Keep every key; never merge or skip cues; never include context lines.',
+    ].join(' ');
+    const userPayload: Record<string, unknown> = {};
+    if (opts.title) userPayload.title = opts.title;
+    if (opts.prevContext?.length) userPayload.previous_context_readonly = opts.prevContext.slice(-6);
+    const cuesObj: Record<string, string> = {};
+    for (let i = 0; i < opts.texts.length; i++) cuesObj[String(i)] = opts.texts[i];
+    userPayload.cues_to_translate = cuesObj;
+    if (opts.nextContext?.length) userPayload.next_context_readonly = opts.nextContext.slice(0, 6);
+
+    let lastStatus = 502;
+    for (const model of SUB_TR_GEMINI_MODELS) {
+      const generationConfig: Record<string, unknown> = { temperature: 0.2, responseMimeType: 'application/json' };
+      if (model.includes('2.5')) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      const body = JSON.stringify({
+        systemInstruction: { parts: [{ text: systemText }] },
+        contents: [{ role: 'user', parts: [{ text: JSON.stringify(userPayload) }] }],
+        generationConfig,
+      });
+      try {
+        const r = await ctx.fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }, body },
+          45000,
+        );
+        lastStatus = r.status;
+        if (r.status === 404) continue;
+        if (!r.ok) return { ok: false, status: r.status };
+        const parsed = parseGeminiSubJson(await r.json(), opts.texts.length);
+        if (parsed) return { ok: true, texts: parsed };
+        return { ok: false, status: 502 };
+      } catch {
+        lastStatus = 502;
+      }
+    }
+    return { ok: false, status: lastStatus };
+  }
+
+  async function translateSubs(q: URLSearchParams, i: In): Promise<Out> {
+    const method = (i.method || 'GET').toUpperCase();
+    if (method === 'GET') {
+      const key = (q.get('key') || '').trim();
+      if (!SUB_TR_KEY_RE.test(key)) return json({ error: 'bad key' }, 400);
+      const store = await blob('sub-translations');
+      const entry = store[key];
+      if (!entry || !Array.isArray(entry.cues)) return json({ hit: false });
+      return json({ hit: true, ...entry });
+    }
+    if (method === 'PUT') {
+      try {
+        const body = JSON.parse(i.body || '{}');
+        const key = typeof body?.key === 'string' ? body.key.trim() : '';
+        if (!SUB_TR_KEY_RE.test(key) || !Array.isArray(body?.cues) || body.cues.length > 25000) {
+          return json({ error: 'bad payload' }, 400);
+        }
+        const cues = body.cues
+          .filter((c: any) => c && typeof c.s === 'number' && typeof c.e === 'number' && typeof c.t === 'string')
+          .map((c: any) => ({ s: c.s, e: c.e, t: c.t }));
+        const store = await blob('sub-translations');
+        store[key] = {
+          key,
+          cues,
+          from: typeof body.from === 'string' ? body.from : 'auto',
+          to: typeof body.to === 'string' ? body.to : 'he',
+          engine: body.engine === 'gemini' || body.engine === 'google' ? body.engine : 'custom',
+          complete: !!body.complete,
+          translatedCount: typeof body.translatedCount === 'number' ? body.translatedCount : cues.length,
+          ...(Array.isArray(body.translatedIndices) ? { translatedIndices: body.translatedIndices } : {}),
+          updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : Date.now(),
+        };
+        const keys = Object.keys(store);
+        if (keys.length > SUB_TR_MAX_TRACKS) {
+          keys.sort((a, b) => (store[a]?.updatedAt || 0) - (store[b]?.updatedAt || 0));
+          for (const old of keys.slice(0, keys.length - SUB_TR_MAX_TRACKS)) delete store[old];
+        }
+        persist('sub-translations');
+        return json({ ok: true });
+      } catch {
+        return json({ error: 'bad json' }, 400);
+      }
+    }
+    if (method === 'POST') {
+      try {
+        const body = JSON.parse(i.body || '{}');
+        const texts: string[] = Array.isArray(body?.texts)
+          ? body.texts.filter((x: unknown): x is string => typeof x === 'string')
+          : [];
+        if (!texts.length || texts.length > 80) return json({ error: 'bad texts' }, 400);
+        const from = typeof body?.from === 'string' ? body.from : 'auto';
+        const to = typeof body?.to === 'string' ? body.to : 'he';
+        const title = typeof body?.title === 'string' ? body.title.slice(0, 140) : undefined;
+        const prevContext = Array.isArray(body?.prevContext)
+          ? body.prevContext.filter((x: unknown): x is string => typeof x === 'string').slice(-6)
+          : undefined;
+        const nextContext = Array.isArray(body?.nextContext)
+          ? body.nextContext.filter((x: unknown): x is string => typeof x === 'string').slice(0, 6)
+          : undefined;
+
+        let apiKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+        if (!apiKey && body?.preferEngine !== 'google') {
+          const st = await ctx.load('state').catch(() => null);
+          if (typeof st?.settings?.geminiKey === 'string') apiKey = st.settings.geminiKey.trim();
+        }
+
+        let geminiStatus: number | undefined;
+        if (apiKey && body?.preferEngine !== 'google') {
+          const gRes = await geminiTranslateBatchServer(apiKey, { texts, prevContext, nextContext, from, to, title });
+          if (gRes.ok) {
+            const missingIdx = gRes.texts.map((v, idx) => (v === null ? idx : -1)).filter((idx) => idx >= 0);
+            const filled = gRes.texts.map((v, idx) => v ?? texts[idx]);
+            if (missingIdx.length > 0 && missingIdx.length <= 8) {
+              try {
+                const sub = await googleTranslateBatchServer(missingIdx.map((idx) => texts[idx]), from, to);
+                missingIdx.forEach((idx, k) => { if (sub[k]) filled[idx] = sub[k]; });
+              } catch { /* keep source for missing lines */ }
+            }
+            return json({ texts: filled, engine: 'gemini' });
+          }
+          geminiStatus = gRes.status;
+        }
+
+        const out = await googleTranslateBatchServer(texts, from, to);
+        return json({ texts: out, engine: 'google', ...(geminiStatus ? { geminiStatus } : {}) });
+      } catch (e: any) {
+        return json({ error: 'translate', message: String(e?.message || 'failed') }, 502);
+      }
+    }
+    return json({ error: 'method' }, 405);
+  }
+
   async function state(i: In): Promise<Out> {
     if (!i.method || i.method === 'GET') return json((await ctx.load('state').catch(() => null)) || {});
     try {
@@ -1011,6 +1288,7 @@ export function createBackend(ctx: Ctx) {
         case '/api/stremio-likes': return i.method === 'POST' ? stremioLikesRoute(i) : json({ error: 'method' }, 405);
         case '/api/stremio-like-send': return i.method === 'POST' ? stremioLikeSend(i) : json({ error: 'method' }, 405);
         case '/api/stremio-library': return i.method === 'POST' ? stremioLibrary(i) : json({ error: 'method' }, 405);
+        case '/api/translate-subs': return translateSubs(q, i);
         case '/api/state': return state(i);
         case '/api/ping': return json({ ok: true, app: 'marquee' });
         default: return null;

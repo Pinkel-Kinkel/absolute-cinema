@@ -74,17 +74,18 @@ export function SubtitleMenu(props: {
               <span className="ck">{!selected ? <IconCheck /> : null}</span>
               <span className="grow"><b>{t('off')}</b></span>
             </button>
-            {!tracks ? <div className="sm-row muted">{t('loading')}</div> : (['heb', 'eng'] as const).map((L) => {
+            {(['heb', 'eng'] as const).map((L) => {
               const list = listOf(L);
               const on = selected?.lang === L;
               const best = list.find((s) => !s.embedded && !isSignsSub(s)) || list[0];
-              const dubHint = L === 'eng' && on && !!selected && props.audio === 'en' && isDubMatch(selected, tracks);
+              const dubHint = L === 'eng' && on && !!selected && props.audio === 'en' && isDubMatch(selected, tracks || []);
               return (
-                <div key={L} className={`sm-lang ${on ? 'on' : ''} ${list.length ? '' : 'empty'}`}>
+                <div key={L} className={`sm-lang ${on ? 'on' : ''} ${list.length ? '' : 'sm-unavailable'}`}>
                   <button className="sm-row" disabled={!list.length} onClick={() => { const pick = on && selected ? selected : best; if (pick) choose({ ...pick }); }}>
                     <span className="ck">{on ? <IconCheck /> : null}</span>
                     <span className="grow">
                       <b>{langName(L)}</b>
+                      {!list.length ? <small>{tracks ? t('noSubs') : t('loading')}</small> : null}
                       {dubHint ? <small>{uiLang === 'he' ? 'מותאם לדיבוב' : t('dubSubs')}</small> : null}
                     </span>
                   </button>

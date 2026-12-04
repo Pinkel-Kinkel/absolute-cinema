@@ -1,14 +1,17 @@
+import { cacheQualityGate, isProbedClip, qualityGateDecision, qualityGateReason, type QualityGateReason } from '../lib/qualityGate';
+import '../components/qualityGate.css';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Hls from 'hls.js';
 import { getMeta, hebrewNames, seasonEpisodes } from '../api/meta';
 import { cinemetaMeta, cinemetaSearch } from '../api/cinemeta';
 import { tmdbLocalize } from '../api/tmdb';
-import { getStreams, getSubtitles } from '../api/addons';
+import { activeRdKey, getStreams, getSubtitles } from '../api/addons';
+import { isLazyRdUrl, resolveSingleLazyStream, resolveTopCandidates } from '../api/sources';
 import { useSeasonArt } from '../api/seasonArt';
 import {
   debridPlaceholderKind, isDebridPlaceholder, isDebridPlaceholderUrl,
-  isHardVideoProbe, isUndecodableCodec, likelyUnsupportedAudio,
+  isHardVideoProbe, isLikelyHardVideo, isUndecodableCodec, likelyUnsupportedAudio,
   nextSource, parseStream, rankStreams, shouldTranscodeVideoToH264,
   type AudioContainerHint, type VideoProbeInfo,
 } from '../lib/streams';
@@ -22,7 +25,7 @@ import {
 } from '../lib/failover';
 import { align, applyAlignment, worthApplying } from '../lib/subsync';
 import {
-  getState, mergePlayedRanges, parseRuntimeSeconds, recordProgress,
+  getState, toggleMyList, mergePlayedRanges, parseRuntimeSeconds, recordProgress,
   seriesAudio, seriesAudioLang, setSeriesAudio, setSeriesAudioLang, setSeriesSub,
   setSubPos, updateSettings, useStore, useSubPos,
 } from '../store';
@@ -301,6 +304,7 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
   onDragChange: (active: boolean) => void;
 }) {
   const [cueText, setCueText] = useState('');
+  const [picture, setPicture] = useState({ left: 0, top: 0, width: 0, height: 0 });
   const position = useSubPos();
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ y: number; pos: number; height: number; pointer: number } | null>(null);
@@ -309,6 +313,31 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
     () => [...new Set(cues.flatMap((c) => [c.s, c.e]))].sort((a, b) => a - b),
     [cues],
   );
+
+  useEffect(() => {
+    const el = videoRef.current;
+    const parent = el?.parentElement;
+    if (!el || !parent) return;
+    // object-fit: contain leaves letterbox/pillarbox space outside the picture.
+    const measure = () => {
+      const box = el.getBoundingClientRect();
+      const host = parent.getBoundingClientRect();
+      const scale = el.videoWidth && el.videoHeight
+        ? Math.min(box.width / el.videoWidth, box.height / el.videoHeight) : 1;
+      const width = el.videoWidth ? el.videoWidth * scale : box.width;
+      const height = el.videoHeight ? el.videoHeight * scale : box.height;
+      const next = { left: box.left - host.left + (box.width - width) / 2,
+        top: box.top - host.top + (box.height - height) / 2, width, height };
+      setPicture((prev) => Object.keys(next).every((key) => prev[key as keyof typeof next] === next[key as keyof typeof next]) ? prev : next);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    observer.observe(parent);
+    el.addEventListener('loadedmetadata', measure);
+    el.addEventListener('resize', measure);
+    measure();
+    return () => { observer.disconnect(); el.removeEventListener('loadedmetadata', measure); el.removeEventListener('resize', measure); };
+  }, [videoRef]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -346,6 +375,7 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
 
   if (!cueText && !dragging) return null;
   return (
+    <div className="subtitle-viewport" style={picture}>
     <div className={`subtitle-layer ${dragging ? 'sub-dragging' : ''}`} dir={rtl ? 'rtl' : 'ltr'}>
       {dragging ? <div className="sub-position-guide">{Math.round(position)}%</div> : null}
       <div className="sub-wrap"
@@ -353,7 +383,7 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
           if (e.button !== 0) return;
           e.stopPropagation(); e.preventDefault();
           e.currentTarget.setPointerCapture(e.pointerId);
-          drag.current = { y: e.clientY, pos: position, height: e.currentTarget.closest('.player')!.getBoundingClientRect().height, pointer: e.pointerId };
+          drag.current = { y: e.clientY, pos: position, height: Math.max(1, picture.height), pointer: e.pointerId };
           onDragChange(true);
           setDragging(true);
         }}
@@ -370,6 +400,7 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
         onDoubleClick={(e) => { e.stopPropagation(); setSubPos(8); }}>
         <span dangerouslySetInnerHTML={{ __html: formatCueHtml(cueText) }} />
       </div>
+    </div>
     </div>
   );
 });
@@ -628,7 +659,25 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [syncNote, setSyncNote] = useState<null | { offset: number; ratio: number }>(null);
   const [subErr, setSubErr] = useState<string | null>(null);
   const [torrentOnly, setTorrentOnly] = useState(0);
-  const [current, setCurrent] = useState<StreamInfo | null>(null);
+  const [current, commitCurrent] = useState<StreamInfo | null>(null);
+  const [qualityGate, setQualityGate] = useState<{ stream: StreamInfo; reason: QualityGateReason } | null>(null);
+  const approvedQualityCopy = useRef<string | null>(null);
+  const gateSiblings = useRef<StreamInfo[]>([]);
+  // Every transition, including failover and manual picks, crosses this boundary.
+  const setCurrent = (stream: StreamInfo | null) => {
+    const reason = stream && qualityGateReason(stream, meta?.name, gateSiblings.current);
+    if (stream && reason && approvedQualityCopy.current !== stream.url) {
+      video.current?.pause();
+      hlsRef.current?.destroy();
+      video.current?.removeAttribute('src');
+      video.current?.load();
+      commitCurrent(null);
+      setQualityGate({ stream, reason });
+      return;
+    }
+    setQualityGate(null);
+    commitCurrent(stream);
+  };
   const failedUrlsRef = useRef<string[]>([]);
   // wrong copies (foreign audio, tiny picture, wrong length) skipped by themselves, at most 5 times per video
   const autoSwitchRef = useRef(0);
@@ -1031,6 +1080,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     preprobedCheckedRef.current = null;
     setDebridPreparing(false);
     setSourcesOpen(false);
+    approvedQualityCopy.current = null;
     setStreams(null); setCurrent(null); setFatal(false);
     if (direct) {
       const s = { ...parseStream({ name: 'BitTorrent', title: direct.name, url: direct.url, behaviorHints: { filename: direct.name } }, 'BitTorrent', 'en', false), torrentId: direct.torrentId };
@@ -1047,7 +1097,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       return () => { live = false; pickCtrl.abort(); };
     }
     Promise.all([
-      getStreams(type, videoId, { originalLang: meta.originalLanguage, anime }),
+      getStreams(type, videoId, { originalLang: meta.originalLanguage, anime, imdbId }),
       checkFfmpegInfo(),
     ]).then(async ([r, ffInfo]) => {
       if (!live) return;
@@ -1057,8 +1107,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       setFfmpegOk(hasFfmpeg);
       setNoAddons(!r.streamAddons);
       setTorrentOnly(r.streams.filter((s) => !s.url).length);
-      const playable = demoteBad(rankStreams(r.streams.filter((s) => s.url), rankOpts(hasFfmpeg)), badStreams(id));
-      setStreams(playable);
+      const ranked = demoteBad(rankStreams(r.streams.filter((s) => s.url), rankOpts(hasFfmpeg)), badStreams(id));
+      gateSiblings.current = r.streams;
+      const gate = qualityGateDecision(ranked, meta.name, r.streams);
+      cacheQualityGate(type, videoId, gate);
+      setStreams(ranked);
+      const playable = gate.blocked ? ranked : ranked.filter((s) => !qualityGateReason(s, meta.name, r.streams));
       const picked = takePick(videoId);
       if (picked && picked.url) {
         const first = playable.find((s) => s.url === picked.url) || picked;
@@ -1067,15 +1121,56 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         return;
       }
       manualUrlRef.current = null;
-      const first = playable[0];
-      if (!first) return;
-      if (!hasFfmpeg || first.isHls || first.magnet || playable.length < 2) {
+      if (!playable.length) return;
+      if (gate.blocked) {
+        // Show the quality gate before making any Real-Debrid API calls.
+        setCurrent(playable[0]);
+        return;
+      }
+      // Lazily resolve only the top candidates (in parallel, max 3) via device-local Real-Debrid.
+      const rdKey = activeRdKey();
+      let activePlayable = playable;
+      let rdAttempted = 0;
+      if (rdKey && playable.some((s) => isLazyRdUrl(s.url))) {
+        const res = await resolveTopCandidates(playable, {
+          rdKey,
+          maxParallel: 3,
+          maxBatches: 2,
+          needSmoothCheck: hasFfmpeg && playable.length > 1 && isLikelyHardVideo(playable[0]),
+          skipUrls: failedUrlsRef.current,
+          signal: pickCtrl.signal,
+        });
+        if (!live) return;
+        rdAttempted = res.attempted;
+        if (res.uncachedUrls.length) {
+          const allUncached = res.uncachedUrls.flatMap((u) => {
+            const upd = res.resolvedByOrigUrl.get(u)?.url;
+            return upd && upd !== u ? [u, upd] : [u];
+          });
+          failedUrlsRef.current = [...new Set([...failedUrlsRef.current, ...allUncached])];
+        }
+        if (res.resolvedByOrigUrl.size > 0) {
+          const updatedRanked = ranked.map((s) => (s.url && res.resolvedByOrigUrl.get(s.url)) || s);
+          setStreams(updatedRanked);
+          activePlayable = res.streams;
+        }
+      }
+      const readyPlayable = activePlayable.filter(
+        (s) => s.url && !failedUrlsRef.current.includes(s.url) && !isLazyRdUrl(s.url),
+      );
+      const first = readyPlayable[0]
+        || (!rdAttempted ? activePlayable.find((s) => s.url && !failedUrlsRef.current.includes(s.url)) : undefined);
+      if (!first) {
+        setFatal(true);
+        return;
+      }
+      if (!hasFfmpeg || first.isHls || first.magnet || readyPlayable.length < 2) {
         setCurrent(first);
         return;
       }
       // On PC: probe top 2-3 candidates in parallel so an HEVC/10-bit/AV1 top choice yields to a smooth H.264 8-bit copy
       // at the same or higher resolution before playback starts. Fast-exits with 0 extra latency when #0 is already smooth H.264.
-      const candidates = pickProbeCandidates(playable, { badKeys: badStreams(id), max: 3 });
+      const candidates = pickProbeCandidates(readyPlayable, { badKeys: badStreams(id), max: 3 });
       if (candidates.length < 2) {
         setCurrent(first);
         return;
@@ -1431,6 +1526,42 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     let cancelled = false;
     const probeCtrl = new AbortController();
 
+    if (isLazyRdUrl(url)) {
+      const rdKey = activeRdKey();
+      if (!rdKey) {
+        onSourceError('error');
+        return;
+      }
+      resolveSingleLazyStream(current, rdKey, probeCtrl.signal).then((res) => {
+        if (cancelled) return;
+        if (res.cached && res.stream.url && !isLazyRdUrl(res.stream.url)) {
+          if (approvedQualityCopy.current === url) approvedQualityCopy.current = res.stream.url;
+          if (manualUrlRef.current === url) manualUrlRef.current = res.stream.url;
+          setStreams((prev) => (prev ? prev.map((s) => (s.url === url ? res.stream : s)) : prev));
+          commitCurrent(res.stream);
+          return;
+        }
+        const extras = res.cached === false && res.stream.url && res.stream.url !== url ? [url, res.stream.url] : [url];
+        const failed = [...new Set([...failedUrlsRef.current, ...extras])];
+        failedUrlsRef.current = failed;
+        if (res.cached === false) {
+          setStreams((prev) => (prev ? prev.map((s) => (s.url === url ? res.stream : s)) : prev));
+        }
+        const wasManual = manualUrlRef.current === url;
+        if (wasManual) toast(t('rdNotCached'));
+        const next = streams ? nextSource(current, streams, failed, { preferCached: true }) : null;
+        if (next && failed.length < 10) {
+          if (approvedQualityCopy.current === url && next.url) approvedQualityCopy.current = next.url;
+          setCurrent(next);
+        } else {
+          setFatal(true);
+        }
+      }).catch(() => {
+        if (!cancelled) onSourceError('error');
+      });
+      return () => { cancelled = true; probeCtrl.abort(); };
+    }
+
     const wantSeriesLang = anime ? seriesAudio(id) : (type === 'series' ? seriesAudioLang(id) : undefined);
 
     const attachDirect = (sourceUrl: string) => {
@@ -1526,6 +1657,19 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           probingRef.current = false;
           setProbing(false);
           handleDebridPlaceholder(current, j.finalUrl || sourceUrl);
+          return;
+        }
+
+        if (isProbedClip(j.duration, metaRuntimeRef.current) && approvedQualityCopy.current !== current.url) {
+          probingRef.current = false;
+          setProbing(false);
+          if (failoverRef.current(current)) return;
+          cacheQualityGate(type, videoId, { blocked: true, reason: 'extra' });
+          el.pause();
+          el.removeAttribute('src');
+          el.load();
+          commitCurrent(null);
+          setQualityGate({ stream: current, reason: 'extra' });
           return;
         }
 
@@ -1733,7 +1877,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const startedAt = useRef(0);
   useEffect(() => { startedAt.current = 0; }, [current?.url, retryNonce]);
   useEffect(() => {
-    if (!current?.url || fatal || sourcesOpen || debridSleepingRef.current || probing) return;
+    if (!current?.url || isLazyRdUrl(current.url) || fatal || sourcesOpen || debridSleepingRef.current || probing) return;
     const isRemux = remuxRef.current.active;
     const limit = startedAt.current ? 25000 : current.torrentId ? 45000 : isRemux ? 25000 : 12000;
     if (!waiting && startedAt.current) return;
@@ -1841,7 +1985,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   // Start ONLINE subtitles immediately (by IMDb id via addons + Wizdom + OpenSubtitles v3 fallback).
   useEffect(() => {
-    if (!current?.url) return;
+    if (!current?.url || isLazyRdUrl(current.url)) return;
     const subUrl = current.url;
     let live = true;
     let resolveWait!: () => void;
@@ -2413,6 +2557,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (e: KeyboardEvent) => {
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
+    if (qualityGate) return;
     const k = e.key.toLowerCase();
     if (k === ' ' || k === 'k' || (k === 'enter' && !menu && !(e.target as HTMLElement)?.closest?.('button'))) { e.preventDefault(); togglePlay(); }
     else if (k === 'mediaplaypause') togglePlay();
@@ -2743,11 +2888,39 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         onError={(e) => { if (e.currentTarget.getAttribute('src') || hlsRef.current) onSourceError('error'); }}
       />
 
+      {qualityGate ? <div className="quality-gate" onKeyDown={(e) => {
+        if (e.key === 'Escape') { e.stopPropagation(); leave(); }
+        if (e.key !== 'Tab') return;
+        const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>('button');
+        const first = buttons[0], last = buttons[buttons.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }} role="dialog" aria-modal="true" aria-labelledby="quality-gate-title" style={{ backgroundImage: loadBg ? 'linear-gradient(#080808b8, #080808ef), url(' + JSON.stringify(loadBg) + ')' : undefined }}>
+        <div className="quality-gate-card">
+          <h1 id="quality-gate-title">{t('qualityGateTitle')}</h1>
+          <p>{t(qualityGate.reason === 'extra' ? 'qualityGateExtra' : qualityGate.reason === 'hardsub' ? 'qualityGateHardSub' : 'qualityGateCam')}</p>
+          <div className="quality-gate-actions">
+            <button autoFocus className="btn btn-primary" onClick={() => {
+              approvedQualityCopy.current = qualityGate.stream.url || null;
+              manualUrlRef.current = qualityGate.stream.url || null;
+              commitCurrent({ ...qualityGate.stream, qualityLabel: qualityGate.reason === 'cam' ? 'CAM' : qualityGate.reason === 'extra' ? 'EXTRA' : 'HC' });
+              setQualityGate(null);
+            }}>{t('qualityGatePlayAnyway')}</button>
+            <button className="btn btn-glass" onClick={() => {
+              if (!meta) return;
+              if (!getState().myList.some((item) => item.id === meta.id)) toggleMyList(meta);
+              toast(t('qualityGateSaved'));
+              navigate(titleHref(type, id));
+            }}>{t('qualityGateNotify')}</button>
+            <button className="btn btn-glass" onClick={leave}>{t('back')}</button>
+          </div>
+        </div>
+      </div> : null}
       <Reactions />
       <SubtitleOverlay videoRef={video} cues={cues} offset={offset} rtl={rtlSub} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
 
       <AnimatePresence>
-        {!sourcesOpen && ((!fatal && streams?.length !== 0 && !firstFrame) || debridPreparing) ? (
+        {!qualityGate && !sourcesOpen && ((!fatal && streams?.length !== 0 && !firstFrame) || debridPreparing) ? (
           <LoadingScreen
             key="load"
             name={loadTitle}

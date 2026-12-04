@@ -16,6 +16,9 @@ export interface Item {
   genres?: string[]; // canonical English genre names (see genres.ts)
   imdbRating?: number;
   tmdbRating?: number;
+  votes?: number;
+  votesSource?: 'imdb' | 'tmdb';
+  originalLanguage?: string;
   imdbId?: string;
   tmdbId?: number;
   cast?: string[];
@@ -89,8 +92,10 @@ export interface Settings {
   tmdbKey: string;
   omdbKey: string;
   mdblistKey: string;
+  geminiKey?: string;
   rdKey?: string;
   rdEnabled?: boolean;
+  extraSources?: boolean; // default on when an RD key exists
   stremio?: StremioAccountInfo | null;
   addons: string[]; // manifest URLs
   subtitleSize: number; // 0.7 .. 1.6

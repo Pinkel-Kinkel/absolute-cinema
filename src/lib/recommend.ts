@@ -2,7 +2,7 @@
 // then scores titles by genre, director, cast, decade and anime-ness.
 import type { AppState, Item } from '../types';
 
-type Profile = { w: Map<string, number>; signals: number; total: number; norm: number; tasteNorm: number; seen: Set<string>; disliked: Set<string> };
+type Profile = { w: Map<string, number>; signals: number; total: number; norm: number; tasteNorm: number; seen: Set<string>; disliked: Set<string>; languages: Map<string, number>; languageTotal: number };
 
 function features(it: Item): [string, number][] {
   const f: [string, number][] = [];
@@ -17,6 +17,7 @@ function features(it: Item): [string, number][] {
 }
 
 function keyOf(it: Item) { return it.imdbId || it.id; }
+function languageOf(it: Item) { return it.originalLanguage?.trim().toLowerCase().split(/[-_]/)[0]; }
 
 export function buildProfile(s: AppState): Profile {
   const sig = new Map<string, { it: Item; v: number }>();
@@ -28,7 +29,13 @@ export function buildProfile(s: AppState): Profile {
   };
   const seen = new Set<string>();
   const disliked = new Set<string>();
+  const watched = new Map<string, Item>();
+  const remember = (it: Item) => {
+    const saved = s.items[it.id];
+    watched.set(keyOf(it), { ...it, originalLanguage: it.originalLanguage || saved?.originalLanguage || watched.get(keyOf(it))?.originalLanguage });
+  };
   for (const h of Object.values(s.history)) {
+    remember(h.item);
     seen.add(keyOf(h.item));
     const finishedEps = Object.values(h.videos).filter((v) => v.finished).length;
     if (h.item.type === 'movie') add(h.item, h.finished ? 2 : h.duration && h.position / h.duration > 0.3 ? 0.8 : 0.2);
@@ -38,6 +45,7 @@ export function buildProfile(s: AppState): Profile {
   for (const [id, v] of Object.entries(s.ratings)) {
     const it = s.items[id];
     if (!it) continue;
+    remember(it);
     add(it, v === 2 ? 5 : v === 1 ? 3 : -3);
     if (v === -1) disliked.add(keyOf(it));
     seen.add(keyOf(it));
@@ -52,7 +60,15 @@ export function buildProfile(s: AppState): Profile {
   }
   const norm = Math.sqrt([...w.values()].reduce((s, x) => s + x * x, 0));
   const tasteNorm = Math.sqrt([...w.entries()].filter(([k]) => !k.startsWith('t:')).reduce((s, [, x]) => s + x * x, 0));
-  return { w, signals: sig.size, total, norm, tasteNorm, seen, disliked };
+  const languages = new Map<string, number>();
+  let languageTotal = 0;
+  for (const it of watched.values()) {
+    const lang = languageOf(it);
+    if (!lang) continue;
+    languages.set(lang, (languages.get(lang) || 0) + 1);
+    languageTotal++;
+  }
+  return { w, signals: sig.size, total, norm, tasteNorm, seen, disliked, languages, languageTotal };
 }
 
 /** Raw affinity of an item to the profile. */
@@ -85,13 +101,41 @@ export function matchPercent(p: Profile, it: Item) {
 const MATCH_CENTER = 0.3;
 const MATCH_SPREAD = 9;
 
+/** Vote counts and rating scales must come from the same provider. */
+export function recommendationEligible(it: Item) {
+  if (Number.isFinite(it.votes) && it.votes! >= 0 && it.votesSource) {
+    const imdb = it.votesSource === 'imdb';
+    if (it.votes! < (imdb ? 3000 : 150)) return false;
+    const rating = imdb ? it.imdbRating : it.tmdbRating;
+    return !(rating != null && rating >= 8.8 && it.votes! < (imdb ? 25000 : 1500));
+  }
+  // Missing vote data is not evidence of a reliable high rating.
+  return Number.isFinite(it.popularity) && it.popularity! >= 10;
+}
+
+/** Attach only confirmed IMDb counts; the ratings API uses zero for missing data. */
+export function withRecommendationVotes(items: Item[], votes: ReadonlyMap<string, number>): Item[] {
+  return items.map((it) => {
+    const count = votes.get(keyOf(it));
+    // Keep a known failing TMDB signal even if IMDb has a larger audience.
+    if (it.votesSource === 'tmdb' && !recommendationEligible(it)) return it;
+    return count != null && Number.isFinite(count) && count > 0
+      ? { ...it, votes: count, votesSource: 'imdb' }
+      : it;
+  });
+}
+
 export function recommend(p: Profile, pool: Item[], limit = 24) {
   const out = new Map<string, { it: Item; s: number }>();
   for (const it of pool) {
     const k = keyOf(it);
-    if (p.seen.has(k) || p.disliked.has(k) || out.has(k)) continue;
+    if (p.seen.has(k) || p.disliked.has(k) || out.has(k) || !recommendationEligible(it)) continue;
     const rating = (it.imdbRating || it.tmdbRating || 6.3) - 6.3;
-    const s = affinity(p, it) + rating * (p.total / Math.max(1, p.signals)) * 0.12;
+    const lang = languageOf(it);
+    const unfamiliar = lang && p.languageTotal > 0 && (p.languages.get(lang) || 0) / p.languageTotal < 0.03;
+    // Subtract a profile-scaled penalty: multiplying negative scores would promote them.
+    const penalty = unfamiliar ? Math.max(1, p.norm) * 2 : 0;
+    const s = affinity(p, it) + rating * (p.total / Math.max(1, p.signals)) * 0.12 - penalty;
     out.set(k, { it, s });
   }
   return [...out.values()].sort((a, b) => b.s - a.s).slice(0, limit).map((x) => x.it);

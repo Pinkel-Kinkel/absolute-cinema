@@ -451,11 +451,9 @@ export function selectDisplayLogo(opts: {
 }): string | undefined {
   const { lang, hasTmdbKey, metaLogo, itemLogo, failed } = opts;
   const ok = (u?: string) => (u && !failed?.[u] ? u : undefined);
-  if (lang === 'he') {
-    if (!hasTmdbKey) return undefined;
-    const cand = ok(metaLogo);
-    return cand && isTmdbImageUrl(cand) ? cand : undefined;
-  }
+  // Hebrew pages prefer the Hebrew logo TMDB picked (pickLogo); without one the official English logo is used,
+  // which reads better than plain text over the art.
+  void lang; void hasTmdbKey;
   return ok(metaLogo) || ok(itemLogo);
 }
 
@@ -479,6 +477,9 @@ export function fromTmdb(r: any, type: Kind): Item {
     description: r.overview || undefined,
     genres: [...new Set(genres as string[])],
     tmdbRating: r.vote_average ? Math.round(r.vote_average * 10) / 10 : undefined,
+    votes: typeof r.vote_count === 'number' ? r.vote_count : undefined,
+    votesSource: typeof r.vote_count === 'number' ? 'tmdb' : undefined,
+    originalLanguage: r.original_language || undefined,
     anime,
     popularity: r.popularity,
     country: (r.origin_country || []).join(', ') || undefined,
@@ -607,8 +608,11 @@ export function pickLogo(logos: any[] | undefined, lang: Lang): string | undefin
     const size = /\.svg$/i.test(String(hit.file_path)) ? 'original' : 'w500';
     return img(hit.file_path, size);
   };
-  // in Hebrew only a Hebrew logo: an English one would contradict the Hebrew title, which then shows as text
-  if (lang === 'he') return pickFrom(usable.filter((x) => isHeIso(x.iso_639_1)));
+  // Hebrew first, then the official English/textless logo (as Stremio shows it); never a Japanese/other-script one.
+  if (lang === 'he') {
+    const he = pickFrom(usable.filter((x) => isHeIso(x.iso_639_1)));
+    if (he) return he;
+  }
   for (const l of ['en', null] as const) {
     const chosen = pickFrom(usable.filter((x) => (x.iso_639_1 || null) === l));
     if (chosen) return chosen;
@@ -626,6 +630,9 @@ export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: numb
     include_video_language: lang === 'he' ? 'he,en' : 'en',
   });
   const base = fromTmdb(d, type);
+  // poster_path follows TMDB's own default (often the Japanese poster for anime); the image list is
+  // already limited to he/en/textless, so pick from it: Hebrew, then English, then textless.
+  base.poster = pickPoster(d.images?.posters, lang, 'w342') || base.poster;
   const imdbId: string | undefined = d.external_ids?.imdb_id || d.imdb_id || undefined;
   const rawCast: any[] = (d.credits?.cast || []).slice(0, 15);
   const rawDir: any[] = type === 'movie'

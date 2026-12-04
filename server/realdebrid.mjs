@@ -9,6 +9,7 @@ const UA = 'Marquee/1.0 (personal media app)';
 const LINK_TTL = 60 * 60 * 1000; // 1 hour
 const INSTANT_TTL = 5 * 60 * 1000; // 5 minutes
 const POLL_TIMEOUT_MS = 25000;
+const FAST_POLL_TIMEOUT_MS = 3500;
 const HASH_RE = /^[0-9a-f]{40}$/i;
 const VIDEO_RE = /\.(mp4|mkv|avi|mov|webm|m4v|ts|m2ts|wmv|flv|mpg|mpeg)$/i;
 const SAMPLE_RE = /\b(sample|trailer|preview|bonus|extras?)\b/i;
@@ -112,15 +113,38 @@ function matchEpisode(filePath, season, episode) {
   return 0;
 }
 
-/** Pick the torrent file to select: explicit fileIdx, matching episode, or largest video. */
+function normPath(p) {
+  return String(p || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase().trim();
+}
+
+function baseName(p) {
+  const n = normPath(p);
+  const idx = n.lastIndexOf('/');
+  return idx >= 0 ? n.slice(idx + 1) : n;
+}
+
+/** Pick the torrent file to select: explicit filename, fileIdx, matching episode, or largest video. */
 export function pickFile(files, opts = {}) {
   if (!Array.isArray(files) || !files.length) return null;
-  const { fileIdx, season, episode } = opts;
+  const { fileIdx, filename, season, episode } = opts;
+  const videos = files.filter(isVideoFile);
+  if (filename && String(filename).trim() && videos.length) {
+    const wantPath = normPath(filename);
+    const wantBase = baseName(filename);
+    const exactSuffix = videos.find((f) => {
+      const fp = normPath(f.path);
+      return fp === wantPath || fp.endsWith('/' + wantPath);
+    });
+    if (exactSuffix) return exactSuffix;
+    if (wantBase) {
+      const byBase = videos.find((f) => baseName(f.path) === wantBase);
+      if (byBase) return byBase;
+    }
+  }
   if (Number.isInteger(fileIdx) && fileIdx >= 0) {
     const direct = files.find((f) => f.id === fileIdx + 1) || files[fileIdx];
     if (direct && isVideoFile(direct)) return direct;
   }
-  const videos = files.filter(isVideoFile);
   const mainVideos = videos.filter((f) => !isSampleFile(f));
   const pool = mainVideos.length ? mainVideos : videos;
 
@@ -166,13 +190,14 @@ function waitWithSignal(promise, signal, onDetach) {
   });
 }
 
-async function resolveLink(token, { hash, fileIdx, season, episode }, signal) {
-  const key = `${tokenFingerprint(token)}|${hash}|${fileIdx ?? ''}|${season ?? ''}|${episode ?? ''}`;
+async function resolveLink(token, { hash, fileIdx, filename, season, episode, cachedOnly = false }, signal) {
+  const linkKey = `${tokenFingerprint(token)}|${hash}|${fileIdx ?? ''}|${(filename || '').toLowerCase()}|${season ?? ''}|${episode ?? ''}`;
   const now = Date.now();
-  const cached = linkCache.get(key);
-  if (cached && cached.expires > now) return cached.data;
+  const cached = linkCache.get(linkKey);
+  if (cached && cached.expires > now) return { cached: true, ...cached.data };
 
-  let entry = inflight.get(key);
+  const inflightKey = `${linkKey}|${cachedOnly ? 'fast' : 'full'}`;
+  let entry = inflight.get(inflightKey);
   if (!entry) {
     const jobCtrl = new AbortController();
     const jobSignal = jobCtrl.signal;
@@ -184,99 +209,137 @@ async function resolveLink(token, { hash, fileIdx, season, episode }, signal) {
         signal: jobSignal,
       });
       if (!add.ok || !add.json?.id) throw rdError(add, 'addMagnet failed');
-      const id = String(add.json.id);
+      let torrentId = String(add.json.id);
 
-      const dropTorrent = () => rdFetch(token, `/torrents/delete/${encodeURIComponent(id)}`, { method: 'DELETE', timeoutMs: 6000 }).catch(() => {});
+      const dropTorrent = () => {
+        if (!torrentId) return;
+        const delId = torrentId;
+        torrentId = '';
+        rdFetch(token, `/torrents/delete/${encodeURIComponent(delId)}`, { method: 'DELETE', timeoutMs: 6000 }).catch(() => {});
+      };
 
-      const deadline = Date.now() + POLL_TIMEOUT_MS;
-      let info = null;
-      // Wait for magnet metadata if still converting
-      while (Date.now() < deadline) {
-        const r = await rdFetch(token, `/torrents/info/${encodeURIComponent(id)}`, { signal: jobSignal });
-        if (!r.ok || !r.json) throw rdError(r, 'torrents/info failed');
-        info = r.json;
-        if (info.status !== 'magnet_conversion') break;
-        await sleep(500, jobSignal);
-      }
-      if (!info) {
-        dropTorrent();
-        throw Object.assign(new Error('magnet conversion timeout'), { httpStatus: 504 });
-      }
-      if (info.status === 'magnet_error' || info.status === 'error' || info.status === 'virus' || info.status === 'dead') {
-        dropTorrent();
-        throw Object.assign(new Error(`torrent ${info.status}`), { httpStatus: 502 });
-      }
-
-      const picked = pickFile(info.files, { fileIdx, season, episode });
-      if (!picked) {
-        dropTorrent();
-        throw Object.assign(new Error('no playable file in torrent'), { httpStatus: 404 });
-      }
-
-      if (info.status === 'waiting_files_selection') {
-        const sel = await rdFetch(token, `/torrents/selectFiles/${encodeURIComponent(id)}`, {
-          method: 'POST',
-          body: `files=${encodeURIComponent(String(picked.id))}`,
-          signal: jobSignal,
-        });
-        if (!sel.ok) {
+      try {
+        const convertDeadline = Date.now() + (cachedOnly ? FAST_POLL_TIMEOUT_MS : POLL_TIMEOUT_MS);
+        let info = null;
+        // Wait for magnet metadata if still converting
+        while (true) {
+          const r = await rdFetch(token, `/torrents/info/${encodeURIComponent(torrentId)}`, { signal: jobSignal });
+          if (!r.ok || !r.json) throw rdError(r, 'torrents/info failed');
+          info = r.json;
+          if (info.status !== 'magnet_conversion') break;
+          if (Date.now() >= convertDeadline) {
+            dropTorrent();
+            if (cachedOnly) return { cached: false, status: 'magnet_conversion' };
+            throw Object.assign(new Error('magnet conversion timeout'), { httpStatus: 504 });
+          }
+          await sleep(400, jobSignal);
+        }
+        if (!info) {
           dropTorrent();
-          throw rdError(sel, 'selectFiles failed');
+          if (cachedOnly) return { cached: false, status: 'magnet_conversion' };
+          throw Object.assign(new Error('magnet conversion timeout'), { httpStatus: 504 });
         }
-      }
-
-      // Poll until downloaded (cached torrents finish immediately)
-      let waitMs = 250;
-      while (info.status !== 'downloaded') {
-        if (Date.now() >= deadline) {
-          throw Object.assign(new Error('torrent not ready yet'), { httpStatus: 504 });
-        }
-        await sleep(waitMs, jobSignal);
-        waitMs = 1000;
-        const r = await rdFetch(token, `/torrents/info/${encodeURIComponent(id)}`, { signal: jobSignal });
-        if (!r.ok || !r.json) throw rdError(r, 'torrents/info failed');
-        info = r.json;
         if (info.status === 'magnet_error' || info.status === 'error' || info.status === 'virus' || info.status === 'dead') {
           dropTorrent();
+          if (cachedOnly) return { cached: false, status: info.status };
           throw Object.assign(new Error(`torrent ${info.status}`), { httpStatus: 502 });
         }
+
+        const picked = pickFile(info.files, { fileIdx, filename, season, episode });
+        if (!picked) {
+          dropTorrent();
+          if (cachedOnly) return { cached: false, status: 'no_file' };
+          throw Object.assign(new Error('no playable file in torrent'), { httpStatus: 404 });
+        }
+
+        if (info.status === 'waiting_files_selection') {
+          const sel = await rdFetch(token, `/torrents/selectFiles/${encodeURIComponent(torrentId)}`, {
+            method: 'POST',
+            body: `files=${encodeURIComponent(String(picked.id))}`,
+            signal: jobSignal,
+          });
+          if (!sel.ok) {
+            dropTorrent();
+            throw rdError(sel, 'selectFiles failed');
+          }
+        }
+
+        // Poll until downloaded (cached torrents finish immediately; cachedOnly never waits on downloads)
+        const pollDeadline = Date.now() + (cachedOnly ? FAST_POLL_TIMEOUT_MS : POLL_TIMEOUT_MS);
+        const delays = cachedOnly ? [250, 500, 900, 1200] : [250, 1000];
+        let step = 0;
+        let activeDownloadChecks = 0;
+        while (info.status !== 'downloaded' || !Array.isArray(info.links) || !info.links.length) {
+          if (Date.now() >= pollDeadline) {
+            if (cachedOnly) {
+              dropTorrent();
+              return { cached: false, status: String(info.status || 'not_cached') };
+            }
+            throw Object.assign(new Error('torrent not ready yet'), { httpStatus: 504 });
+          }
+          const waitMs = Math.min(delays[Math.min(step++, delays.length - 1)], Math.max(50, pollDeadline - Date.now()));
+          await sleep(waitMs, jobSignal);
+          const r = await rdFetch(token, `/torrents/info/${encodeURIComponent(torrentId)}`, { signal: jobSignal });
+          if (!r.ok || !r.json) throw rdError(r, 'torrents/info failed');
+          info = r.json;
+          if (info.status === 'magnet_error' || info.status === 'error' || info.status === 'virus' || info.status === 'dead') {
+            dropTorrent();
+            if (cachedOnly) return { cached: false, status: info.status };
+            throw Object.assign(new Error(`torrent ${info.status}`), { httpStatus: 502 });
+          }
+          if (cachedOnly && (info.status === 'downloading' || info.status === 'queued') && (Number(info.progress) || 0) < 100) {
+            activeDownloadChecks++;
+            if (activeDownloadChecks >= 2) {
+              dropTorrent();
+              return { cached: false, status: String(info.status) };
+            }
+          }
+        }
+
+        const links = Array.isArray(info.links) ? info.links : [];
+        if (!links.length) {
+          dropTorrent();
+          if (cachedOnly) return { cached: false, status: 'no_links' };
+          throw Object.assign(new Error('no download links'), { httpStatus: 502 });
+        }
+
+        let hosterLink = links[0];
+        if (links.length > 1 && Array.isArray(info.files)) {
+          const selected = info.files.filter((f) => f.selected === 1);
+          const pos = selected.findIndex((f) => f.id === picked.id);
+          if (pos >= 0 && links[pos]) hosterLink = links[pos];
+        }
+
+        const un = await rdFetch(token, '/unrestrict/link', {
+          method: 'POST',
+          body: `link=${encodeURIComponent(hosterLink)}`,
+          signal: jobSignal,
+        });
+        if (!un.ok || !un.json?.download) throw rdError(un, 'unrestrict failed');
+        const download = String(un.json.download);
+        if (!/^https?:\/\//i.test(download)) throw Object.assign(new Error('bad download url'), { httpStatus: 502 });
+
+        torrentId = ''; // downloaded & unrestricted: keep on RD so link remains valid
+        const data = {
+          url: download,
+          filename: un.json.filename || picked.path?.split('/').pop() || '',
+          filesize: un.json.filesize || picked.bytes || 0,
+          mimeType: un.json.mimeType || '',
+        };
+        if (linkCache.size >= 500) linkCache.delete(linkCache.keys().next().value);
+        linkCache.set(linkKey, { expires: Date.now() + LINK_TTL, data });
+        return { cached: true, ...data };
+      } catch (err) {
+        if (cachedOnly) dropTorrent();
+        throw err;
       }
-
-      const links = Array.isArray(info.links) ? info.links : [];
-      if (!links.length) throw Object.assign(new Error('no download links'), { httpStatus: 502 });
-
-      let hosterLink = links[0];
-      if (links.length > 1 && Array.isArray(info.files)) {
-        const selected = info.files.filter((f) => f.selected === 1);
-        const pos = selected.findIndex((f) => f.id === picked.id);
-        if (pos >= 0 && links[pos]) hosterLink = links[pos];
-      }
-
-      const un = await rdFetch(token, '/unrestrict/link', {
-        method: 'POST',
-        body: `link=${encodeURIComponent(hosterLink)}`,
-        signal: jobSignal,
-      });
-      if (!un.ok || !un.json?.download) throw rdError(un, 'unrestrict failed');
-      const download = String(un.json.download);
-      if (!/^https?:\/\//i.test(download)) throw Object.assign(new Error('bad download url'), { httpStatus: 502 });
-
-      const data = {
-        url: download,
-        filename: un.json.filename || picked.path?.split('/').pop() || '',
-        filesize: un.json.filesize || picked.bytes || 0,
-        mimeType: un.json.mimeType || '',
-      };
-      if (linkCache.size >= 500) linkCache.delete(linkCache.keys().next().value);
-      linkCache.set(key, { expires: Date.now() + LINK_TTL, data });
-      return data;
     })().finally(() => {
-      inflight.delete(key);
+      inflight.delete(inflightKey);
     });
     // Prevent unhandled rejection if all waiters detach before the job settles
     promise.catch(() => {});
     entry = { promise, ctrl: jobCtrl, waiters: 0 };
-    inflight.set(key, entry);
+    inflight.set(inflightKey, entry);
   }
 
   entry.waiters++;
@@ -363,8 +426,10 @@ function parseResolveParams(q) {
   return {
     hash,
     fileIdx: parseIntOpt('file', 0),
+    filename: (q.get('filename') || '').trim().slice(0, 300) || undefined,
     season: parseIntOpt('season', 0),
     episode: parseIntOpt('episode', 1),
+    cachedOnly: q.get('cachedOnly') === '1' || q.get('cachedOnly') === 'true',
   };
 }
 
@@ -409,6 +474,10 @@ export function rdRoute(req, res, u, { getRdKey, readBody } = {}) {
 
       const data = await resolveLink(token, params, ctrl.signal);
       if (res.destroyed || res.headersSent) return;
+      if (data.cached === false) {
+        if (p === '/api/rd/play') return send(res, 404, { cached: false, error: 'not cached', status: data.status });
+        return send(res, 200, { cached: false, status: data.status });
+      }
       if (p === '/api/rd/play') {
         res.writeHead(302, { Location: data.url, 'Cache-Control': 'no-store' });
         return res.end();

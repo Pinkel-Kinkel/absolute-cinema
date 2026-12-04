@@ -1,11 +1,12 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import '@fontsource-variable/heebo';
 import '@fontsource-variable/inter';
 import './styles.css';
 import { App } from './App';
+import { IntroSplash, shouldPlayIntro } from './components/IntroSplash';
 import { UpdateToast } from './components/UpdateToast';
-import { getState, loadFromServer } from './store';
+import { getState, loadFromServer, useStore } from './store';
 import { initAccountSystem } from './api/accountSync';
 import { startTvNav } from './lib/tvnav';
 
@@ -49,12 +50,40 @@ const s = getState().settings;
 document.documentElement.lang = s.lang;
 document.documentElement.dir = s.lang === 'he' ? 'rtl' : 'ltr';
 
-loadFromServer().finally(() => {
+const bootReady = loadFromServer().finally(() => {
   initAccountSystem();
-  ReactDOM.createRoot(document.getElementById('root')!).render(
-    <React.StrictMode>
-      <App />
-      <UpdateToast />
-    </React.StrictMode>,
-  );
 });
+
+function Root() {
+  const [ready, setReady] = useState(false);
+  const [showIntro, setShowIntro] = useState(() => shouldPlayIntro(location.hash));
+  const reduce = useStore((st) => st.settings.reduceMotion);
+
+  useEffect(() => {
+    let alive = true;
+    void bootReady.then(() => {
+      if (alive) setReady(true);
+    });
+    return () => { alive = false; };
+  }, []);
+
+  return (
+    <>
+      {ready ? (
+        <>
+          <App introActive={showIntro} />
+          <UpdateToast />
+        </>
+      ) : null}
+      {showIntro ? (
+        <IntroSplash ready={ready} reduced={reduce} onDone={() => setShowIntro(false)} />
+      ) : null}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <Root />
+  </React.StrictMode>,
+);

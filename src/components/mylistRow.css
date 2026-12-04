@@ -1,0 +1,290 @@
+/* My List home row: 16:9 landscape logo cards with New Episode + Watch Now badge */
+
+.mylist-row {
+  --mlcard-w: clamp(232px, 19.5vw, 310px);
+}
+
+.mylist-row-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+  transition: color 0.2s var(--ease);
+}
+
+.mylist-row-link:hover,
+.mylist-row-link:focus-visible {
+  color: #fff;
+}
+
+.mylist-row-chev {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  transition: transform 0.25s var(--ease), color 0.2s;
+}
+
+.mylist-row-chev svg {
+  width: 18px;
+  height: 18px;
+}
+
+.mylist-row-link:hover .mylist-row-chev,
+.mylist-row-link:focus-visible .mylist-row-chev {
+  color: #fff;
+  transform: translateX(4px);
+}
+
+[dir='rtl'] .mylist-row-link:hover .mylist-row-chev,
+[dir='rtl'] .mylist-row-link:focus-visible .mylist-row-chev {
+  transform: translateX(-4px);
+}
+
+/* Landscape 16:9 card */
+.mlcard {
+  flex: none;
+  width: var(--mlcard-w);
+  scroll-snap-align: start;
+  position: relative;
+}
+
+.mlcard-frame {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-2);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: transform 0.28s var(--ease), box-shadow 0.28s var(--ease), border-color 0.25s;
+  will-change: transform;
+}
+
+@media (hover: hover) {
+  .mlcard:hover .mlcard-frame {
+    transform: scale(1.038);
+    border-color: rgba(255, 255, 255, 0.24);
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.62);
+    z-index: 2;
+  }
+}
+
+.mlcard-link {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  outline: none;
+}
+
+.mlcard-frame:has(.mlcard-link:focus-visible) {
+  outline: 2.5px solid var(--accent-2);
+  outline-offset: 3px;
+}
+
+.mlcard-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  transition: opacity 0.45s, transform 0.45s var(--ease);
+}
+
+.mlcard-bg.is-poster {
+  object-position: center 20%;
+}
+
+.mlcard-bg.loading {
+  opacity: 0;
+}
+
+.mlcard-fallback-bg {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(145deg, #1d1d2a 0%, #0d0d14 100%);
+}
+
+/* Subtle bottom + edge vignette so logo or text title stays legible over bright artwork */
+.mlcard-shade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(to top, rgba(6, 6, 10, 0.78) 0%, rgba(6, 6, 10, 0.28) 46%, rgba(6, 6, 10, 0.06) 100%),
+    radial-gradient(ellipse at 50% 80%, rgba(6, 6, 10, 0.36), transparent 72%);
+}
+
+.mlcard-shade.has-badge {
+  background:
+    linear-gradient(to top, rgba(6, 6, 10, 0.86) 0%, rgba(6, 6, 10, 0.36) 54%, rgba(6, 6, 10, 0.08) 100%);
+}
+
+/* Title logo / fallback display title overlay */
+.mlcard-brand {
+  position: absolute;
+  inset: 14% 12px 12px 12px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.mlcard-brand.lifted {
+  bottom: 32px;
+}
+
+.mlcard-logo {
+  max-width: 74%;
+  max-height: 54%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  object-position: center bottom;
+  filter: drop-shadow(0 3px 12px rgba(0, 0, 0, 0.9)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.85));
+}
+
+.mlcard-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 92%;
+  text-align: center;
+  font-size: clamp(14px, 1.25vw, 18px);
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+  color: #fff;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.92), 0 1px 4px rgba(0, 0, 0, 0.9);
+}
+
+/* Bottom split badge: red "New Episode" / "פרק חדש" + white "Watch Now" / "לצפייה" */
+.mlcard-ep-pill {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: inline-flex;
+  align-items: stretch;
+  max-width: calc(100% - 12px);
+  border-radius: 5px 5px 0 0;
+  overflow: hidden;
+  box-shadow: 0 -2px 14px rgba(0, 0, 0, 0.65);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+  transition: filter 0.18s, transform 0.18s var(--ease);
+}
+
+.mlcard-ep-pill:hover {
+  filter: brightness(1.06);
+}
+
+.mlcard-ep-pill:focus-visible {
+  outline: 2px solid var(--accent-2);
+  outline-offset: 2px;
+}
+
+.mlcard-ep-new {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 8px;
+  background: #e50914;
+  color: #fff;
+}
+
+.mlcard-ep-watch {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 8px;
+  background: #ffffff;
+  color: #0b0b0f;
+}
+
+/* Tablet */
+@media (max-width: 1024px) and (min-width: 761px) {
+  .mylist-row {
+    --mlcard-w: clamp(210px, 28vw, 280px);
+  }
+}
+
+/* Phone: ~2.3 landscape cards visible */
+@media (max-width: 760px) {
+  .mylist-row {
+    --mlcard-w: clamp(144px, 40vw, 240px);
+  }
+
+  .mylist-row-chev svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  .mlcard-frame {
+    border-radius: 8px;
+    box-shadow: 0 5px 14px rgba(0, 0, 0, 0.36);
+  }
+
+  .mlcard-brand {
+    inset: 12% 8px 8px 8px;
+  }
+
+  .mlcard-brand.lifted {
+    bottom: 24px;
+  }
+
+  .mlcard-logo {
+    max-width: 78%;
+    max-height: 56%;
+  }
+
+  .mlcard-title {
+    font-size: 12.5px;
+    line-height: 1.15;
+  }
+
+  .mlcard-ep-pill {
+    max-width: calc(100% - 6px);
+    font-size: 9.5px;
+    border-radius: 4px 4px 0 0;
+  }
+
+  .mlcard-ep-new,
+  .mlcard-ep-watch {
+    padding: 4px 6px;
+  }
+}
+
+/* Android TV D-pad readability & strong focus ring */
+.tv .mylist-row {
+  --mlcard-w: clamp(270px, 21vw, 360px);
+}
+
+.tv .mlcard-frame:has(.mlcard-link:focus),
+.tv .mlcard-frame:has(.mlcard-link:focus-visible) {
+  outline: 3px solid #fff;
+  outline-offset: 4px;
+  transform: scale(1.045);
+  border-color: rgba(255, 255, 255, 0.45);
+  z-index: 3;
+}
+
+.tv .mylist-row-link:focus {
+  outline: 3px solid #fff;
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mlcard-frame,
+  .mlcard-bg,
+  .mylist-row-chev,
+  .mlcard-ep-pill {
+    transition: none;
+  }
+}

@@ -11,10 +11,11 @@ import { IconSearch, IconX } from '../components/Icons';
 import { Spinner, useDebounced } from '../components/ui';
 import { bestMatches, similarity } from '../lib/fuzzy';
 import { navigate } from '../router';
+import { FOCUS_SEARCH_EVENT } from '../components/MobileTabs';
 
 const RECENT_KEY = 'marquee-recent-searches';
 
-export function Search({ initial }: { initial: string }) {
+export function Search({ initial, autoFocus = false }: { initial: string; autoFocus?: boolean }) {
   const t = useT();
   const lang = useLang();
   const tmdbKey = useStore((s) => s.settings.tmdbKey);
@@ -27,8 +28,41 @@ export function Search({ initial }: { initial: string }) {
   const input = useRef<HTMLInputElement>(null);
   const recent: string[] = useMemo(() => { try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); } catch { return []; } }, [dq]);
 
-  // the query is typed in the top bar's search field, which keeps it in the address
+  // the query is typed in the top bar's search field on desktop, or in the inline phone search box
   useEffect(() => { if (initial !== q.trim()) setQ(initial); }, [initial]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const updateQuery = (v: string) => {
+    setQ(v);
+    setExact(false);
+    navigate('/search' + (v.trim() ? '?q=' + encodeURIComponent(v.trim()) : ''), true);
+  };
+
+  useEffect(() => {
+    if (!autoFocus) return;
+    const focusMobile = () => {
+      if (typeof window === 'undefined') return;
+      if (!window.matchMedia?.('(max-width: 760px)').matches) return;
+      if (document.documentElement.classList.contains('tv')) return;
+      input.current?.focus();
+    };
+    focusMobile();
+    const raf = requestAnimationFrame(focusMobile);
+    const clean = initial.trim() ? '/search?q=' + encodeURIComponent(initial.trim()) : '/search';
+    navigate(clean, true);
+    return () => cancelAnimationFrame(raf);
+  }, [autoFocus]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const onFocusSearch = () => {
+      if (typeof window === 'undefined') return;
+      if (!window.matchMedia?.('(max-width: 760px)').matches) return;
+      if (document.documentElement.classList.contains('tv')) return;
+      input.current?.focus();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    window.addEventListener(FOCUS_SEARCH_EVENT, onFocusSearch);
+    return () => window.removeEventListener(FOCUS_SEARCH_EVENT, onFocusSearch);
+  }, []);
 
   useEffect(() => {
     if (dq.length < 2) { setResults(null); setCorrected(null); return; }
@@ -52,6 +86,40 @@ export function Search({ initial }: { initial: string }) {
 
   return (
     <div className="page-pad">
+      <form
+        className="mobile-search-box"
+        role="search"
+        onSubmit={(e) => {
+          e.preventDefault();
+          input.current?.blur();
+        }}
+      >
+        <IconSearch />
+        <input
+          ref={input}
+          type="search"
+          className="mobile-search-input"
+          value={q}
+          onChange={(e) => updateQuery(e.target.value)}
+          placeholder={t('searchPlaceholder')}
+          aria-label={t('search')}
+          enterKeyHint="search"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+        {q ? (
+          <button
+            type="button"
+            className="mobile-search-clear"
+            onClick={() => { updateQuery(''); input.current?.focus(); }}
+            aria-label={t('clear')}
+          >
+            <IconX />
+          </button>
+        ) : null}
+      </form>
+
       <AnimatePresence>
         {corrected && !exact ? (
           <motion.div className="correction" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
@@ -64,7 +132,7 @@ export function Search({ initial }: { initial: string }) {
         <>
           {recent.length ? (
             <div className="suggests">
-              {recent.map((r) => <button key={r} className="chip" onClick={() => setQ(r)}>{r}</button>)}
+              {recent.map((r) => <button key={r} className="chip" onClick={() => updateQuery(r)}>{r}</button>)}
             </div>
           ) : null}
           <DiscoverView />

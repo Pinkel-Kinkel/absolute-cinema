@@ -472,6 +472,8 @@ export function SpotlightPicker({
   const [draft, setDraft] = useState<SpotlightCatalogKey[]>([]);
   const [previews, setPreviews] = useState<Record<string, CardPreviewData>>({});
   const initializedRef = useRef(false);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef<() => void>(() => {});
 
   const byKey = useMemo(() => new Map(entries.map((e) => [e.keyStr, e])), [entries]);
 
@@ -488,20 +490,58 @@ export function SpotlightPicker({
     }
   }, [open, entries, selectedKeys]);
 
-  // Lock page scroll & handle Escape while open
+  // Lock page scroll, trap TV D-pad focus inside the modal, and handle Escape/Back while open
   useEffect(() => {
     if (!open) return;
     const prevOverflow = document.body.style.overflow;
+    const prevFocused = document.activeElement as HTMLElement | null;
+    const savedTab = new Map<HTMLElement, string | null>();
     document.body.style.overflow = 'hidden';
+
+    const raf = requestAnimationFrame(() => {
+      const box = modalRef.current;
+      if (!box) return;
+      const sel = 'a[href], button:not([disabled]), input:not([type=hidden]), select, [tabindex]:not([tabindex="-1"])';
+      document.querySelectorAll<HTMLElement>(sel).forEach((el) => {
+        if (box.contains(el) || el.tabIndex < 0) return;
+        savedTab.set(el, el.getAttribute('tabindex'));
+        el.setAttribute('tabindex', '-1');
+      });
+      if (document.documentElement.classList.contains('tv')) {
+        const firstCard = box.querySelector<HTMLElement>('.spot-card:not([disabled]), .spot-modal-foot button');
+        firstCard?.focus({ preventScroll: true });
+      }
+    });
+
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      const k = e.key;
+      if (k === 'Escape' || k === 'GoBack' || k === 'BrowserBack') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeRef.current();
+      } else if (k === 'Backspace') {
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || active.tagName !== 'INPUT') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeRef.current();
+        }
+      }
     };
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
+      cancelAnimationFrame(raf);
       document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
+      savedTab.forEach((prev, el) => {
+        if (prev === null) el.removeAttribute('tabindex');
+        else el.setAttribute('tabindex', prev);
+      });
+      if (prevFocused && document.contains(prevFocused)) {
+        try { prevFocused.focus({ preventScroll: true }); } catch { /* ignore */ }
+      }
     };
-  }, [open, onClose]);
+  }, [open]);
 
   // Fetch backdrop + title count previews for all addon catalogs with bounded concurrency
   useEffect(() => {
@@ -558,6 +598,7 @@ export function SpotlightPicker({
     if (draft.length === 0) onSave([]);
     onClose();
   };
+  closeRef.current = handleClose;
 
   // Group catalogs by addon, filtered by search query
   const groups = useMemo(() => {
@@ -597,6 +638,7 @@ export function SpotlightPicker({
             exit={{ opacity: 0 }}
           />
           <motion.div
+            ref={modalRef}
             className="spot-modal"
             initial={{ opacity: 0, scale: 0.95, y: 16 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}

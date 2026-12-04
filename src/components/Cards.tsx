@@ -119,7 +119,7 @@ export function useProfile() {
 // one observer for all poster cards: off-screen cards don't spend OMDb's daily quota until scrolled near
 const cardCallbacks = new WeakMap<Element, () => void>();
 let cardObserver: IntersectionObserver | null = null;
-function observeCard(el: Element, cb: () => void) {
+export function observeCard(el: Element, cb: () => void) {
   if (typeof IntersectionObserver === 'undefined') { cb(); return () => {}; }
   cardObserver ??= new IntersectionObserver((entries) => {
     for (const e of entries) {

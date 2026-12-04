@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { readQualityGate } from '../lib/qualityGate';
+import '../components/qualityGate.css';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { getMeta, getRatings, searchTitles, seasonEpisodes } from '../api/meta';
 import { cleanCjkText, hasCjk, isHebrewPosterUrl, resolveDetailTitles, sanitizePeopleNames, selectDisplayLogo } from '../api/tmdb';
@@ -20,14 +22,68 @@ import {
 } from '../api/franchise';
 import { getSeasons, seasonText, type Seasons } from '../api/seasons';
 import { getSeasonTrailers, useSeasonArt, useSeasonTrailers } from '../api/seasonArt';
-import { Img, RatingBadges, Spinner } from '../components/ui';
+import { Img, RatingBadges, Spinner, toast } from '../components/ui';
 import { useNameInLang, useProfile } from '../components/Cards';
 import { matchPercent } from '../lib/recommend';
-import { IconBookmark, IconEye, IconFilm, IconPlay, IconSearch, IconThumbDown, IconThumbUp, IconTv, IconX, IconLove, IconStack, IconCheck } from '../components/Icons';
+import { IconBookmark, IconEye, IconFilm, IconPlay, IconPlus, IconSearch, IconThumbDown, IconThumbUp, IconTv, IconX, IconLove, IconStack, IconCheck, TomatoIcon } from '../components/Icons';
+import { usePhoneLayout } from '../components/MobileTabs';
 import { RowShell } from '../components/Row';
 import { PosterCard } from '../components/Cards';
 import { SourcesSheet, rememberPick } from '../components/Sources';
 import './detail.css';
+
+export type PhoneDetailTab = 'episodes' | 'similar' | 'collection';
+
+const IconShare = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
+    <path d="m16 6-4-4-4 4" />
+    <path d="M12 2v13" />
+  </svg>
+);
+
+const IconDownload = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 3v12" />
+    <path d="m7 10 5 5 5-5" />
+    <path d="M4 19h16" />
+  </svg>
+);
+
+export function getResumeProgress(
+  type: Kind,
+  target: { showId: string; videoId: string } | null,
+  history: HistoryEntry | undefined,
+  spinHistory: HistoryEntry | undefined,
+  isSpin: boolean,
+): { ratio: number; remainingMin: number } | null {
+  if (!target) return null;
+  if (type === 'movie') {
+    if (!history || history.finished || !(history.position > 60) || !(history.duration > 0)) return null;
+    const ratio = Math.min(0.98, Math.max(0.02, history.position / history.duration));
+    const remainingMin = Math.max(1, Math.round((history.duration - history.position) / 60));
+    return { ratio, remainingMin };
+  }
+  const h = isSpin ? spinHistory : history;
+  const ep = h?.videos?.[target.videoId];
+  if (!ep || ep.finished || !(ep.position > 0) || !(ep.duration > 0)) return null;
+  const ratio = Math.min(0.98, Math.max(0.02, ep.position / ep.duration));
+  const remainingMin = Math.max(1, Math.round((ep.duration - ep.position) / 60));
+  return { ratio, remainingMin };
+}
+
+export function buildPhoneDetailTabs(opts: {
+  type: Kind;
+  hasEpisodes: boolean;
+  hasSimilar: boolean;
+  hasCollection: boolean;
+}): PhoneDetailTab[] {
+  const tabs: PhoneDetailTab[] = [];
+  if (opts.type === 'series' && opts.hasEpisodes) tabs.push('episodes');
+  if (opts.hasSimilar) tabs.push('similar');
+  if (opts.hasCollection) tabs.push('collection');
+  return tabs;
+}
 
 const spinoffSearchCache = new Map<string, Promise<Item | null>>();
 function lookupSpinoffItem(name: string, excludeIds: (string | undefined)[], lang: Lang, hasTmdb: boolean): Promise<Item | null> {
@@ -93,6 +149,7 @@ function pickSeasonTarget(
 export function Detail({ type, id, autoplay }: { type: Kind; id: string; autoplay: boolean }) {
   const t = useT();
   const lang = useLang();
+  const isPhone = usePhoneLayout();
   const tmdbKey = useStore((s) => s.settings.tmdbKey);
   const [meta, setMeta] = useState<Meta | null>(null);
   const [err, setErr] = useState(false);
@@ -105,6 +162,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const [curSeason, setCurSeason] = useState<number | null>(null);
   const [extraSpinOpen, setExtraSpinOpen] = useState(false);
   const [resolvedSpinoffs, setResolvedSpinoffs] = useState<Record<string, Item | null>>({});
+  const [phoneTab, setPhoneTab] = useState<PhoneDetailTab>(type === 'series' ? 'episodes' : 'similar');
+  const [rateOpen, setRateOpen] = useState(false);
   useEffect(() => {
     setSpinRatings({});
     if (!spin) return;
@@ -112,12 +171,22 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     getRatings(spin).then((r) => live && setSpinRatings(r)).catch(() => {});
     return () => { live = false; };
   }, [spin]);
+  useEffect(() => {
+    if (!rateOpen) return;
+    const close = (e: Event) => { if (!(e.target as HTMLElement).closest?.('.dp-rate-wrap')) setRateOpen(false); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setRateOpen(false); };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', key);
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', key); };
+  }, [rateOpen]);
   const [sheetFor, setSheetFor] = useState<{ videoId: string; title: string } | null>(null);
   const omdbKey = useStore((s) => s.settings.omdbKey + '|' + s.settings.mdblistKey);
 
   useEffect(() => {
     let live = true;
     setMeta(null); setErr(false); setRatings({}); setResolvedSpinoffs({});
+    setPhoneTab(type === 'series' ? 'episodes' : 'similar');
+    setRateOpen(false);
     window.scrollTo({ top: 0 });
     getMeta(type, id).then((m) => {
       if (!live) return;
@@ -220,7 +289,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   // a Japanese/Chinese/Korean original (no Hebrew name on TMDB) shows its English name
   const readableName = useNameInLang((spin || meta || { id: '', type, name: '' }) as Item);
   if (err) return <div className="page-pad center"><p className="muted">{t('error')}</p><button className="btn btn-glass" onClick={() => location.reload()}>{t('retry')}</button></div>;
-  if (!meta) return <DetailSkeleton />;
+  if (!meta) return <DetailSkeleton isPhone={isPhone} />;
   const upcoming = type === 'movie' ? releaseLabel(meta.releaseDate, lang) : null;
 
   const cur = spin || meta;
@@ -300,6 +369,368 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     navigate(watchHref(type, id, videoId));
   };
 
+  const activeRatings = spin ? spinRatings : ratings;
+  const gateBlocked = !!(target && readQualityGate(type, target.videoId)?.blocked);
+  const seasonCount = cur.seasons?.filter((x) => x > 0).length || 0;
+  const hasEpisodesSection = type === 'series' && (visibleSeasons.length > 0 || (fr?.related?.length ?? 0) > 0 || extraSpinoffs.length > 0);
+  const hasSimilarSection = !!(meta.similar && meta.similar.length > 0);
+  const hasCollectionSection = type === 'movie' && !!(fr && fr.collection.length >= 2);
+  const phoneTabIds = buildPhoneDetailTabs({
+    type,
+    hasEpisodes: hasEpisodesSection,
+    hasSimilar: hasSimilarSection,
+    hasCollection: hasCollectionSection,
+  });
+  const activePhoneTab = phoneTabIds.includes(phoneTab) ? phoneTab : phoneTabIds[0];
+  const resumeProgress = getResumeProgress(type, target, history, spinHistory, !!spin);
+  const primaryTrailerKey = spin ? (spin.trailers?.[0] || meta.trailers?.[0]) : (seasonTrailers?.[0] || meta.trailers?.[0]);
+  const trailerStill = primaryTrailerKey ? `https://i.ytimg.com/vi/${primaryTrailerKey}/hqdefault.jpg` : undefined;
+  const phoneMediaSrc = (!bgFromPoster && backdrop) ? backdrop : (trailerStill || backdrop || poster);
+  const shareTitle = async () => {
+    const url = typeof window !== 'undefined' ? window.location.href : '';
+    const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+    if (nav && typeof nav.share === 'function') {
+      try {
+        await nav.share({ title: displayTitle, url });
+        return;
+      } catch (e) {
+        if ((e as { name?: string })?.name === 'AbortError') return;
+      }
+    }
+    try {
+      await nav?.clipboard?.writeText(url);
+      toast(t('linkCopied'));
+    } catch {
+      toast(t('copied'));
+    }
+  };
+
+  const renderPhoneMeta = () => {
+    const items: ReactNode[] = [];
+    const q = encodeURIComponent(searchTitle || '');
+    const hasImdb = typeof activeRatings.imdb === 'number' && !Number.isNaN(activeRatings.imdb) && activeRatings.imdb > 0;
+    const hasRt = typeof activeRatings.rt === 'number' && !Number.isNaN(activeRatings.rt);
+    if (match) items.push(<span key="match" className="dp-match">{match}% {t('match')}</span>);
+    if (year) items.push(<span key="year">{year}</span>);
+    if (cur.certification) items.push(<span key="cert" className="dp-cert">{cur.certification}</span>);
+    if (cur.runtime) items.push(<span key="rt-dur">{formatRuntime(cur.runtime, lang)}</span>);
+    if (type === 'series' && !sName && seasonCount > 0) items.push(<span key="seasons">{seasonCount} {t('seasons')}</span>);
+    if (hasImdb) {
+      items.push(
+        <a key="imdb" className="dp-score" href={cur.imdbId ? `https://www.imdb.com/title/${cur.imdbId}/` : `https://www.imdb.com/find/?q=${q}`} target="_blank" rel="noreferrer" title="IMDb">
+          <span className="dp-imdb-tag">IMDb</span>{activeRatings.imdb!.toFixed(1)}
+        </a>,
+      );
+    }
+    if (hasRt) {
+      items.push(
+        <a key="rt" className="dp-score" href={`https://www.rottentomatoes.com/search?search=${q}`} target="_blank" rel="noreferrer" title="Rotten Tomatoes">
+          <TomatoIcon fresh={activeRatings.rt! >= 60} />{activeRatings.rt}%
+        </a>,
+      );
+    }
+    if (!hasImdb && activeRatings.tmdb) {
+      items.push(<span key="tmdb" className="dp-score"><small>TMDB</small>{activeRatings.tmdb.toFixed(1)}</span>);
+    }
+    if (!items.length) return null;
+    return (
+      <div className="dp-meta">
+        {items.map((node, idx) => (
+          <span key={idx} className="dp-meta-item">
+            {idx > 0 ? <span className="dp-sep" aria-hidden="true">·</span> : null}
+            {node}
+          </span>
+        ))}
+      </div>
+    );
+  };
+
+  const phoneTabLabel = (tab: PhoneDetailTab) =>
+    tab === 'episodes' ? t('episodes') : tab === 'similar' ? t('similar') : t('inTheSeries');
+  const genreLine = (meta.genres || []).slice(0, 5).map((g) => genreLabel(g, lang)).join(' · ');
+  const rateIcon = myRating === 2 ? <IconLove /> : myRating === -1 ? <IconThumbDown /> : <IconThumbUp />;
+  const rateLabel = myRating === 2 ? t('love') : myRating === 1 ? t('like') : myRating === -1 ? t('dislike') : t('rateAction');
+
+  const modals = (
+    <>
+      <SourcesSheet
+        open={!!sheetFor}
+        onClose={() => setSheetFor(null)}
+        type={type}
+        videoId={sheetFor?.videoId || null}
+        title={sheetFor?.title || ''}
+        anime={isAnime}
+        originalLang={meta.originalLanguage}
+        onPick={pick(sheetFor?.videoId || '')}
+        seriesId={id}
+      />
+
+      <AnimatePresence>
+        {trailer && (
+          <div className="modal">
+            <motion.div className="scrim" onClick={() => setTrailer(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
+            <motion.div className="modal-frame" initial={{ opacity: 0, scale: 0.9, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95 }} transition={{ type: 'spring', stiffness: 300, damping: 30 }}>
+              <iframe src={`https://www.youtube-nocookie.com/embed/${trailer}?autoplay=1&rel=0&modestbranding=1&hl=${lang}&cc_lang_pref=${lang}`} allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowFullScreen title="trailer" />
+              <button className="icon-btn" style={{ position: 'absolute', top: 10, insetInlineEnd: 10, background: 'rgba(0,0,0,.6)' }} onClick={() => setTrailer(null)} aria-label={t('back')}><IconX /></button>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+    </>
+  );
+
+  if (isPhone) {
+    return (
+      <motion.div className="detail detail-phone" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.35 }}>
+        <div className="dp-media">
+          {phoneMediaSrc ? (
+            <Img
+              key={phoneMediaSrc}
+              src={phoneMediaSrc}
+              fallbacks={[
+                cur.background !== phoneMediaSrc ? cur.background : undefined,
+                trailerStill !== phoneMediaSrc ? trailerStill : undefined,
+                poster !== phoneMediaSrc ? poster : undefined,
+              ]}
+              mediaType={type}
+              alt=""
+            />
+          ) : null}
+          {hasTrailer ? (
+            <button type="button" className="dp-media-play" onClick={openTrailer} aria-label={t('trailer')}>
+              <span className="dp-media-play-circle"><IconPlay /></span>
+              <span className="dp-media-play-tag">{t('trailer')}</span>
+            </button>
+          ) : null}
+        </div>
+
+        <div className="dp-body">
+          <div className="dp-head">
+            {displayLogo ? (
+              <Img
+                className="dp-logo"
+                src={displayLogo}
+                fallbacks={[fallbackLogo]}
+                mediaType={type}
+                alt={displayTitle}
+                fallback={<h1 className="dp-title" dir="auto">{displayTitle}</h1>}
+              />
+            ) : (
+              <h1 className="dp-title" dir="auto">{displayTitle}</h1>
+            )}
+            {sSub ? <div className="dp-orig" dir="auto">{sSub}</div> : null}
+            {origLine ? <div className="dp-orig" dir="auto">{origLine}</div> : null}
+          </div>
+
+          {renderPhoneMeta()}
+          {genreLine ? <div className="dp-genres">{genreLine}</div> : null}
+
+          <div className="dp-play-wrap">
+            {upcoming ? (
+              <button className="btn btn-primary dp-play" disabled title={upcoming}>
+                <span>{t('notOutYet')}</span>
+                <span className="detail-play-sub">{upcoming}</span>
+              </button>
+            ) : (
+              <button
+                className={`btn btn-primary dp-play${gateBlocked ? ' quality-gate-muted' : ''}`}
+                disabled={!target}
+                onClick={() => target && navigate(watchHref(type, target.showId, target.videoId))}
+              >
+                <IconPlay />
+                <span>{gateBlocked ? t('qualityGateOnlyCam') : (target?.label || t('play'))}</span>
+                {target?.sub ? <span className="detail-play-sub">{target.sub}</span> : null}
+              </button>
+            )}
+            {!upcoming && resumeProgress ? (
+              <div className="dp-progress">
+                <div className="dp-progress-track" role="progressbar" aria-valuenow={Math.round(resumeProgress.ratio * 100)} aria-valuemin={0} aria-valuemax={100}>
+                  <span style={{ width: `${resumeProgress.ratio * 100}%` }} />
+                </div>
+                <span className="dp-progress-label">{resumeProgress.remainingMin} {t('minutesLeft')}</span>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="dp-rate-wrap">
+            <div className="dp-actions">
+              <button
+                type="button"
+                className={`dp-action${inList ? ' on' : ''}`}
+                onClick={() => toggleMyList(meta)}
+                aria-pressed={inList}
+              >
+                <span className="dp-action-icon">{inList ? <IconCheck /> : <IconPlus />}</span>
+                <span className="dp-action-label">{inList ? t('inList') : t('myList')}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`dp-action${myRating ? ' on' : ''}${myRating === 2 ? ' love' : ''}`}
+                onClick={() => setRateOpen((v) => !v)}
+                aria-expanded={rateOpen}
+              >
+                <span className="dp-action-icon">{rateIcon}</span>
+                <span className="dp-action-label">{rateLabel}</span>
+              </button>
+
+              {hasTrailer ? (
+                <button type="button" className="dp-action" onClick={openTrailer}>
+                  <span className="dp-action-icon"><IconFilm /></span>
+                  <span className="dp-action-label">{t('trailer')}</span>
+                </button>
+              ) : null}
+
+              {/* Download action placeholder — hidden until offline downloads (item 72) land */}
+              <button type="button" className="dp-action dp-action-download" hidden aria-hidden="true" tabIndex={-1}>
+                <span className="dp-action-icon"><IconDownload /></span>
+                <span className="dp-action-label">{t('download')}</span>
+              </button>
+
+              <button type="button" className="dp-action" onClick={shareTitle}>
+                <span className="dp-action-icon"><IconShare /></span>
+                <span className="dp-action-label">{t('share')}</span>
+              </button>
+            </div>
+
+            <AnimatePresence>
+              {rateOpen ? (
+                <motion.div
+                  className="dp-rate-pop"
+                  initial={{ opacity: 0, y: -6, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.96 }}
+                  transition={{ duration: 0.16 }}
+                >
+                  <button
+                    type="button"
+                    className={`dp-rate-choice${myRating === -1 ? ' on' : ''}`}
+                    onClick={() => { rate(meta, -1); setRateOpen(false); }}
+                  >
+                    <IconThumbDown /><span>{t('dislike')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`dp-rate-choice${myRating === 1 ? ' on' : ''}`}
+                    onClick={() => { rate(meta, 1); setRateOpen(false); }}
+                  >
+                    <IconThumbUp /><span>{t('like')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`dp-rate-choice love${myRating === 2 ? ' on' : ''}`}
+                    onClick={() => { rate(meta, 2); setRateOpen(false); }}
+                  >
+                    <IconLove /><span>{t('love')}</span>
+                  </button>
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
+          </div>
+
+          {description ? <PhoneDesc text={description} /> : null}
+          <PhonePeople directors={directors} cast={castNames} />
+        </div>
+
+        {phoneTabIds.length > 0 ? (
+          <div className="dp-tabs-section">
+            <div className="dp-tabs" role="tablist">
+              {phoneTabIds.map((tab) => {
+                const selected = activePhoneTab === tab;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    className={`dp-tab${selected ? ' active' : ''}`}
+                    onClick={() => setPhoneTab(tab)}
+                  >
+                    {selected ? <motion.span layoutId="dp-tab-bar" className="dp-tab-bar" transition={{ type: 'spring', stiffness: 460, damping: 36 }} /> : null}
+                    <span>{phoneTabLabel(tab)}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {hasEpisodesSection ? (
+              <div className="dp-tab-panel" role="tabpanel" hidden={activePhoneTab !== 'episodes'}>
+                <Episodes
+                  key={meta.id}
+                  meta={meta}
+                  seasons={visibleSeasons}
+                  realSpecials={specialsSplit.realSpecials}
+                  seasonBackdrop={backdrop}
+                  spinoffs={fr?.related || []}
+                  extraSpinoffs={extraSpinoffs}
+                  resolvedSpinoffs={resolvedSpinoffs}
+                  onSpin={setSpin}
+                  onSeason={setCurSeason}
+                  onExtraSpin={setExtraSpinOpen}
+                  onPlay={(ep, showId) => navigate(watchHref(type, showId || id, ep.id))}
+                  phoneMode
+                />
+                {!extraSpinOpen && specialsSplit.spinoffs.length > 0 ? (
+                  <div className="spinoff-strip">
+                    <div className="spinoff-list">
+                      {specialsSplit.spinoffs.map((sp) => (
+                        <SpinoffCard key={sp.key} sp={sp} resolved={resolvedSpinoffs[sp.key]} />
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {activePhoneTab === 'similar' && meta.similar?.length ? (
+              <div className="dp-tab-panel" role="tabpanel">
+                <div className="dp-grid">
+                  {meta.similar.map((it, i) => <PosterCard key={it.id} item={it} index={i} />)}
+                </div>
+              </div>
+            ) : null}
+
+            {activePhoneTab === 'collection' && fr && fr.collection.length >= 2 ? (
+              <div className="dp-tab-panel" role="tabpanel">
+                <div className="dp-collection">
+                  {fr.collection.map((f, idx) => {
+                    const currentImdb = meta.imdbId || id;
+                    const here = f.imdb === currentImdb;
+                    const next = fr.next?.imdb === f.imdb;
+                    const rawFName = fItemName(f, lang);
+                    const fName = !hasCjk(rawFName) ? rawFName : ((!hasCjk(f.en) && f.en) || cleanCjkText(rawFName, lang) || rawFName);
+                    return (
+                      <a
+                        key={f.imdb}
+                        className={`dp-col-item${here ? ' here' : ''}`}
+                        href={here ? undefined : '#' + titleHref('movie', f.imdb)}
+                        aria-current={here ? 'page' : undefined}
+                      >
+                        <span className="dp-col-num">{idx + 1}</span>
+                        <div className="dp-col-poster">
+                          <Img src={`https://images.metahub.space/poster/small/${f.imdb}/img`} mediaType="movie" alt="" loading="lazy" fallback={<div className="card-fallback">{fName}</div>} />
+                        </div>
+                        <div className="dp-col-info">
+                          <div className="dp-col-name" dir="auto">{fName}</div>
+                          <div className="dp-col-sub">
+                            {f.year ? <span>{f.year}</span> : null}
+                            {here ? <span className="dp-col-tag"><IconCheck width={12} height={12} />{t('thisFilm')}</span> : next ? <span className="dp-col-tag next">{t('nextFilm')}</span> : null}
+                          </div>
+                        </div>
+                      </a>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {modals}
+      </motion.div>
+    );
+  }
+
   return (
     <motion.div className="detail" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.5 }}>
       <div className="detail-backdrop">
@@ -340,12 +771,12 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               {sSub ? <div className="detail-orig" dir="auto">{sSub}</div> : null}
               {origLine ? <div className="detail-orig" dir="auto">{origLine}</div> : null}
             </div>
-            <RatingBadges r={spin ? spinRatings : ratings} match={match} matchLabel={t('match')} imdbId={cur.imdbId} title={searchTitle} type={type} />
+            <RatingBadges r={activeRatings} match={match} matchLabel={t('match')} imdbId={cur.imdbId} title={searchTitle} type={type} />
             <div className="detail-meta">
               {year ? <span>{year}</span> : null}
               {cur.certification ? <span className="cert">{cur.certification}</span> : null}
               {cur.runtime ? <><span className="dot" /><span>{formatRuntime(cur.runtime, lang)}</span></> : null}
-              {type === 'series' && !sName && cur.seasons?.filter((x) => x > 0).length ? <><span className="dot" /><span>{cur.seasons.filter((x) => x > 0).length} {t('seasons')}</span></> : null}
+              {type === 'series' && !sName && seasonCount ? <><span className="dot" /><span>{seasonCount} {t('seasons')}</span></> : null}
             </div>
             <div className="chips">{(meta.genres || []).slice(0, 5).map((g) => <span className="chip" key={g}>{genreLabel(g, lang)}</span>)}</div>
             {description ? <LocalDesc text={description} /> : null}
@@ -356,8 +787,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   {lang === 'he' ? 'עוד לא יצא' : 'Not out yet'}<span className="detail-play-sub">{upcoming}</span>
                 </button>
               ) : (
-                <button className="btn btn-primary" disabled={!target} onClick={() => target && navigate(watchHref(type, target.showId, target.videoId))}>
-                  <IconPlay />{target?.label || t('play')}{target?.sub ? <span className="detail-play-sub">{target.sub}</span> : null}
+                <button className={`btn btn-primary ${gateBlocked ? 'quality-gate-muted' : ''}`} disabled={!target} onClick={() => target && navigate(watchHref(type, target.showId, target.videoId))}>
+                  <IconPlay />{gateBlocked ? t('qualityGateOnlyCam') : target?.label || t('play')}{target?.sub ? <span className="detail-play-sub">{target.sub}</span> : null}
                 </button>
               )}
               {hasTrailer ? <button className="btn btn-glass" onClick={openTrailer}><IconFilm />{t('trailer')}</button> : null}
@@ -377,7 +808,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 <motion.button whileTap={{ scale: 0.8 }} className={`btn btn-glass btn-round ${history?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}
                   onClick={() => markWatched(meta, meta.imdbId || id, undefined, undefined, !history?.finished)}><IconEye seen={!!history?.finished} /></motion.button>
               ) : null}
-              {type === 'movie' && fr && fr.collection.length >= 2 ? <FilmSeries fr={fr} current={meta.imdbId || id} className="fs-inline" /> : null}
+              {hasCollectionSection && fr ? <FilmSeries fr={fr} current={meta.imdbId || id} className="fs-inline" /> : null}
             </div>
             {(directors.length || castNames.length) ? (
               <div className="people">
@@ -397,11 +828,11 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 alt=""
               />
             ) : null}
-            {type === 'movie' && fr && fr.collection.length >= 2 ? <FilmSeries fr={fr} current={meta.imdbId || id} className="fs-side" /> : null}
+            {hasCollectionSection && fr ? <FilmSeries fr={fr} current={meta.imdbId || id} className="fs-side" /> : null}
           </motion.div>
         </div>
 
-        {type === 'series' && (visibleSeasons.length > 0 || (fr?.related?.length ?? 0) > 0 || extraSpinoffs.length > 0) ? (
+        {hasEpisodesSection ? (
           <Episodes
             key={meta.id}
             meta={meta}
@@ -428,7 +859,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
           </div>
         ) : null}
 
-        {meta.similar?.length ? (
+        {hasSimilarSection && meta.similar ? (
           <div className="section" style={{ marginInline: 'calc(var(--gutter) * -1)' }}>
             <RowShell title={t('similar')} count={meta.similar.length}>
               {meta.similar.map((it, i) => <PosterCard key={it.id} item={it} index={i} />)}
@@ -437,29 +868,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
         ) : null}
       </div>
 
-      <SourcesSheet
-        open={!!sheetFor}
-        onClose={() => setSheetFor(null)}
-        type={type}
-        videoId={sheetFor?.videoId || null}
-        title={sheetFor?.title || ''}
-        anime={isAnime}
-        originalLang={meta.originalLanguage}
-        onPick={pick(sheetFor?.videoId || '')}
-        seriesId={id}
-      />
-
-      <AnimatePresence>
-        {trailer && (
-          <div className="modal">
-            <motion.div className="scrim" onClick={() => setTrailer(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
-            <motion.div className="modal-frame" initial={{ opacity: 0, scale: 0.9, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95 }} transition={{ type: 'spring', stiffness: 300, damping: 30 }}>
-              <iframe src={`https://www.youtube-nocookie.com/embed/${trailer}?autoplay=1&rel=0&modestbranding=1&hl=${lang}&cc_lang_pref=${lang}`} allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowFullScreen title="trailer" />
-              <button className="icon-btn" style={{ position: 'absolute', top: 10, insetInlineEnd: 10, background: 'rgba(0,0,0,.6)' }} onClick={() => setTrailer(null)} aria-label={t('back')}><IconX /></button>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      {modals}
     </motion.div>
   );
 }
@@ -515,6 +924,7 @@ function Episodes({
   onSpin,
   onSeason,
   onExtraSpin,
+  phoneMode = false,
 }: {
   meta: Meta;
   seasons: number[];
@@ -527,6 +937,7 @@ function Episodes({
   onSpin?: (m: Meta | null) => void;
   onSeason?: (n: number | null) => void;
   onExtraSpin?: (open: boolean) => void;
+  phoneMode?: boolean;
 }) {
   const [spinTab, setSpinTab] = useState<FItem | null>(null);
   const [extraSpinTab, setExtraSpinTab] = useState<DetectedSpinoff | null>(
@@ -587,33 +998,104 @@ function Episodes({
   }, [meta, season, spinTab, extraSpinTab, spinMeta, realSpecials]);
 
   const today = new Date().toISOString().slice(0, 10);
+  const seasonTabsEl = (
+    <div className={phoneMode ? 'season-tabs dp-season-tabs' : 'season-tabs'}>
+      {seasons.map((s) => (
+        <button key={s} className={s === season && !spinTab && !extraSpinTab ? 'active' : ''} onClick={() => { setSeason(s); if (spinTab) openSpin(null); else if (extraSpinTab) setExtraSpinTab(null); }}>
+          {s === season && !spinTab && !extraSpinTab && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
+          <span>{s === 0 ? (lang === 'he' ? 'מיוחדים' : 'Specials') : `${t('season')} ${s}`}</span>
+        </button>
+      ))}
+      {spinoffs.map((f) => (
+        <button key={f.imdb} className={`spin-tab ${spinTab?.imdb === f.imdb ? 'active' : ''}`} onClick={() => openSpin(f)}>
+          {spinTab?.imdb === f.imdb && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
+          <span dir="auto">{fItemName(f, lang)}</span>
+        </button>
+      ))}
+      {extraSpinoffs.map((sp) => {
+        const label = resolvedSpinoffs[sp.key]?.name || sp.name;
+        return (
+          <button key={sp.key} className={`spin-tab ${extraSpinTab?.key === sp.key ? 'active' : ''}`} onClick={() => openExtraSpin(sp)}>
+            {extraSpinTab?.key === sp.key && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
+            <span dir="auto">{label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  if (phoneMode) {
+    return (
+      <div className="dp-episodes-wrap">
+        {seasonTabsEl}
+        {extraSpinTab ? (
+          <div className="spinoff-list">
+            <SpinoffCard sp={extraSpinTab} resolved={resolvedSpinoffs[extraSpinTab.key]} />
+          </div>
+        ) : !eps ? <Spinner /> : (
+          <div className="dp-episodes">
+            {spinTab ? (
+              <div className="spin-head-link">
+                <a className="btn btn-glass btn-sm" href={'#' + titleHref(spinTab.type, spinTab.imdb)}>
+                  <IconTv /><span dir="auto">{fItemName(spinTab, lang)}</span>
+                </a>
+              </div>
+            ) : null}
+            {eps.map((ep) => {
+              const p = history?.videos[ep.id];
+              const pct = p && p.duration ? p.position / p.duration : 0;
+              const future = ep.released && ep.released.slice(0, 10) > today;
+              const epImdb = spinMeta?.imdbId || meta.imdbId || (/^tt\d+$/.test(meta.id) ? meta.id : undefined);
+              const epThumb = ep.thumbnail || (epImdb && ep.season > 0 ? `https://episodes.metahub.space/${epImdb}/${ep.season}/${ep.episode}/w780.jpg` : undefined);
+              const epNum = spinTab && (spinMeta?.seasons || []).filter((x) => x > 0).length > 1 ? `${ep.season}·${ep.episode}` : String(ep.episode);
+              const epTitle = (ep.title && !hasCjk(ep.title) ? ep.title : cleanCjkText(ep.title, lang)) || `${t('episode')} ${ep.episode}`;
+              return (
+                <div key={ep.id} className="dp-ep" style={{ opacity: future ? 0.5 : 1 }}>
+                  <div className="dp-ep-top">
+                    <button type="button" className="dp-ep-thumb" onClick={() => onPlay(ep, spinTab?.imdb)} aria-label={epTitle}>
+                      <Img
+                        src={epThumb || seasonBackdrop || meta.background}
+                        fallbacks={[seasonBackdrop, meta.background, meta.poster]}
+                        mediaType="series"
+                        alt=""
+                        loading="lazy"
+                      />
+                      <span className="dp-ep-play"><IconPlay /></span>
+                      {pct > 0.02 && !p?.finished ? <div className="card-progress"><span style={{ width: `${pct * 100}%` }} /></div> : null}
+                    </button>
+                    <button type="button" className="dp-ep-info" onClick={() => onPlay(ep, spinTab?.imdb)}>
+                      <div className="dp-ep-title" dir="auto">{epNum}. {epTitle}</div>
+                      {ep.released ? (
+                        <div className="dp-ep-date">
+                          {new Date(ep.released).toLocaleDateString(lang === 'he' ? 'he-IL' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' })}
+                        </div>
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      className={`ep-watched dp-ep-watched${p?.finished ? ' on' : ''}`}
+                      title={t('markWatched')}
+                      aria-label={t('markWatched')}
+                      onClick={() => markWatched(meta, ep.id, ep.season, ep.episode, !p?.finished)}
+                    >
+                      <IconCheck />
+                    </button>
+                  </div>
+                  {ep.overview && !hasCjk(ep.overview) ? <div className="dp-ep-over" dir="auto">{ep.overview}</div> : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="section">
       <h2 className="section-title">
         {t('episodes')}
-        <div className="season-tabs">
-          {seasons.map((s) => (
-            <button key={s} className={s === season && !spinTab && !extraSpinTab ? 'active' : ''} onClick={() => { setSeason(s); if (spinTab) openSpin(null); else if (extraSpinTab) setExtraSpinTab(null); }}>
-              {s === season && !spinTab && !extraSpinTab && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
-              <span>{s === 0 ? (lang === 'he' ? 'מיוחדים' : 'Specials') : `${t('season')} ${s}`}</span>
-            </button>
-          ))}
-          {spinoffs.map((f) => (
-            <button key={f.imdb} className={`spin-tab ${spinTab?.imdb === f.imdb ? 'active' : ''}`} onClick={() => openSpin(f)}>
-              {spinTab?.imdb === f.imdb && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
-              <span dir="auto">{fItemName(f, lang)}</span>
-            </button>
-          ))}
-          {extraSpinoffs.map((sp) => {
-            const label = resolvedSpinoffs[sp.key]?.name || sp.name;
-            return (
-              <button key={sp.key} className={`spin-tab ${extraSpinTab?.key === sp.key ? 'active' : ''}`} onClick={() => openExtraSpin(sp)}>
-                {extraSpinTab?.key === sp.key && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
-                <span dir="auto">{label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {seasonTabsEl}
       </h2>
       {extraSpinTab ? (
         <div className="spinoff-list">
@@ -668,7 +1150,20 @@ function Episodes({
   );
 }
 
-function DetailSkeleton() {
+function DetailSkeleton({ isPhone }: { isPhone?: boolean }) {
+  if (isPhone) {
+    return (
+      <div className="detail detail-phone">
+        <div className="dp-media skel" style={{ borderRadius: 0 }} />
+        <div className="dp-body">
+          <div className="skel" style={{ height: 32, width: '68%' }} />
+          <div className="skel" style={{ height: 18, width: '84%' }} />
+          <div className="skel" style={{ height: 46, width: '100%' }} />
+          <div className="skel" style={{ height: 56, width: '100%' }} />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="detail">
       <div className="detail-body">
@@ -742,4 +1237,73 @@ function FilmSeries({ fr, current, className }: { fr: Franchise; current: string
 function LocalDesc({ text }: { text: string }) {
   const shown = useLocalDescription(text, useLang());
   return <p className="detail-desc" dir="auto">{shown}</p>;
+}
+
+/** Phone description: clamped to 3 lines with inline More / Less toggle when overflowing. */
+function PhoneDesc({ text }: { text: string }) {
+  const t = useT();
+  const shown = useLocalDescription(text, useLang());
+  const [expanded, setExpanded] = useState(false);
+  const [canExpand, setCanExpand] = useState(false);
+  const ref = useRef<HTMLParagraphElement>(null);
+
+  useEffect(() => { setExpanded(false); }, [text]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || expanded) return;
+    const measure = () => setCanExpand(el.scrollHeight > el.clientHeight + 2);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [shown, expanded]);
+
+  return (
+    <div className="dp-desc-wrap">
+      <p ref={ref} className={`dp-desc${expanded ? ' expanded' : ''}`} dir="auto">{shown}</p>
+      {(canExpand || expanded) ? (
+        <button type="button" className="dp-more-btn" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}>
+          {expanded ? t('showLess') : t('showMore')}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Phone credits: collapsed to one muted line with 'More', expanding to clickable person links. */
+function PhonePeople({ directors, cast }: { directors: string[]; cast: string[] }) {
+  const t = useT();
+  const [expanded, setExpanded] = useState(false);
+  const resetKey = `${directors.join('|')}::${cast.join('|')}`;
+  useEffect(() => { setExpanded(false); }, [resetKey]);
+
+  if (!directors.length && !cast.length) return null;
+
+  const parts: string[] = [];
+  if (directors.length) parts.push(`${t('director')}: ${directors.slice(0, 3).join(', ')}`);
+  if (cast.length) parts.push(`${t('cast')}: ${cast.slice(0, 6).join(', ')}`);
+  const summary = parts.join(' · ');
+
+  if (!expanded) {
+    return (
+      <div className="dp-people collapsed">
+        <span className="dp-people-line" dir="auto">{summary}</span>
+        <button type="button" className="dp-more-btn" onClick={() => setExpanded(true)} aria-expanded={false}>
+          {t('showMore')}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="dp-people expanded">
+      {directors.length ? <div><b>{t('director')}:</b> <PeopleLinks names={directors.slice(0, 3)} /></div> : null}
+      {cast.length ? <div><b>{t('cast')}:</b> <PeopleLinks names={cast.slice(0, 8)} /></div> : null}
+      <button type="button" className="dp-more-btn" onClick={() => setExpanded(false)} aria-expanded={true}>
+        {t('showLess')}
+      </button>
+    </div>
+  );
 }

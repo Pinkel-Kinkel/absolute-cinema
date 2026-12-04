@@ -5,6 +5,55 @@ import { useT } from '../i18n';
 import type { ProfileMeta } from '../types';
 import { IconCheck, IconPlus, IconTrash, IconX } from './Icons';
 import { navigate } from '../router';
+import './profileGate.css';
+
+export const PROFILE_CHOSEN_KEY = 'marquee-profile-chosen';
+export const ASK_PROFILE_LAUNCH_KEY = 'marquee-ask-profile-launch';
+
+const AVATAR_SWATCHES = ['#ff4d5a', '#ff6b26', '#f2a93b', '#27ae60', '#2f80ed', '#9b51e0', '#56ccf2', '#eb5757'];
+
+export function isProfileChosenThisSession(): boolean {
+  try {
+    return sessionStorage.getItem(PROFILE_CHOSEN_KEY) === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function markProfileChosenThisSession(): void {
+  try {
+    sessionStorage.setItem(PROFILE_CHOSEN_KEY, '1');
+  } catch { /* ignore */ }
+}
+
+export function getAskProfileEveryLaunch(): boolean {
+  try {
+    return localStorage.getItem(ASK_PROFILE_LAUNCH_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setAskProfileEveryLaunch(enabled: boolean): void {
+  try {
+    if (enabled) localStorage.setItem(ASK_PROFILE_LAUNCH_KEY, '1');
+    else localStorage.removeItem(ASK_PROFILE_LAUNCH_KEY);
+  } catch { /* ignore */ }
+}
+
+/** True when the launch-time "Who's watching?" gate should appear. */
+export function shouldShowProfileGate(opts: {
+  profileCount: number;
+  picked: boolean;
+  askEveryLaunch: boolean;
+  head: string;
+}): boolean {
+  if (opts.picked) return false;
+  if (opts.head === 'watch' || opts.head === 'torrent-play' || opts.head === 'pair' || opts.head === 'profiles') {
+    return false;
+  }
+  return opts.profileCount >= 2 || opts.askEveryLaunch;
+}
 
 export function Avatar({ profile, size = 40, radius }: { profile: ProfileMeta; size?: number; radius?: number }) {
   const r = radius ?? Math.round(size * 0.22);
@@ -19,6 +68,15 @@ function shade(hex: string) {
   const n = parseInt(hex.slice(1), 16);
   const f = (c: number) => Math.max(0, Math.round(c * 0.55)).toString(16).padStart(2, '0');
   return '#' + f(n >> 16) + f((n >> 8) & 255) + f(n & 255);
+}
+
+function IconPencil() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
 }
 
 /** A picture chosen from the device, made small (256 px) so it can live in the app's data. */
@@ -37,54 +95,141 @@ async function resizePhoto(file: File): Promise<string> {
 }
 
 /** "Who's watching?" — also the place to add, edit and remove profiles. */
-export function ProfilePicker({ onDone, startManaging = false }: { onDone: () => void; startManaging?: boolean }) {
+export function ProfilePicker({
+  onDone,
+  startManaging = false,
+  autoFocus = true,
+}: {
+  onDone: () => void;
+  startManaging?: boolean;
+  autoFocus?: boolean;
+}) {
   const t = useT();
   const profiles = useStore((s) => s.profiles);
   const active = useStore((s) => s.activeProfile);
   const [managing, setManaging] = useState(startManaging);
   const [editing, setEditing] = useState<ProfileMeta | 'new' | null>(null);
+  const [askEveryLaunch, setAskEveryLaunch] = useState<boolean>(getAskProfileEveryLaunch);
+  const tileRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  // Focus the active profile tile for immediate TV D-pad / keyboard selection once intro finishes
+  useEffect(() => {
+    if (!autoFocus || editing) return;
+    const target = tileRefs.current[active] || tileRefs.current[profiles[0]?.id || ''];
+    if (!target) return;
+    const id = window.setTimeout(() => target.focus({ preventScroll: true }), 40);
+    return () => window.clearTimeout(id);
+  }, [autoFocus, editing, active, profiles.length]);
+
+  // Escape exits manage mode (or returns when opened from Settings → Manage profiles)
+  useEffect(() => {
+    if (editing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (managing) {
+        e.preventDefault();
+        if (startManaging) onDone();
+        else setManaging(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editing, managing, startManaging, onDone]);
 
   const choose = (p: ProfileMeta) => {
     if (managing) { setEditing(p); return; }
     switchProfile(p.id);
-    try { sessionStorage.setItem('marquee-profile-chosen', '1'); } catch { /* ignore */ }
+    markProfileChosenThisSession();
     onDone();
   };
 
+  const toggleAskEveryLaunch = () => {
+    const next = !askEveryLaunch;
+    setAskEveryLaunch(next);
+    setAskProfileEveryLaunch(next);
+  };
+
   return (
-    <motion.div className="profiles-screen" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-      <motion.h1 initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }}>{managing ? t('manageProfiles') : t('whoIsWatching')}</motion.h1>
-      <div className="profiles-grid">
+    <motion.div className="pg-screen" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.28 }}>
+      <div className="pg-brand" aria-hidden="true">
+        <img className="pg-brand-icon" src="./favicon.svg" alt="" width={28} height={28} />
+        <span className="pg-brand-name" dir="ltr">ABSOLUTE CINEMA</span>
+      </div>
+
+      <motion.h1 className="pg-title" initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
+        {managing ? t('manageProfiles') : t('whoIsWatching')}
+      </motion.h1>
+
+      <div className="pg-grid" role="list">
         {profiles.map((p, i) => (
           <motion.button
             key={p.id}
-            className={`profile-tile ${managing ? 'managing' : ''}`}
+            ref={(el) => { tileRefs.current[p.id] = el; }}
+            type="button"
+            role="listitem"
+            className={`pg-tile${managing ? ' managing' : ''}${p.id === active ? ' is-active' : ''}`}
             onClick={() => choose(p)}
-            initial={{ opacity: 0, y: 20, scale: 0.9 }}
+            aria-label={managing ? `${t('editProfile')}: ${p.name}` : p.name}
+            initial={{ opacity: 0, y: 18, scale: 0.92 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            transition={{ delay: i * 0.06, type: 'spring', stiffness: 260, damping: 22 }}
-            whileHover={{ scale: 1.06 }}
-            whileTap={{ scale: 0.96 }}
+            transition={{ delay: i * 0.055, type: 'spring', stiffness: 280, damping: 24 }}
           >
-            <span className="profile-pic">
-              <Avatar profile={p} size={132} />
-              {managing ? <span className="profile-edit">✎</span> : null}
-              {!managing && p.id === active ? <span className="profile-current" /> : null}
+            <span className="pg-pic">
+              <Avatar profile={p} size={136} radius={24} />
+              {managing ? <span className="pg-edit-badge"><IconPencil /></span> : null}
+              {!managing && p.id === active ? <span className="pg-current" aria-hidden="true" /> : null}
             </span>
-            <span className="profile-name">{p.name}</span>
+            <span className="pg-name">{p.name}</span>
           </motion.button>
         ))}
+
         {profiles.length < 6 ? (
-          <motion.button className="profile-tile" onClick={() => setEditing('new')} initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: profiles.length * 0.06 }} whileHover={{ scale: 1.06 }}>
-            <span className="profile-pic"><span className="avatar add" style={{ width: 132, height: 132, borderRadius: 29 }}><IconPlus /></span></span>
-            <span className="profile-name">{t('addProfile')}</span>
+          <motion.button
+            type="button"
+            role="listitem"
+            className="pg-tile pg-tile-add"
+            onClick={() => setEditing('new')}
+            aria-label={t('addProfile')}
+            initial={{ opacity: 0, y: 18, scale: 0.92 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ delay: profiles.length * 0.055, type: 'spring', stiffness: 280, damping: 24 }}
+          >
+            <span className="pg-pic pg-pic-add">
+              <IconPlus />
+            </span>
+            <span className="pg-name">{t('addProfile')}</span>
           </motion.button>
         ) : null}
       </div>
-      <button className="btn btn-glass" onClick={() => (managing ? (startManaging ? onDone() : setManaging(false)) : setManaging(true))}>
-        {managing ? t('done') : t('manageProfiles')}
-      </button>
-      <AnimatePresence>{editing ? <ProfileEditor key="ed" profile={editing === 'new' ? null : editing} onClose={() => setEditing(null)} /> : null}</AnimatePresence>
+
+      <div className="pg-actions">
+        <button
+          type="button"
+          className={`pg-manage-btn${managing ? ' done' : ''}`}
+          onClick={() => (managing ? (startManaging ? onDone() : setManaging(false)) : setManaging(true))}
+        >
+          {managing ? t('done') : t('manageProfiles')}
+        </button>
+
+        {managing || profiles.length <= 1 ? (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={askEveryLaunch}
+            className="pg-ask-toggle"
+            onClick={toggleAskEveryLaunch}
+          >
+            <span>{t('askEveryLaunch')}</span>
+            <span className={`pg-switch-track${askEveryLaunch ? ' on' : ''}`} aria-hidden="true">
+              <span className="pg-switch-thumb" />
+            </span>
+          </button>
+        ) : null}
+      </div>
+
+      <AnimatePresence>
+        {editing ? <ProfileEditor key="ed" profile={editing === 'new' ? null : editing} onClose={() => setEditing(null)} /> : null}
+      </AnimatePresence>
     </motion.div>
   );
 }
@@ -95,34 +240,63 @@ function ProfileEditor({ profile, onClose }: { profile: ProfileMeta | null; onCl
   const count = useStore((s) => s.profiles.length);
   const [name, setName] = useState(profile?.name || '');
   const [photo, setPhoto] = useState<string | undefined>(profile?.photo);
+  const [color, setColor] = useState<string>(profile?.color || AVATAR_SWATCHES[count % AVATAR_SWATCHES.length]);
   const file = useRef<HTMLInputElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => { input.current?.focus(); }, []);
-  const preview: ProfileMeta = { id: 'x', name: name || '?', color: profile?.color || '#2f80ed', photo };
+
+  useEffect(() => {
+    input.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onClose(); } };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const preview: ProfileMeta = { id: 'x', name: name || '?', color, photo };
   const save = () => {
     const n = name.trim();
     if (!n) return;
-    if (profile) updateProfile(profile.id, { name: n, photo });
-    else addProfile(n, photo);
+    if (profile) {
+      updateProfile(profile.id, { name: n, photo, color });
+    } else {
+      const id = addProfile(n, photo);
+      updateProfile(id, { color });
+    }
     onClose();
   };
+
   return (
     <motion.div className="modal" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
       <div className="scrim" onClick={onClose} />
       <motion.div className="profile-editor" initial={{ y: 30, scale: 0.96 }} animate={{ y: 0, scale: 1 }} exit={{ y: 20, opacity: 0 }} transition={{ type: 'spring', stiffness: 320, damping: 30 }}>
-        <button className="icon-btn" style={{ position: 'absolute', top: 10, insetInlineEnd: 10 }} onClick={onClose} aria-label={t('back')}><IconX /></button>
+        <button type="button" className="icon-btn" style={{ position: 'absolute', top: 10, insetInlineEnd: 10 }} onClick={onClose} aria-label={t('back')}><IconX /></button>
         <h2>{profile ? t('editProfile') : t('addProfile')}</h2>
-        <button className="profile-photo-btn" onClick={() => file.current?.click()} title={t('changePhoto')}>
+        <button type="button" className="profile-photo-btn" onClick={() => file.current?.click()} title={t('changePhoto')}>
           <Avatar profile={preview} size={112} />
           <span>{t('changePhoto')}</span>
         </button>
         <input ref={file} type="file" accept="image/*" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (f) setPhoto(await resizePhoto(f)); }} />
-        {photo ? <button className="person-link" style={{ fontSize: 13 }} onClick={() => setPhoto(undefined)}>{t('removePhoto')}</button> : null}
+        {photo ? <button type="button" className="person-link" style={{ fontSize: 13 }} onClick={() => setPhoto(undefined)}>{t('removePhoto')}</button> : null}
+        {!photo ? (
+          <div className="pg-swatches" role="radiogroup" aria-label={t('profileColor')}>
+            {AVATAR_SWATCHES.map((sw) => (
+              <button
+                key={sw}
+                type="button"
+                role="radio"
+                aria-checked={color === sw}
+                aria-label={sw}
+                className={`pg-swatch${color === sw ? ' on' : ''}`}
+                style={{ background: sw }}
+                onClick={() => setColor(sw)}
+              />
+            ))}
+          </div>
+        ) : null}
         <input ref={input} className="input" style={{ width: '100%', marginTop: 14 }} placeholder={t('profileName')} value={name} maxLength={20} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && save()} />
-        <div style={{ display: 'flex', gap: 10, marginTop: 16, justifyContent: 'space-between' }}>
-          <button className="btn btn-primary" onClick={save} disabled={!name.trim()}><IconCheck />{t('save')}</button>
+        <div style={{ display: 'flex', gap: 10, marginTop: 16, justifyContent: 'space-between', width: '100%' }}>
+          <button type="button" className="btn btn-primary" onClick={save} disabled={!name.trim()}><IconCheck />{t('save')}</button>
           {profile && profile.id !== active && count > 1 ? (
-            <button className="btn btn-glass" onClick={() => { if (confirm(t('deleteProfileConfirm'))) { removeProfile(profile.id); onClose(); } }}><IconTrash />{t('deleteProfile')}</button>
+            <button type="button" className="btn btn-glass" onClick={() => { if (confirm(t('deleteProfileConfirm'))) { removeProfile(profile.id); onClose(); } }}><IconTrash />{t('deleteProfile')}</button>
           ) : null}
         </div>
       </motion.div>
@@ -146,22 +320,22 @@ export function ProfileMenu() {
   }, [open]);
   return (
     <div className="profile-menu" ref={ref}>
-      <button className="profile-menu-btn" onClick={() => setOpen((x) => !x)} aria-label={active.name} title={active.name}>
+      <button type="button" className="profile-menu-btn" onClick={() => setOpen((x) => !x)} aria-label={active.name} title={active.name}>
         <Avatar profile={active} size={32} radius={8} />
       </button>
       <AnimatePresence>
         {open ? (
           <motion.div className="profile-dropdown" initial={{ opacity: 0, y: -8, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.18 }}>
             {profiles.map((p) => (
-              <button key={p.id} className={`pd-row ${p.id === activeId ? 'on' : ''}`} onClick={() => { switchProfile(p.id); setOpen(false); }}>
+              <button key={p.id} type="button" className={`pd-row ${p.id === activeId ? 'on' : ''}`} onClick={() => { switchProfile(p.id); setOpen(false); }}>
                 <Avatar profile={p} size={30} radius={7} />
                 <span className="grow">{p.name}</span>
                 {p.id === activeId ? <IconCheck width={16} height={16} /> : null}
               </button>
             ))}
             <div className="pd-sep" />
-            <button className="pd-row" onClick={() => { setOpen(false); navigate('/profiles?manage=1'); }}>{t('manageProfiles')}</button>
-            <button className="pd-row" onClick={() => { setOpen(false); navigate('/settings'); }}>{t('settings')}</button>
+            <button type="button" className="pd-row" onClick={() => { setOpen(false); navigate('/profiles?manage=1'); }}>{t('manageProfiles')}</button>
+            <button type="button" className="pd-row" onClick={() => { setOpen(false); navigate('/settings'); }}>{t('settings')}</button>
           </motion.div>
         ) : null}
       </AnimatePresence>

@@ -55,7 +55,7 @@ export function AccountPrompt() {
         const code = String(err?.code || '');
         if (code === 'auth/popup-blocked') setGoogleErr(t('accountPopupBlocked'));
         else if (code === 'auth/native-plugin-unavailable') setGoogleErr(t('accountNativeUnavailable'));
-        else setGoogleErr(t('accountSignInFailed'));
+        else setGoogleErr(`${t('accountSignInFailed')} (${String(err?.code || err?.message || 'unknown').slice(0, 80)})`);
       }
     } finally {
       setGoogleBusy(false);

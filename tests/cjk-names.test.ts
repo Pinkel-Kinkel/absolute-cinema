@@ -303,11 +303,11 @@ test('tmdbList and tmdbLocalize replace CJK titles with English in Hebrew mode',
   assert.equal(loc.description, 'English description.');
 });
 
-test('selectDisplayLogo blocks addon English logos in Hebrew mode for SpotlightPreview', () => {
+test('selectDisplayLogo shows the addon English logo in Hebrew mode when TMDB has none (SpotlightPreview)', () => {
   const metahubLogo = 'https://images.metahub.space/logo/medium/tt8014982/img';
   assert.equal(
     selectDisplayLogo({ lang: 'he', hasTmdbKey: true, itemLogo: metahubLogo, failed: {} }),
-    undefined,
+    metahubLogo,
   );
   assert.equal(
     selectDisplayLogo({ lang: 'en', hasTmdbKey: true, itemLogo: metahubLogo, failed: {} }),

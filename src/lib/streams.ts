@@ -64,6 +64,7 @@ export function isForeignHardSub(text: string): boolean {
 /** Not the film itself: a trailer, sample, stage greeting, making-of… (a word that is part of the title is ignored). */
 const EXTRA_RE = /\b(trailers?|teasers?|sample|featurettes?|stage[\s._-]?greetings?|butai[\s._-]?aisatsu|premiere[\s._-]?event|press[\s._-]?conference|interviews?|making[\s._-]?of|behind[\s._-]?the[\s._-]?scenes|promo|ncop|nced|creditless)\b|舞台挨拶|予告/gi;
 export function isExtra(text: string, title = ''): boolean {
+  if (/(?:^|[\\/\s])extras?[\\/]/i.test(text)) return true;
   const own = title.toLowerCase();
   return [...text.matchAll(EXTRA_RE)].some((m) => !own.includes(m[0].toLowerCase()));
 }
@@ -109,6 +110,13 @@ export function parseStream(s: any, addonName: string, originalLang: string | un
   const text = `${name}\n${title}\n${filename || ''}`;
   const q = parseQuality(text);
   const size = parseSize(title);
+  const hintBytes = typeof s.behaviorHints?.videoSize === 'number' && Number.isFinite(s.behaviorHints.videoSize) && s.behaviorHints.videoSize > 0
+    ? s.behaviorHints.videoSize
+    : undefined;
+  const sizeBytes = size.bytes ?? hintBytes;
+  const sizeLabel = size.label ?? (hintBytes
+    ? (hintBytes >= 1024 ** 3 ? `${Math.round((hintBytes / 1024 ** 3) * 100) / 100} GB` : `${Math.round(hintBytes / 1024 ** 2)} MB`)
+    : undefined);
   const langs = parseLangs(title + ' ' + (filename || ''));
   const dual = /dual[\s._-]?audio|\bdual\b/i.test(text);
   const multi = /\bmulti\b/i.test(text);
@@ -135,17 +143,21 @@ export function parseStream(s: any, addonName: string, originalLang: string | un
   const hdr = /\b(DV|dolby[\s.]?vision)\b/i.test(text) ? 'DV' : /\bHDR10\+?\b|\bHDR\b/i.test(text) ? 'HDR' : undefined;
   const codec = HEVC_NAME_RE.test(text) ? 'HEVC' : AV1_NAME_RE.test(text) ? 'AV1' : H264_NAME_RE.test(text) ? 'H.264' : undefined;
   const url: string | undefined = s.url;
+  const rawHash = typeof s.infoHash === 'string' ? s.infoHash.trim() : undefined;
+  const infoHash = rawHash && /^[0-9a-f]{40}$/i.test(rawHash) ? rawHash.toLowerCase() : rawHash;
+  const fileIdx = Number.isInteger(s.fileIdx) && s.fileIdx >= 0 ? s.fileIdx : undefined;
   return {
     addon: addonName,
     name: name.replace(/\n/g, ' ').trim(),
     title: title.trim(),
     url,
     externalUrl: s.externalUrl,
-    infoHash: s.infoHash,
+    infoHash,
+    fileIdx,
     quality: q.quality,
     qualityLabel: isCamRip(`${name} ${title} ${s.behaviorHints?.filename || ''}`) ? 'CAM' : q.label,
-    sizeBytes: size.bytes,
-    sizeLabel: size.label,
+    sizeBytes,
+    sizeLabel,
     audio,
     audioLangs,
     filename,
@@ -428,7 +440,12 @@ export function isRdCached(s: Pick<StreamInfo, 'name' | 'title'>): boolean {
 export function isUncachedRd(s: Pick<StreamInfo, 'name' | 'title' | 'url'>): boolean {
   if (isRdCached(s)) return false;
   const txt = `${s.name} ${s.title}`;
-  return /\[RD\b/i.test(txt) || !!s.url?.includes('/api/rd/play?');
+  return /\[RD\b/i.test(txt) || !!s.url?.includes('/api/rd/play?') || !!s.url?.startsWith('rd://resolve?');
+}
+
+/** True when a Real-Debrid torrent was already checked and confirmed not cached on RD. */
+export function isKnownNotCachedRd(s: Pick<StreamInfo, 'name' | 'title' | 'url'>): boolean {
+  return !!(s.url?.includes('uncached=1') || s.name.includes('[RD ✗]') || s.title.includes('[RD ✗]'));
 }
 
 const DEBRID_PLACEHOLDER_URL_RE = /\/videos\/[^?#]*(?:downloading|failed|denied|limit)/i;
@@ -485,6 +502,7 @@ export function streamScore(s: StreamInfo, prefer: Prefer = {}) {
   // already cached on Real-Debrid: starts at once, where an uncached torrent may take minutes to fetch first
   const cached = isRdCached(s);
   if (cached) score += 900;
+  else if (isKnownNotCachedRd(s)) score -= 2500;
   // hardly anyone shares it: slow or dead (doesn't matter once cached); a widely shared proper copy is a safe bet
   if (s.seeders !== undefined && !cached) {
     if (s.seeders < 3) score -= 400;
@@ -543,7 +561,8 @@ export function nextSource(current: StreamInfo, ranked: StreamInfo[], failed: st
     const txt = `${s.name} ${s.title} ${s.filename || ''}`;
     return hasUnwantedAudio(s) || isForeignHardSub(txt) || isExtra(txt);
   };
-  const ok = open.some((s) => !wrong(s)) ? open.filter((s) => !wrong(s)) : open;
+  const okBase = open.some((s) => !wrong(s)) ? open.filter((s) => !wrong(s)) : open;
+  const ok = okBase.some((s) => !isKnownNotCachedRd(s)) ? okBase.filter((s) => !isKnownNotCachedRd(s)) : okBase;
   const sameAudio = (s: StreamInfo) => s.audioLangs.join() === current.audioLangs.join();
   const pickFrom = (pool: StreamInfo[]) =>
     pool.find((s) => s.quality === current.quality && sameAudio(s))

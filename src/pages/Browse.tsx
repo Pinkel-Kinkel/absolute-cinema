@@ -7,9 +7,10 @@ import type { HistoryEntry, Item, Kind } from '../types';
 import { Hero } from '../components/Hero';
 import { Row, RowShell } from '../components/Row';
 import { ContinueCard, useProfile } from '../components/Cards';
-import { prefersType, recommend, seedIsLiked, seedTitle, topGenres } from '../lib/recommend';
+import { MyListRow } from '../components/MyListRow';
+import { prefersType, recommend, seedIsLiked, seedTitle, topGenres, withRecommendationVotes } from '../lib/recommend';
+import { imdbVotes } from '../api/ratings';
 import { freeFilmItems } from '../api/freeFilms';
-import { StremioWelcomeCard } from '../components/StremioAccount';
 import {
   discoverTypeLabel,
   fetchSpotlightCatalogItems,
@@ -161,8 +162,8 @@ export function Browse({ tab }: { tab: Tab }) {
         )
       ) : null}
       <div className={`rows browse-rows${showHero ? '' : ' flat spotlight-off-rows'}`}>
-        {isHome ? <StremioWelcomeCard /> : null}
         <ContinueRow tab={tab} />
+        {isHome ? <MyListRow /> : null}
         <ForYouRow tab={tab} />
         <BecauseRow tab={tab} />
         {isHome && spotlightRows && spotEntries?.map((entry) => (
@@ -218,6 +219,12 @@ function ContinueRow({ tab }: { tab: Tab }) {
   );
 }
 
+async function recommendationPool(items: Item[]) {
+  const ids = items.map((it) => it.imdbId || it.id).filter((id) => /^tt\d+$/.test(id));
+  const votes = await imdbVotes(ids).catch(() => new Map<string, number>());
+  return withRecommendationVotes(items, votes);
+}
+
 function ForYouRow({ tab }: { tab: Tab }) {
   const t = useT();
   const lang = useLang();
@@ -230,7 +237,7 @@ function ForYouRow({ tab }: { tab: Tab }) {
     if (tab === 'anime' || (profile.w.get('anime') || 0) > 2) tasks.push(fetchRow({ kind: 'anime', type: 'series' }).catch(() => []));
     tasks.push(fetchRow({ kind: 'top', type }).catch(() => []));
     await Promise.all(tasks);
-    return recommend(profile, knownItems().filter(tabFilter(tab)), 24);
+    return recommend(profile, await recommendationPool(knownItems().filter(tabFilter(tab))), 24);
   };
   return <Row title={t('forYou')} load={load} deps={[lang, profile.signals, tab]} />;
 }
@@ -243,7 +250,7 @@ function BecauseRow({ tab }: { tab: Tab }) {
   if (!seed || !tabFilter(tab)(seed)) return null;
   const load = async () => {
     const items = await recommendationsFor(seed);
-    return items.filter((x) => !profile.seen.has(x.imdbId || x.id) && !profile.disliked.has(x.imdbId || x.id));
+    return recommend(profile, await recommendationPool(items.filter(tabFilter(tab))), 24);
   };
   return <SeedRow seed={seed} lang={lang} title={seedIsLiked(getState(), seed) ? t('becauseYouLiked') : t('becauseYouWatched')} load={load} />;
 }

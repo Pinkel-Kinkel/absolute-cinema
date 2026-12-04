@@ -336,6 +336,17 @@ async function loadNativeFirebaseAuth(): Promise<NativeFirebaseAuthLike | null> 
   return plugin;
 }
 
+/** Rejects with code 'auth/stuck-<step>' when a sign-in step never settles, so the screen can say where it stopped. */
+function stepTimeout<T>(p: Promise<T>, step: string, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error(`Sign-in stuck at ${step}`), { code: `auth/stuck-${step}` })), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 export async function executeNativeGoogleSignIn<TUser>(deps: {
   loadPlugin: () => Promise<NativeFirebaseAuthLike | null>;
   createCredential: (idToken: string) => OAuthCredential;
@@ -348,7 +359,7 @@ export async function executeNativeGoogleSignIn<TUser>(deps: {
       code: 'auth/native-plugin-unavailable',
     });
   }
-  const res = await plugin.signInWithGoogle({ skipNativeAuth: true });
+  const res = await stepTimeout(plugin.signInWithGoogle({ skipNativeAuth: true }), 'google', 120000);
   const idToken = typeof res?.credential?.idToken === 'string' ? res.credential.idToken.trim() : '';
   if (!idToken) {
     throw Object.assign(new Error('Missing Google ID token'), {
@@ -356,7 +367,7 @@ export async function executeNativeGoogleSignIn<TUser>(deps: {
     });
   }
   deps.onBeforeWebSignIn?.();
-  const cred = await deps.signInWithCred(deps.createCredential(idToken));
+  const cred = await stepTimeout(deps.signInWithCred(deps.createCredential(idToken)), 'firebase', 30000);
   return cred.user;
 }
 
@@ -747,7 +758,8 @@ export async function signInWithGoogle(): Promise<AccountProfile> {
     displayName: u.displayName || undefined,
     photoURL: u.photoURL || undefined,
   };
-  await ensureGoogleUserDoc(u);
+  // The account document is also written by sync; never hold the sign-in screen on it.
+  await stepTimeout(ensureGoogleUserDoc(u), 'account', 15000).catch(() => {});
   return profile;
 }
 

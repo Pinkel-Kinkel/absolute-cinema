@@ -283,4 +283,641 @@
     width: 100%;
     justify-content: flex-end;
   }
+
+  /* ---------- Phone Detail layout (Netflix-like, <= 760px, non-TV only) ---------- */
+  :root:not(.tv) .detail.detail-phone {
+    background: var(--bg);
+    min-height: 100vh;
+    padding-top: calc(54px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(108px + env(safe-area-inset-bottom, 0px));
+    overflow-x: clip;
+  }
+
+  :root:not(.tv) .detail-phone .dp-media {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    background: var(--bg-2);
+  }
+  :root:not(.tv) .detail-phone .dp-media img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 22%;
+  }
+  :root:not(.tv) .detail-phone .dp-media::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 0 0;
+    height: 36%;
+    background: linear-gradient(to top, var(--bg) 0%, rgba(7, 7, 11, 0) 100%);
+    pointer-events: none;
+  }
+  :root:not(.tv) .detail-phone .dp-media-play {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.14);
+    -webkit-tap-highlight-color: transparent;
+  }
+  :root:not(.tv) .detail-phone .dp-media-play-circle {
+    width: 54px;
+    height: 54px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: rgba(12, 12, 18, 0.72);
+    border: 1.5px solid rgba(255, 255, 255, 0.86);
+    color: #fff;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    transition: transform 0.16s var(--ease);
+  }
+  :root:not(.tv) .detail-phone .dp-media-play:active .dp-media-play-circle {
+    transform: scale(0.92);
+  }
+  :root:not(.tv) .detail-phone .dp-media-play-circle svg {
+    width: 22px;
+    height: 22px;
+  }
+  :root:not(.tv) .detail-phone .dp-media-play-tag {
+    position: absolute;
+    bottom: 10px;
+    inset-inline-end: 12px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(10, 10, 16, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #fff;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+
+  :root:not(.tv) .detail-phone .dp-body {
+    padding: 12px var(--gutter) 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    background: var(--bg);
+  }
+
+  :root:not(.tv) .detail-phone .dp-head {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    max-width: 100%;
+  }
+  :root:not(.tv) .detail-phone .dp-logo {
+    max-width: min(250px, 74vw);
+    max-height: 54px;
+    object-fit: contain;
+    object-position: var(--logo-pos, right) center;
+    display: block;
+  }
+  :root:not(.tv)[dir='ltr'] .detail-phone .dp-logo {
+    --logo-pos: left;
+  }
+  :root:not(.tv) .detail-phone .dp-title {
+    margin: 0;
+    font-size: clamp(22px, 6.2vw, 28px);
+    line-height: 1.14;
+    font-weight: 900;
+    letter-spacing: -0.025em;
+    color: var(--text);
+    max-width: 100%;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  :root:not(.tv) .detail-phone .dp-orig {
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.3;
+  }
+
+  :root:not(.tv) .detail-phone .dp-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    font-size: 13px;
+    color: #d6d6df;
+    line-height: 1.4;
+  }
+  :root:not(.tv) .detail-phone .dp-meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  :root:not(.tv) .detail-phone .dp-sep {
+    color: var(--faint);
+    font-weight: 700;
+  }
+  :root:not(.tv) .detail-phone .dp-match {
+    color: var(--good);
+    font-weight: 800;
+  }
+  :root:not(.tv) .detail-phone .dp-cert {
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 4px;
+    padding: 0 5px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: #e2e2ea;
+  }
+  :root:not(.tv) .detail-phone .dp-score {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 700;
+    font-size: 12.5px;
+    color: #fff;
+    direction: ltr;
+  }
+  :root:not(.tv) .detail-phone .dp-score small {
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  :root:not(.tv) .detail-phone .dp-imdb-tag {
+    background: var(--gold);
+    color: #000;
+    font-weight: 900;
+    font-size: 10px;
+    padding: 1px 4px;
+    border-radius: 3px;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+  }
+  :root:not(.tv) .detail-phone .dp-score .tomato {
+    width: 14px;
+    height: 14px;
+  }
+
+  :root:not(.tv) .detail-phone .dp-genres {
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.4;
+    margin-top: -2px;
+  }
+
+  :root:not(.tv) .detail-phone .dp-play-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  :root:not(.tv) .detail-phone .dp-play {
+    width: 100%;
+    height: 46px;
+    border-radius: 10px;
+    justify-content: center;
+    font-size: 15.5px;
+    font-weight: 800;
+    padding: 0 16px;
+  }
+  :root:not(.tv) .detail-phone .dp-progress {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  :root:not(.tv) .detail-phone .dp-progress-track {
+    flex: 1;
+    height: 3.5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.18);
+    overflow: hidden;
+  }
+  :root:not(.tv) .detail-phone .dp-progress-track span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+  }
+  :root:not(.tv) .detail-phone .dp-progress-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+    flex: none;
+  }
+
+  :root:not(.tv) .detail-phone .dp-rate-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  :root:not(.tv) .detail-phone .dp-actions {
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 4px;
+    padding: 2px 0;
+  }
+  :root:not(.tv) .detail-phone .dp-action {
+    flex: 1 1 0;
+    max-width: 92px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 6px 4px;
+    border-radius: 12px;
+    color: rgba(244, 244, 247, 0.88);
+    transition: background 0.18s, color 0.18s, transform 0.14s var(--ease);
+    -webkit-tap-highlight-color: transparent;
+  }
+  :root:not(.tv) .detail-phone .dp-action[hidden] {
+    display: none;
+  }
+  :root:not(.tv) .detail-phone .dp-action:active {
+    transform: scale(0.93);
+    background: rgba(255, 255, 255, 0.08);
+  }
+  :root:not(.tv) .detail-phone .dp-action-icon {
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+  }
+  :root:not(.tv) .detail-phone .dp-action-icon svg {
+    width: 22px;
+    height: 22px;
+  }
+  :root:not(.tv) .detail-phone .dp-action-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    line-height: 1.2;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  :root:not(.tv) .detail-phone .dp-action.on,
+  :root:not(.tv) .detail-phone .dp-action.on .dp-action-label {
+    color: #fff;
+  }
+  :root:not(.tv) .detail-phone .dp-action.love.on .dp-action-icon {
+    color: var(--accent-2);
+  }
+
+  :root:not(.tv) .detail-phone .dp-rate-pop {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px;
+    border-radius: 14px;
+    background: rgba(22, 22, 32, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+  }
+  :root:not(.tv) .detail-phone .dp-rate-choice {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 10px 6px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(244, 244, 247, 0.9);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  :root:not(.tv) .detail-phone .dp-rate-choice svg {
+    width: 22px;
+    height: 22px;
+  }
+  :root:not(.tv) .detail-phone .dp-rate-choice.love svg {
+    width: 26px;
+  }
+  :root:not(.tv) .detail-phone .dp-rate-choice.on {
+    background: #fff;
+    color: #0b0b0f;
+  }
+  :root:not(.tv) .detail-phone .dp-rate-choice.love.on {
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    color: #fff;
+  }
+
+  :root:not(.tv) .detail-phone .dp-desc-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  :root:not(.tv) .detail-phone .dp-desc {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.55;
+    color: #e4e4ec;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    max-width: 100%;
+  }
+  :root:not(.tv) .detail-phone .dp-desc.expanded {
+    display: block;
+    -webkit-line-clamp: unset;
+    overflow: visible;
+  }
+  :root:not(.tv) .detail-phone .dp-more-btn {
+    font-size: 13px;
+    font-weight: 700;
+    color: rgba(244, 244, 247, 0.86);
+    padding: 2px 0;
+    flex: none;
+  }
+
+  :root:not(.tv) .detail-phone .dp-people {
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  :root:not(.tv) .detail-phone .dp-people.collapsed {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+  :root:not(.tv) .detail-phone .dp-people-line {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  :root:not(.tv) .detail-phone .dp-people.expanded {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+  }
+  :root:not(.tv) .detail-phone .dp-people.expanded b {
+    color: #d0d0d8;
+    font-weight: 600;
+  }
+
+  :root:not(.tv) .detail-phone .dp-tabs-section {
+    margin-top: 18px;
+    border-top: 1px solid var(--line);
+  }
+  :root:not(.tv) .detail-phone .dp-tabs {
+    display: flex;
+    align-items: stretch;
+    gap: 22px;
+    padding: 0 var(--gutter);
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  :root:not(.tv) .detail-phone .dp-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  :root:not(.tv) .detail-phone .dp-tab {
+    position: relative;
+    padding: 13px 2px 11px;
+    font-size: 14.5px;
+    font-weight: 700;
+    color: var(--muted);
+    white-space: nowrap;
+    flex: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  :root:not(.tv) .detail-phone .dp-tab.active {
+    color: #fff;
+  }
+  :root:not(.tv) .detail-phone .dp-tab-bar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    border-radius: 0 0 3px 3px;
+    background: var(--accent);
+  }
+  :root:not(.tv) .detail-phone .dp-tab-panel {
+    padding: 14px var(--gutter) 0;
+  }
+  :root:not(.tv) .detail-phone .dp-tab-panel[hidden] {
+    display: none;
+  }
+
+  :root:not(.tv) .detail-phone .dp-season-tabs {
+    margin-bottom: 12px;
+    gap: 6px;
+  }
+  :root:not(.tv) .detail-phone .dp-episodes {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  :root:not(.tv) .detail-phone .dp-ep {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  :root:not(.tv) .detail-phone .dp-ep-top {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  :root:not(.tv) .detail-phone .dp-ep-thumb {
+    position: relative;
+    width: 126px;
+    flex: none;
+    aspect-ratio: 16 / 9;
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--bg-2);
+  }
+  :root:not(.tv) .detail-phone .dp-ep-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  :root:not(.tv) .detail-phone .dp-ep-play {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: rgba(10, 10, 16, 0.68);
+    border: 1.5px solid rgba(255, 255, 255, 0.82);
+    color: #fff;
+  }
+  :root:not(.tv) .detail-phone .dp-ep-play svg {
+    width: 15px;
+    height: 15px;
+  }
+  :root:not(.tv) .detail-phone .dp-ep-thumb .card-progress {
+    inset: auto 0 0 0;
+    border-radius: 0;
+    height: 3px;
+  }
+  :root:not(.tv) .detail-phone .dp-ep-info {
+    flex: 1;
+    min-width: 0;
+    text-align: start;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  :root:not(.tv) .detail-phone .dp-ep-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+    line-height: 1.3;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  :root:not(.tv) .detail-phone .dp-ep-date {
+    font-size: 12px;
+    color: var(--faint);
+  }
+  :root:not(.tv) .detail-phone .dp-ep-watched {
+    flex: none;
+    width: 28px;
+    height: 28px;
+  }
+  :root:not(.tv) .detail-phone .dp-ep-over {
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  :root:not(.tv) .detail-phone .dp-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px 8px;
+  }
+  :root:not(.tv) .detail-phone .dp-grid .card {
+    width: auto;
+    min-width: 0;
+  }
+  :root:not(.tv) .detail-phone .dp-grid .card-inner {
+    border-radius: 8px;
+  }
+  :root:not(.tv) .detail-phone .dp-grid .card-label {
+    font-size: 12px;
+    margin-top: 5px;
+  }
+  :root:not(.tv) .detail-phone .dp-grid .card-year {
+    font-size: 11px;
+  }
+
+  :root:not(.tv) .detail-phone .dp-collection {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  :root:not(.tv) .detail-phone .dp-col-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--line);
+  }
+  :root:not(.tv) .detail-phone .dp-col-item.here {
+    background: rgba(255, 77, 90, 0.1);
+    border-color: rgba(255, 77, 90, 0.35);
+  }
+  :root:not(.tv) .detail-phone .dp-col-num {
+    width: 20px;
+    text-align: center;
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--faint);
+    flex: none;
+  }
+  :root:not(.tv) .detail-phone .dp-col-item.here .dp-col-num {
+    color: var(--accent-2);
+  }
+  :root:not(.tv) .detail-phone .dp-col-poster {
+    width: 44px;
+    aspect-ratio: 2 / 3;
+    border-radius: 6px;
+    overflow: hidden;
+    flex: none;
+    background: var(--bg-2);
+    position: relative;
+  }
+  :root:not(.tv) .detail-phone .dp-col-poster img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  :root:not(.tv) .detail-phone .dp-col-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  :root:not(.tv) .detail-phone .dp-col-name {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  :root:not(.tv) .detail-phone .dp-col-sub {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  :root:not(.tv) .detail-phone .dp-col-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+  }
+  :root:not(.tv) .detail-phone .dp-col-tag.next {
+    background: rgba(255, 179, 71, 0.16);
+    color: var(--accent-2);
+  }
+
+  :root:not(.tv)[dir='rtl'] .detail-phone .dp-title,
+  :root:not(.tv)[dir='rtl'] .detail-phone .dp-orig,
+  :root:not(.tv)[dir='rtl'] .detail-phone .dp-desc,
+  :root:not(.tv)[dir='rtl'] .detail-phone .dp-ep-title,
+  :root:not(.tv)[dir='rtl'] .detail-phone .dp-ep-over,
+  :root:not(.tv)[dir='rtl'] .detail-phone .dp-col-name {
+    text-align: right;
+  }
 }

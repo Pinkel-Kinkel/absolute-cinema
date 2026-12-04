@@ -1,14 +1,19 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
 import { PageGuard } from './components/PageGuard';
-import { useState } from 'react';
-import { ProfilePicker } from './components/Profiles';
+import {
+  getAskProfileEveryLaunch,
+  isProfileChosenThisSession,
+  ProfilePicker,
+  shouldShowProfileGate,
+} from './components/Profiles';
 import { useT } from './i18n';
 import { navigate, parseRoute, useRoute, watchHref } from './router';
 import { onPartyMessage } from './lib/party';
 import { fileToB64, setPending } from './lib/torrents';
 import { useStore } from './store';
 import { Nav } from './components/Nav';
+import { isCategoryChipsRoute, MobileCategoryChips, MobileTabs } from './components/MobileTabs';
 import { Toasts } from './components/ui';
 import { Browse } from './pages/Browse';
 import { Detail } from './pages/Detail';
@@ -24,14 +29,15 @@ import { TorrentPlayerPage } from './pages/TorrentPlayer';
 import type { Kind } from './types';
 import { warmSearchIndex } from './warm';
 
-export function App() {
+export function App({ introActive = false }: { introActive?: boolean }) {
   const t = useT();
   const route = useRoute();
   const { parts, query, path } = parseRoute(route);
   const lang = useStore((s) => s.settings.lang);
   const reduce = useStore((s) => s.settings.reduceMotion);
   const profileCount = useStore((s) => s.profiles.length);
-  const [picked, setPicked] = useState(() => { try { return sessionStorage.getItem('marquee-profile-chosen') === '1'; } catch { return true; } });
+  const [picked, setPicked] = useState(isProfileChosenThisSession);
+  const [askEveryLaunch] = useState(getAskProfileEveryLaunch);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -86,12 +92,22 @@ export function App() {
   }), []);
 
   const head = parts[0] || '';
-  // "Who's watching?" first, like Netflix, when the account has more than one profile
-  if (profileCount > 1 && !picked && head !== 'watch' && head !== 'pair') {
-    return <MotionConfig reducedMotion={reduce ? 'always' : 'user'}><ProfilePicker onDone={() => setPicked(true)} /><Toasts /></MotionConfig>;
+  // "Who's watching?" first after intro when the account has 2+ profiles (or 'ask every launch' is enabled)
+  if (shouldShowProfileGate({ profileCount, picked, askEveryLaunch, head })) {
+    return (
+      <MotionConfig reducedMotion={reduce ? 'always' : 'user'}>
+        <ProfilePicker autoFocus={!introActive} onDone={() => setPicked(true)} />
+        <Toasts />
+      </MotionConfig>
+    );
   }
   if (head === 'profiles') {
-    return <MotionConfig reducedMotion={reduce ? 'always' : 'user'}><ProfilePicker startManaging={query.get('manage') === '1'} onDone={() => { setPicked(true); navigate('/', true); }} /><Toasts /></MotionConfig>;
+    return (
+      <MotionConfig reducedMotion={reduce ? 'always' : 'user'}>
+        <ProfilePicker startManaging={query.get('manage') === '1'} autoFocus={!introActive} onDone={() => { setPicked(true); navigate('/', true); }} />
+        <Toasts />
+      </MotionConfig>
+    );
   }
   if (head === 'torrent-play') {
     const name = query.get('name') || 'Torrent';
@@ -119,24 +135,28 @@ export function App() {
     case 'series': page = <Browse tab="series" />; break;
     case 'anime': page = <Browse tab="anime" />; break;
     case 'title': page = <Detail type={parts[1] as Kind} id={parts[2]} autoplay={query.get('play') === '1'} />; key = path + lang; break;
-    case 'search': page = <Search initial={query.get('q') || ''} />; break;
+    case 'search': page = <Search initial={query.get('q') || ''} autoFocus={query.get('focus') === '1'} />; break;
     case 'list': page = <MyList />; break;
     case 'diary': page = <Diary />; break;
-    case 'settings': page = <Settings />; break;
+    case 'settings': page = <Settings group={parts[1]} />; break;
     case 'pair': page = <Pair initialCode={query.get('code') || ''} />; key = 'pair|' + lang; break;
     case 'torrent': page = <TorrentPlayerPage key={query.get('go') || 't'} />; key = 'torrent' + (query.get('go') || ''); break;
     case 'person': page = <Person name={parts[1] || ''} />; key = path + lang; break;
     default: page = <Browse tab="home" />;
   }
 
+  const showPhoneChips = isCategoryChipsRoute(path);
+
   return (
     <MotionConfig reducedMotion={reduce ? 'always' : 'user'}>
-    <div className="app">
+    <div className={`app${showPhoneChips ? ' has-phone-chips' : ''}`}>
       <Nav path={path} />
+      {showPhoneChips ? <MobileCategoryChips path={path} /> : null}
       {/* a plain fade-in per page: no exit stage, so a quick second navigation can never leave an empty screen */}
       <main key={key + ':' + heal} className="page-fade">
         <PageGuard key={key}>{page}</PageGuard>
       </main>
+      <MobileTabs path={path} />
       <Toasts />
       {head !== 'pair' ? <AccountPrompt /> : null}
       {dropping ? <div className="drop-overlay"><div>{t('dropToPlay')}</div></div> : null}

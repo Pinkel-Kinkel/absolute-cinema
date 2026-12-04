@@ -145,7 +145,7 @@ export function StremioAccount() {
           autoComplete="current-password"
           required
         />
-        <button type="submit" className="btn btn-accent btn-sm" disabled={busy || !email.trim() || !password}>
+        <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !email.trim() || !password}>
           {busy ? t('stremioSigningIn') : t('stremioSignIn')}
         </button>
       </form>
@@ -234,7 +234,7 @@ export function StremioWelcomeCard() {
           autoComplete="current-password"
           required
         />
-        <button type="submit" className="btn btn-accent btn-sm" disabled={busy || !email.trim() || !password}>
+        <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !email.trim() || !password}>
           {busy ? t('stremioSigningIn') : t('stremioSignIn')}
         </button>
       </form>
