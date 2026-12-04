@@ -2,8 +2,10 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLang, useT } from '../i18n';
 import {
   approvePairingCode,
-  canUseGooglePopup,
+  cancelActivePairing,
   clearRevokedNotice,
+  getSignInUiCapabilities,
+  isGoogleSignInCancelled,
   removeConnectedDevice,
   signInWithGoogle,
   signOutAccount,
@@ -107,14 +109,29 @@ export function PairingCodeBox({ onCancel, onPaired, compact = false }: {
   const [error, setError] = useState('');
   const [now, setNow] = useState(Date.now());
   const sessionRef = useRef<PairingSession | null>(null);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+
+  const handleCancel = () => {
+    genRef.current += 1;
+    const prev = sessionRef.current;
+    sessionRef.current = null;
+    if (prev) void prev.cancel();
+    else void cancelActivePairing();
+    onCancel?.();
+  };
 
   const start = async () => {
-    sessionRef.current?.cancel();
+    const myGen = ++genRef.current;
+    const prev = sessionRef.current;
     sessionRef.current = null;
     setSession(null);
     setBusy(true);
     setExpired(false);
     setError('');
+    if (prev) await prev.cancel();
+    else await cancelActivePairing();
+    if (!mountedRef.current || genRef.current !== myGen) return;
     try {
       const s = await startPairingSession({
         onPaired: () => {
@@ -122,28 +139,42 @@ export function PairingCodeBox({ onCancel, onPaired, compact = false }: {
           onPaired?.();
         },
         onExpired: () => {
+          if (!mountedRef.current || genRef.current !== myGen) return;
           setExpired(true);
           sessionRef.current = null;
         },
         onError: () => {
+          if (!mountedRef.current || genRef.current !== myGen) return;
           setError(t('accountPairError'));
         },
       });
+      if (!mountedRef.current || genRef.current !== myGen) {
+        void s.cancel();
+        return;
+      }
       sessionRef.current = s;
       setSession(s);
       setNow(Date.now());
-    } catch {
+    } catch (err: any) {
+      if (!mountedRef.current || genRef.current !== myGen || err?.code === 'PAIR_CANCELLED') return;
       setError(t('accountPairError'));
     } finally {
-      setBusy(false);
+      if (mountedRef.current && genRef.current === myGen) {
+        setBusy(false);
+      }
     }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     void start();
     return () => {
-      sessionRef.current?.cancel();
+      mountedRef.current = false;
+      genRef.current += 1;
+      const prev = sessionRef.current;
       sessionRef.current = null;
+      if (prev) void prev.cancel();
+      else void cancelActivePairing();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -172,13 +203,16 @@ export function PairingCodeBox({ onCancel, onPaired, compact = false }: {
         <div className="acct-pair-loading">
           <div className="spinner" style={{ width: 28, height: 28, margin: 0 }} />
           <span>{t('accountGeneratingCode')}</span>
+          {onCancel ? (
+            <button type="button" className="btn btn-glass btn-sm" onClick={handleCancel}>{t('accountCancel')}</button>
+          ) : null}
         </div>
       ) : error ? (
         <div className="acct-pair-error">
           <div className="key-state bad">{error}</div>
           <div className="acct-actions">
             <button type="button" className="btn btn-accent btn-sm" onClick={start}>{t('retry')}</button>
-            {onCancel ? <button type="button" className="btn btn-glass btn-sm" onClick={onCancel}>{t('accountCancel')}</button> : null}
+            {onCancel ? <button type="button" className="btn btn-glass btn-sm" onClick={handleCancel}>{t('accountCancel')}</button> : null}
           </div>
         </div>
       ) : session ? (
@@ -212,7 +246,7 @@ export function PairingCodeBox({ onCancel, onPaired, compact = false }: {
                 </>
               )}
               {onCancel ? (
-                <button type="button" className="btn btn-glass btn-sm" onClick={onCancel}>{t('accountCancel')}</button>
+                <button type="button" className="btn btn-glass btn-sm" onClick={handleCancel}>{t('accountCancel')}</button>
               ) : null}
             </div>
           </div>
@@ -239,7 +273,8 @@ export function AccountSection() {
   const [syncBusy, setSyncBusy] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
 
-  const allowPopup = canUseGooglePopup();
+  const ui = getSignInUiCapabilities();
+  const googleLabel = ui.surface === 'desktop' ? t('accountSignInGoogle') : t('accountSignInGmail');
 
   const handleGoogleSignIn = async () => {
     if (googleBusy) return;
@@ -251,9 +286,11 @@ export function AccountSection() {
       setShowPairCode(false);
       toast(t('accountSignedInToast'));
     } catch (err: any) {
-      const code = String(err?.code || '');
-      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
-        setGoogleErr(code === 'auth/popup-blocked' ? t('accountPopupBlocked') : t('accountSignInFailed'));
+      if (!isGoogleSignInCancelled(err)) {
+        const code = String(err?.code || '');
+        if (code === 'auth/popup-blocked') setGoogleErr(t('accountPopupBlocked'));
+        else if (code === 'auth/native-plugin-unavailable') setGoogleErr(t('accountNativeUnavailable'));
+        else setGoogleErr(t('accountSignInFailed'));
       }
     } finally {
       setGoogleBusy(false);
@@ -467,27 +504,30 @@ export function AccountSection() {
         <div className="acct-revoked-note">{t('accountRevokedNotice')}</div>
       ) : null}
 
-      {!showPairCode ? (
+      {!showPairCode || !ui.showCodeOption ? (
         <div className="acct-signin-actions">
-          {allowPopup ? (
+          {ui.canGoogle ? (
             <button type="button" className="btn btn-google" onClick={handleGoogleSignIn} disabled={googleBusy}>
               <GoogleLogo />
-              <span>{googleBusy ? t('accountSigningIn') : t('accountSignInGoogle')}</span>
+              <span>{googleBusy ? t('accountSigningIn') : googleLabel}</span>
             </button>
           ) : null}
-          <button
-            type="button"
-            className={`btn ${allowPopup ? 'btn-glass' : 'btn-accent'}`}
-            onClick={() => { clearRevokedNotice(); setShowPairCode(true); }}
-          >
-            {t('accountSignInCode')}
-          </button>
+          {ui.showCodeOption ? (
+            <button
+              type="button"
+              className={ui.codeIsSecondary ? 'btn btn-glass btn-sm' : `btn ${ui.canGoogle ? 'btn-glass' : 'btn-accent'}`}
+              onClick={() => { clearRevokedNotice(); setGoogleErr(''); setShowPairCode(true); }}
+              disabled={googleBusy}
+            >
+              {ui.codeIsSecondary ? t('accountTvCodeFallback') : t('accountSignInCode')}
+            </button>
+          ) : null}
         </div>
       ) : (
         <PairingCodeBox onCancel={() => setShowPairCode(false)} onPaired={() => setShowPairCode(false)} />
       )}
 
-      {!allowPopup && !showPairCode ? (
+      {!ui.canGoogle && !showPairCode ? (
         <p className="acct-note">{t('accountWebViewPairHint')}</p>
       ) : null}
 

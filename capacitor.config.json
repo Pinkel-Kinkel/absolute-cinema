@@ -1,5 +1,5 @@
 {
-  "appId": "app.marquee.player",
+  "appId": "app.cinema.player",
   "appName": "Absolute Cinema",
   "webDir": "dist",
   "android": {
@@ -9,10 +9,20 @@
   "server": {
     "url": "https://pinkel-kinkel.github.io/marquee/",
     "androidScheme": "https",
-    "allowNavigation": ["pinkel-kinkel.github.io"],
+    "allowNavigation": [
+      "pinkel-kinkel.github.io"
+    ],
     "errorPath": "index.html"
   },
   "plugins": {
-    "CapacitorHttp": { "enabled": false }
+    "CapacitorHttp": {
+      "enabled": false
+    },
+    "FirebaseAuthentication": {
+      "skipNativeAuth": true,
+      "providers": [
+        "google.com"
+      ]
+    }
   }
 }

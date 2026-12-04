@@ -1196,3 +1196,1135 @@ export function encodeQrMatrix(text: string): boolean[][] {
   }
   return bestGrid!;
 }
+
+// ---------- 7. Chunked Firestore document storage (1 MiB limit protection) ----------
+
+export const CHUNK_MANIFEST_VERSION = 1;
+/** Hard per-chunk byte ceiling (conservative Firestore estimate, strictly below 400 KB and far under 1 MiB). */
+export const CHUNK_MAX_BYTES = 380 * 1024;
+/** Packing target leaving ~80 KB headroom per chunk for in-place edits without splitting. */
+export const CHUNK_TARGET_BYTES = 300 * 1024;
+/** Threshold at which other map-based keys (watchLog, myList, ratings, profile_*, etc.) automatically chunk. */
+export const AUTO_CHUNK_THRESHOLD_BYTES = 250 * 1024;
+/** Keys that always use chunked format (migrates existing single history/items docs on first run). */
+export const ALWAYS_CHUNK_KEYS: ReadonlySet<string> = new Set(['history', 'items']);
+
+const CHUNKABLE_BASE_KEYS: ReadonlySet<string> = new Set([
+  'history',
+  'items',
+  'watchLog',
+  'myList',
+  'ratings',
+  'seriesPrefs',
+  'watchedRanges',
+  'stremioMeta',
+]);
+
+const CHUNK_ID_RE = /^(.+)__(\d+)$/;
+const CHUNK_ENVELOPE_OVERHEAD = 256;
+const MAX_DELETED_VIDEOS_IN_META = 2000;
+const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+export interface SyncManifestDoc {
+  chunked: true;
+  version: number;
+  chunks: string[];
+  chunkHashes?: Record<string, string>;
+  meta?: Record<string, unknown>;
+  updatedAt: number;
+  deviceId: string;
+}
+
+export interface SyncChunkDoc<E = unknown> {
+  chunkOf: string;
+  index: number;
+  entries: Record<string, E>;
+  hash: string;
+  updatedAt: number;
+  deviceId: string;
+}
+
+export interface ExistingChunkInfo<E = unknown> {
+  docId: string;
+  index: number;
+  entries: Record<string, E>;
+  hash?: string;
+}
+
+export interface PlannedChunk<E = unknown> {
+  docId: string;
+  index: number;
+  entries: Record<string, E>;
+  hash: string;
+  estimatedBytes: number;
+}
+
+export interface ChunkWritePlan<E = unknown> {
+  chunkIds: string[];
+  chunkHashes: Record<string, string>;
+  allChunks: PlannedChunk<E>[];
+  changedChunks: PlannedChunk<E>[];
+  staleChunkIds: string[];
+  manifestChanged: boolean;
+}
+
+export interface ReassembledDoc {
+  key: string;
+  envelope: SyncDocEnvelope;
+  isChunked: boolean;
+  manifest: SyncManifestDoc | null;
+  chunks: Map<string, SyncChunkDoc>;
+  allChunkIdsInFirestore: Set<string>;
+  hasMissingManifestChunk: boolean;
+}
+
+export function utf8ByteLength(str: string): number {
+  if (utf8Encoder) return utf8Encoder.encode(str).byteLength;
+  let bytes = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdbff) { bytes += 4; i++; }
+    else bytes += 3;
+  }
+  return bytes;
+}
+
+/**
+ * Conservative Firestore document byte-size estimator (UTF-8 strings + field names + protobuf overhead).
+ * Stays safely above raw JSON UTF-8 size so chunks capped at 380 KB remain well under Firestore's 1 MiB limit.
+ */
+export function estimateFirestoreBytes(value: unknown): number {
+  if (value === null || value === undefined) return 4;
+  const t = typeof value;
+  if (t === 'boolean') return 4;
+  if (t === 'number') return 12;
+  if (t === 'string') return utf8ByteLength(value as string) + 6;
+  if (Array.isArray(value)) {
+    let sum = 8;
+    for (let i = 0; i < value.length; i++) {
+      if (value[i] !== undefined) sum += estimateFirestoreBytes(value[i]);
+    }
+    return sum;
+  }
+  if (t === 'object') {
+    let sum = 16;
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === undefined) continue;
+      sum += utf8ByteLength(k) + 6 + estimateFirestoreBytes(v);
+    }
+    return sum;
+  }
+  return 8;
+}
+
+/** Order-independent canonical JSON serialization (ignores object key insertion order & undefined fields). */
+export function canonicalStringify(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  const t = typeof value;
+  if (t === 'number') return Number.isFinite(value as number) ? JSON.stringify(value) : '0';
+  if (t === 'boolean' || t === 'string') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    for (let i = 0; i < value.length; i++) {
+      if (value[i] !== undefined) parts.push(canonicalStringify(value[i]));
+    }
+    return '[' + parts.join(',') + ']';
+  }
+  if (t === 'object') {
+    const obj = value as Record<string, unknown>;
+    const keys = Object.keys(obj).sort();
+    const parts: string[] = [];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = obj[k];
+      if (v === undefined) continue;
+      parts.push(JSON.stringify(k) + ':' + canonicalStringify(v));
+    }
+    return '{' + parts.join(',') + '}';
+  }
+  return 'null';
+}
+
+/** Deterministic 64-bit (dual FNV-1a) hex hash over canonical JSON. */
+export function hashCanonical(value: unknown): string {
+  const str = canonicalStringify(value);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x050c5d1f;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (c + i) & 0xffff;
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return ((h1 >>> 0).toString(16).padStart(8, '0')) + ((h2 >>> 0).toString(16).padStart(8, '0'));
+}
+
+export function makeChunkDocId(baseKey: string, index: number): string {
+  return `${baseKey}__${index}`;
+}
+
+export function parseChunkDocId(docId: string): { baseKey: string; index: number } | null {
+  const m = CHUNK_ID_RE.exec(docId);
+  if (!m) return null;
+  const index = Number(m[2]);
+  if (!Number.isInteger(index) || index < 0) return null;
+  return { baseKey: m[1], index };
+}
+
+export function baseKeyFromDocId(docId: string): string {
+  const parsed = parseChunkDocId(docId);
+  return parsed ? parsed.baseKey : docId;
+}
+
+export function isChunkManifestDoc(data: unknown): data is SyncManifestDoc {
+  if (!data || typeof data !== 'object') return false;
+  const d = data as Record<string, unknown>;
+  return d.chunked === true && Array.isArray(d.chunks);
+}
+
+export function isChunkDoc(data: unknown): data is SyncChunkDoc {
+  if (!data || typeof data !== 'object') return false;
+  const d = data as Record<string, unknown>;
+  return typeof d.chunkOf === 'string' && typeof d.index === 'number' && !!d.entries && typeof d.entries === 'object';
+}
+
+export function isChunkableKey(key: string): boolean {
+  return CHUNKABLE_BASE_KEYS.has(key) || key.startsWith('profile_');
+}
+
+export function shouldStoreChunked(
+  key: string,
+  value: unknown,
+  alreadyChunked = false,
+  thresholdBytes = AUTO_CHUNK_THRESHOLD_BYTES,
+): boolean {
+  if (!isChunkableKey(key)) return false;
+  if (alreadyChunked) return true;
+  if (ALWAYS_CHUNK_KEYS.has(key)) return true;
+  return estimateFirestoreBytes(value) > thresholdBytes;
+}
+
+function pruneDeletedVideosMap(deletedVideos: Record<string, number> | undefined, now = Date.now()): Record<string, number> {
+  if (!deletedVideos || typeof deletedVideos !== 'object') return {};
+  const kept: Array<[string, number]> = [];
+  for (const [vid, at] of Object.entries(deletedVideos)) {
+    const ts = Number(at);
+    if (!Number.isFinite(ts) || ts <= 0) continue;
+    if (now - ts > TOMBSTONE_TTL_MS) continue;
+    kept.push([vid, ts]);
+  }
+  if (kept.length > MAX_DELETED_VIDEOS_IN_META) {
+    kept.sort((a, b) => b[1] - a[1]);
+    kept.length = MAX_DELETED_VIDEOS_IN_META;
+  }
+  const out: Record<string, number> = {};
+  for (const [vid, ts] of kept) out[vid] = ts;
+  return out;
+}
+
+export interface ExtractedChunkable {
+  entries: Record<string, unknown>;
+  meta?: Record<string, unknown>;
+  getOrder: (id: string, val: unknown) => number;
+}
+
+/** Extracts the chunkable map entries + compact manifest metadata for any supported key. */
+export function extractChunkableEntries(
+  key: string,
+  value: unknown,
+  now = Date.now(),
+): ExtractedChunkable | null {
+  if (!value || typeof value !== 'object') return null;
+
+  if (key === 'history') {
+    const hl = value as HistoryLedger;
+    const entries: Record<string, HistoryEntry> = {};
+    for (const [id, entry] of Object.entries(hl.entries || {})) {
+      if (!entry) continue;
+      entries[id] = stripUndefined({ ...entry, item: entry.item ? compactItem(entry.item) : entry.item });
+    }
+    return {
+      entries,
+      meta: stripUndefined({
+        clearedAt: Number(hl.clearedAt) || 0,
+        deletedVideos: pruneDeletedVideosMap(hl.deletedVideos, now),
+      }),
+      getOrder: (_id, v) => Number((v as HistoryEntry)?.updatedAt) || 0,
+    };
+  }
+
+  if (key === 'items') {
+    const src = value as Record<string, Item>;
+    const entries: Record<string, Item> = {};
+    for (const [id, it] of Object.entries(src)) {
+      if (it) entries[id] = compactItem(it);
+    }
+    return {
+      entries,
+      getOrder: () => 0,
+    };
+  }
+
+  if (key === 'myList') {
+    const src = value as MyListLedger;
+    const entries: Record<string, MyListLedgerEntry> = {};
+    for (const [id, e] of Object.entries(src)) {
+      if (!e) continue;
+      entries[id] = stripUndefined(e.item ? { ...e, item: compactItem(e.item) } : { ...e });
+    }
+    return {
+      entries,
+      getOrder: (_id, v) => Number((v as MyListLedgerEntry)?.updatedAt) || 0,
+    };
+  }
+
+  if (key === 'watchLog' || key === 'ratings' || key === 'seriesPrefs' || key === 'watchedRanges') {
+    return {
+      entries: stripUndefined({ ...(value as Record<string, unknown>) }),
+      getOrder: (_id, v) => Number((v as { updatedAt?: number })?.updatedAt) || 0,
+    };
+  }
+
+  if (key === 'stremioMeta') {
+    const sm = value as StremioMetaSnapshot;
+    return {
+      entries: stripUndefined({ ...(sm.syncMeta || {}) }),
+      meta: stripUndefined({
+        syncedLikes: { ...(sm.syncedLikes || {}) },
+        updatedAt: Number(sm.updatedAt) || 0,
+      }),
+      getOrder: (_id, v) => Number((v as { mtime?: number })?.mtime) || 0,
+    };
+  }
+
+  if (key.startsWith('profile_')) {
+    const blob = value as SyncedProfileBlob;
+    const entries: Record<string, unknown> = {};
+    for (const [id, e] of Object.entries(blob.history?.entries || {})) {
+      if (e) entries[`h:${id}`] = stripUndefined({ ...e, item: e.item ? compactItem(e.item) : e.item });
+    }
+    for (const [id, it] of Object.entries(blob.items || {})) {
+      if (it) entries[`i:${id}`] = compactItem(it);
+    }
+    for (const [id, e] of Object.entries(blob.myList || {})) {
+      if (e) entries[`m:${id}`] = stripUndefined(e.item ? { ...e, item: compactItem(e.item) } : { ...e });
+    }
+    for (const [k, e] of Object.entries(blob.watchLog || {})) {
+      if (e) entries[`w:${k}`] = stripUndefined({ ...e });
+    }
+    for (const [id, e] of Object.entries(blob.ratings || {})) {
+      if (e) entries[`r:${id}`] = stripUndefined({ ...e });
+    }
+    for (const [id, e] of Object.entries(blob.seriesPrefs || {})) {
+      if (e) entries[`s:${id}`] = stripUndefined({ ...e });
+    }
+    return {
+      entries,
+      meta: stripUndefined({
+        prefs: { ...(blob.prefs || {}) },
+        prefsUpdatedAt: Number(blob.prefsUpdatedAt) || 0,
+        historyClearedAt: Number(blob.history?.clearedAt) || 0,
+        historyDeletedVideos: pruneDeletedVideosMap(blob.history?.deletedVideos, now),
+      }),
+      getOrder: (_id, v) => Number((v as { updatedAt?: number })?.updatedAt) || 0,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Recombines chunk entry maps (+ manifest metadata + optional legacy fallback) into the logical value
+ * while preserving exact per-item merge semantics when the same key appears in multiple chunks.
+ */
+export function combineChunkedKey(
+  key: string,
+  chunkEntriesList: Array<Record<string, unknown>>,
+  meta: Record<string, unknown> | undefined,
+  legacyValue?: unknown,
+  now = Date.now(),
+): unknown {
+  if (key === 'history') {
+    const legacy = (legacyValue && typeof legacyValue === 'object') ? (legacyValue as HistoryLedger) : null;
+    const clearedAt = Math.max(Number(meta?.clearedAt) || 0, Number(legacy?.clearedAt) || 0);
+    const deletedVideos = pruneDeletedVideosMap(
+      { ...(legacy?.deletedVideos || {}), ...((meta?.deletedVideos as Record<string, number>) || {}) },
+      now,
+    );
+    const hasFilter = clearedAt > 0 || Object.keys(deletedVideos).length > 0;
+    const entries: Record<string, HistoryEntry> = {};
+
+    const foldMap = (map: Record<string, unknown> | undefined) => {
+      if (!map || typeof map !== 'object') return;
+      for (const [id, raw] of Object.entries(map)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const incoming = raw as HistoryEntry;
+        const existing = entries[id];
+        if (!existing && !hasFilter) {
+          entries[id] = stripUndefined({ ...incoming, item: incoming.item ? compactItem(incoming.item) : incoming.item });
+        } else {
+          const merged = mergeHistoryLedger(
+            existing ? { entries: { [id]: existing }, clearedAt, deletedVideos } : null,
+            { entries: { [id]: incoming }, clearedAt, deletedVideos },
+            now,
+          );
+          if (merged.entries[id]) entries[id] = merged.entries[id];
+          else delete entries[id];
+        }
+      }
+    };
+
+    if (legacy?.entries) foldMap(legacy.entries);
+    for (const ch of chunkEntriesList) foldMap(ch);
+    return { entries, clearedAt, deletedVideos } satisfies HistoryLedger;
+  }
+
+  if (key === 'items') {
+    const out: Record<string, Item> = {};
+    const foldMap = (map: Record<string, unknown> | undefined) => {
+      if (!map || typeof map !== 'object') return;
+      for (const [id, raw] of Object.entries(map)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const incoming = raw as Item;
+        out[id] = out[id] ? mergeItemMetadata(out[id], incoming, true) : compactItem(incoming);
+      }
+    };
+    if (legacyValue && typeof legacyValue === 'object') foldMap(legacyValue as Record<string, unknown>);
+    for (const ch of chunkEntriesList) foldMap(ch);
+    return out;
+  }
+
+  if (key === 'myList') {
+    let acc: MyListLedger = (legacyValue && typeof legacyValue === 'object') ? { ...(legacyValue as MyListLedger) } : {};
+    for (const ch of chunkEntriesList) {
+      if (!ch || typeof ch !== 'object') continue;
+      for (const [id, raw] of Object.entries(ch)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const incoming = raw as MyListLedgerEntry;
+        if (!acc[id]) {
+          if (incoming.deleted && now - incoming.updatedAt > TOMBSTONE_TTL_MS) continue;
+          acc[id] = stripUndefined(incoming.item ? { ...incoming, item: compactItem(incoming.item) } : { ...incoming });
+        } else {
+          const m = mergeMyListLedger({ [id]: acc[id] }, { [id]: incoming }, now);
+          if (m[id]) acc[id] = m[id];
+          else delete acc[id];
+        }
+      }
+    }
+    return acc;
+  }
+
+  if (key === 'watchLog') {
+    const acc: WatchLogLedger = (legacyValue && typeof legacyValue === 'object') ? { ...(legacyValue as WatchLogLedger) } : {};
+    for (const ch of chunkEntriesList) {
+      if (!ch || typeof ch !== 'object') continue;
+      for (const [k, raw] of Object.entries(ch)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const incoming = raw as WatchLogLedgerEntry;
+        if (!acc[k]) {
+          if (incoming.deleted && now - incoming.updatedAt > TOMBSTONE_TTL_MS) continue;
+          acc[k] = stripUndefined({ ...incoming });
+        } else {
+          const m = mergeWatchLogLedger({ [k]: acc[k] }, { [k]: incoming }, 0, now);
+          if (m[k]) acc[k] = m[k];
+          else delete acc[k];
+        }
+      }
+    }
+    return acc;
+  }
+
+  if (key === 'ratings') {
+    const acc: RatingsLedger = (legacyValue && typeof legacyValue === 'object') ? { ...(legacyValue as RatingsLedger) } : {};
+    for (const ch of chunkEntriesList) {
+      if (!ch || typeof ch !== 'object') continue;
+      for (const [id, raw] of Object.entries(ch)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const incoming = raw as RatingLedgerEntry;
+        if (!acc[id]) {
+          if (incoming.value === null && now - incoming.updatedAt > TOMBSTONE_TTL_MS) continue;
+          acc[id] = { ...incoming };
+        } else {
+          const m = mergeRatingsLedger({ [id]: acc[id] }, { [id]: incoming }, now);
+          if (m[id]) acc[id] = m[id];
+          else delete acc[id];
+        }
+      }
+    }
+    return acc;
+  }
+
+  if (key === 'seriesPrefs') {
+    const acc: SeriesPrefsLedger = (legacyValue && typeof legacyValue === 'object') ? { ...(legacyValue as SeriesPrefsLedger) } : {};
+    for (const ch of chunkEntriesList) {
+      if (!ch || typeof ch !== 'object') continue;
+      for (const [id, raw] of Object.entries(ch)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const incoming = raw as SeriesPrefLedgerEntry;
+        if (!acc[id]) acc[id] = stripUndefined({ ...incoming });
+        else acc[id] = mergeSeriesPrefsLedger({ [id]: acc[id] }, { [id]: incoming })[id];
+      }
+    }
+    return acc;
+  }
+
+  if (key === 'watchedRanges') {
+    let acc: SyncedWatchedRangesMap = (legacyValue && typeof legacyValue === 'object') ? { ...(legacyValue as SyncedWatchedRangesMap) } : {};
+    for (const ch of chunkEntriesList) {
+      if (!ch || typeof ch !== 'object') continue;
+      acc = mergeWatchedRanges(acc, ch as SyncedWatchedRangesMap, 0);
+    }
+    return acc;
+  }
+
+  if (key === 'stremioMeta') {
+    const legacy = (legacyValue && typeof legacyValue === 'object') ? (legacyValue as StremioMetaSnapshot) : null;
+    const syncMeta: Record<string, { mtime: number; [k: string]: unknown }> = { ...(legacy?.syncMeta || {}) };
+    for (const ch of chunkEntriesList) {
+      if (!ch || typeof ch !== 'object') continue;
+      for (const [id, raw] of Object.entries(ch)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const incoming = raw as { mtime: number; [k: string]: unknown };
+        const existing = syncMeta[id];
+        if (!existing || (incoming.mtime || 0) >= (existing.mtime || 0)) syncMeta[id] = { ...incoming };
+      }
+    }
+    const metaAt = Number(meta?.updatedAt) || 0;
+    const legacyAt = Number(legacy?.updatedAt) || 0;
+    const syncedLikes = metaAt >= legacyAt
+      ? { ...((meta?.syncedLikes as Record<string, 1 | 2>) || legacy?.syncedLikes || {}) }
+      : { ...(legacy?.syncedLikes || {}) };
+    return {
+      syncMeta,
+      syncedLikes,
+      updatedAt: Math.max(metaAt, legacyAt),
+    } satisfies StremioMetaSnapshot;
+  }
+
+  if (key.startsWith('profile_')) {
+    const legacy = (legacyValue && typeof legacyValue === 'object') ? (legacyValue as SyncedProfileBlob) : null;
+    const hChunks: Array<Record<string, unknown>> = [];
+    const iChunks: Array<Record<string, unknown>> = [];
+    const mChunks: Array<Record<string, unknown>> = [];
+    const wChunks: Array<Record<string, unknown>> = [];
+    const rChunks: Array<Record<string, unknown>> = [];
+    const sChunks: Array<Record<string, unknown>> = [];
+    for (const ch of chunkEntriesList) {
+      if (!ch || typeof ch !== 'object') continue;
+      const h: Record<string, unknown> = {};
+      const i: Record<string, unknown> = {};
+      const m: Record<string, unknown> = {};
+      const w: Record<string, unknown> = {};
+      const r: Record<string, unknown> = {};
+      const s: Record<string, unknown> = {};
+      for (const [pk, v] of Object.entries(ch)) {
+        if (pk.startsWith('h:')) h[pk.slice(2)] = v;
+        else if (pk.startsWith('i:')) i[pk.slice(2)] = v;
+        else if (pk.startsWith('m:')) m[pk.slice(2)] = v;
+        else if (pk.startsWith('w:')) w[pk.slice(2)] = v;
+        else if (pk.startsWith('r:')) r[pk.slice(2)] = v;
+        else if (pk.startsWith('s:')) s[pk.slice(2)] = v;
+      }
+      if (Object.keys(h).length) hChunks.push(h);
+      if (Object.keys(i).length) iChunks.push(i);
+      if (Object.keys(m).length) mChunks.push(m);
+      if (Object.keys(w).length) wChunks.push(w);
+      if (Object.keys(r).length) rChunks.push(r);
+      if (Object.keys(s).length) sChunks.push(s);
+    }
+    const history = combineChunkedKey(
+      'history',
+      hChunks,
+      { clearedAt: Number(meta?.historyClearedAt) || 0, deletedVideos: (meta?.historyDeletedVideos as Record<string, number>) || {} },
+      legacy?.history,
+      now,
+    ) as HistoryLedger;
+    const fromChunks: SyncedProfileBlob = {
+      myList: combineChunkedKey('myList', mChunks, undefined, legacy?.myList, now) as MyListLedger,
+      history,
+      watchLog: combineChunkedKey('watchLog', wChunks, undefined, legacy?.watchLog, now) as WatchLogLedger,
+      ratings: combineChunkedKey('ratings', rChunks, undefined, legacy?.ratings, now) as RatingsLedger,
+      items: combineChunkedKey('items', iChunks, undefined, legacy?.items, now) as Record<string, Item>,
+      seriesPrefs: combineChunkedKey('seriesPrefs', sChunks, undefined, legacy?.seriesPrefs, now) as SeriesPrefsLedger,
+      prefs: { ...((meta?.prefs as Partial<Settings>) || {}) },
+      prefsUpdatedAt: Number(meta?.prefsUpdatedAt) || 0,
+    };
+    return legacy ? mergeProfileBlob(legacy, fromChunks, now) : fromChunks;
+  }
+
+  return legacyValue;
+}
+
+/**
+ * Plans a chunked write using sticky entry placement so incremental edits write ONLY changed chunks:
+ * - Initial split packs entries ordered by (time asc, id asc) up to `targetBytes` (leaving ~80 KB headroom).
+ * - Incremental updates keep surviving entries in their existing chunks, split ONLY overflowing chunks,
+ *   append new entries to the tail chunk (or a new chunk), compact only on heavy shrinkage,
+ *   and return `changedChunks` + `staleChunkIds` to delete.
+ */
+export function planChunkedWrite<E = unknown>(
+  baseKey: string,
+  entries: Record<string, E>,
+  prevChunks: ExistingChunkInfo<E>[] = [],
+  allExistingDocIds: Iterable<string> = [],
+  prevManifest: SyncManifestDoc | null = null,
+  nextMeta?: Record<string, unknown>,
+  opts: {
+    maxBytes?: number;
+    targetBytes?: number;
+    getOrder?: (id: string, val: E) => number;
+  } = {},
+): ChunkWritePlan<E> {
+  const maxBytes = Math.max(512, opts.maxBytes ?? CHUNK_MAX_BYTES);
+  const targetBytes = Math.max(
+    256,
+    Math.min(maxBytes, opts.targetBytes ?? (opts.maxBytes ? Math.floor(maxBytes * 0.8) : CHUNK_TARGET_BYTES)),
+  );
+  const getOrder = opts.getOrder ?? (() => 0);
+
+  const prevHashById = new Map<string, string>();
+  const sortedPrev = [...prevChunks].sort((a, b) => a.index - b.index);
+  const prevPlacement = new Map<string, number>();
+  for (const pc of sortedPrev) {
+    prevHashById.set(pc.docId, pc.hash || hashCanonical(pc.entries));
+    for (const id of Object.keys(pc.entries || {})) {
+      if (!prevPlacement.has(id)) prevPlacement.set(id, pc.index);
+    }
+  }
+
+  const entrySizes = new Map<string, number>();
+  const allIds = Object.keys(entries);
+  let totalEntryBytes = 0;
+  for (const id of allIds) {
+    const sz = utf8ByteLength(id) + 6 + estimateFirestoreBytes(entries[id]);
+    entrySizes.set(id, sz);
+    totalEntryBytes += sz;
+  }
+
+  const compareEntries = (aId: string, bId: string): number => {
+    const oa = getOrder(aId, entries[aId]);
+    const ob = getOrder(bId, entries[bId]);
+    if (oa !== ob) return oa - ob;
+    return aId < bId ? -1 : aId > bId ? 1 : 0;
+  };
+
+  interface Bucket {
+    index: number;
+    entries: Record<string, E>;
+    bytes: number;
+  }
+
+  const packFresh = (): Bucket[] => {
+    if (!allIds.length) return [];
+    const ordered = [...allIds].sort(compareEntries);
+    const out: Bucket[] = [];
+    let cur: Bucket | null = null;
+    for (const id of ordered) {
+      const sz = entrySizes.get(id)!;
+      if (!cur || (Object.keys(cur.entries).length > 0 && cur.bytes + sz > targetBytes)) {
+        cur = { index: out.length, entries: {}, bytes: CHUNK_ENVELOPE_OVERHEAD };
+        out.push(cur);
+      }
+      cur.entries[id] = entries[id];
+      cur.bytes += sz;
+    }
+    return out;
+  };
+
+  let buckets: Bucket[];
+  if (!allIds.length) {
+    buckets = [];
+  } else if (sortedPrev.length === 0) {
+    buckets = packFresh();
+  } else {
+    const bucketMap = new Map<number, Bucket>();
+    const unassigned: string[] = [];
+    for (const id of allIds) {
+      const prevIdx = prevPlacement.get(id);
+      if (prevIdx !== undefined) {
+        let b = bucketMap.get(prevIdx);
+        if (!b) {
+          b = { index: prevIdx, entries: {}, bytes: CHUNK_ENVELOPE_OVERHEAD };
+          bucketMap.set(prevIdx, b);
+        }
+        b.entries[id] = entries[id];
+        b.bytes += entrySizes.get(id)!;
+      } else {
+        unassigned.push(id);
+      }
+    }
+
+    // Split ONLY buckets that exceed maxBytes (keep oldest entries in place, spill newest)
+    for (const b of bucketMap.values()) {
+      const ids = Object.keys(b.entries);
+      if (b.bytes <= maxBytes || ids.length <= 1) continue;
+      ids.sort(compareEntries);
+      const kept: Record<string, E> = {};
+      let keptBytes = CHUNK_ENVELOPE_OVERHEAD;
+      let keptCount = 0;
+      for (const id of ids) {
+        const sz = entrySizes.get(id)!;
+        if (keptCount === 0 || keptBytes + sz <= targetBytes) {
+          kept[id] = b.entries[id];
+          keptBytes += sz;
+          keptCount++;
+        } else {
+          unassigned.push(id);
+        }
+      }
+      b.entries = kept;
+      b.bytes = keptBytes;
+    }
+
+    // Drop any buckets that became empty
+    for (const [idx, b] of bucketMap) {
+      if (Object.keys(b.entries).length === 0) bucketMap.delete(idx);
+    }
+
+    const allocateNextIndex = (): number => {
+      let idx = 0;
+      while (bucketMap.has(idx)) idx++;
+      return idx;
+    };
+
+    // Append new / spilled entries to the highest-index bucket if it fits under targetBytes, else open a new chunk
+    if (unassigned.length) {
+      unassigned.sort(compareEntries);
+      let tail: Bucket | null = null;
+      if (bucketMap.size > 0) {
+        const maxIdx = Math.max(...bucketMap.keys());
+        tail = bucketMap.get(maxIdx) || null;
+      }
+      for (const id of unassigned) {
+        const sz = entrySizes.get(id)!;
+        if (!tail || (Object.keys(tail.entries).length > 0 && tail.bytes + sz > targetBytes)) {
+          const nextIdx = allocateNextIndex();
+          tail = { index: nextIdx, entries: {}, bytes: CHUNK_ENVELOPE_OVERHEAD };
+          bucketMap.set(nextIdx, tail);
+        }
+        tail.entries[id] = entries[id];
+        tail.bytes += sz;
+      }
+    }
+
+    buckets = [...bucketMap.values()].sort((a, b) => a.index - b.index);
+
+    // Compact after heavy shrinkage: either >=3 chunks fitting in half as many, or 2 sparse chunks well under 1 chunk
+    const usablePerChunk = Math.max(1, targetBytes - CHUNK_ENVELOPE_OVERHEAD);
+    const minNeeded = Math.max(1, Math.ceil(totalEntryBytes / usablePerChunk));
+    const shouldCompact =
+      (buckets.length > 2 && minNeeded <= Math.floor(buckets.length / 2)) ||
+      (buckets.length === 2 && totalEntryBytes <= Math.floor(usablePerChunk * 0.6));
+    if (shouldCompact) {
+      buckets = packFresh();
+    }
+  }
+
+  const allChunks: PlannedChunk<E>[] = [];
+  const changedChunks: PlannedChunk<E>[] = [];
+  const chunkIds: string[] = [];
+  const chunkHashes: Record<string, string> = {};
+
+  for (const b of buckets) {
+    const docId = makeChunkDocId(baseKey, b.index);
+    const hash = hashCanonical(b.entries);
+    const planned: PlannedChunk<E> = {
+      docId,
+      index: b.index,
+      entries: b.entries,
+      hash,
+      estimatedBytes: b.bytes,
+    };
+    allChunks.push(planned);
+    chunkIds.push(docId);
+    chunkHashes[docId] = hash;
+    if (prevHashById.get(docId) !== hash) {
+      changedChunks.push(planned);
+    }
+  }
+
+  const activeSet = new Set(chunkIds);
+  const existingSet = new Set<string>(allExistingDocIds);
+  for (const pc of sortedPrev) existingSet.add(pc.docId);
+  const staleChunkIds = [...existingSet].filter((id) => !activeSet.has(id)).sort();
+
+  const prevMetaHash = prevManifest ? hashCanonical(stripUndefined(prevManifest.meta || {})) : null;
+  const nextMetaHash = hashCanonical(stripUndefined(nextMeta || {}));
+  const sameChunkList =
+    prevManifest !== null &&
+    prevManifest.chunks.length === chunkIds.length &&
+    prevManifest.chunks.every((id, i) => id === chunkIds[i]);
+  const manifestChanged =
+    prevManifest === null ||
+    !sameChunkList ||
+    prevMetaHash !== nextMetaHash ||
+    changedChunks.length > 0;
+
+  return {
+    chunkIds,
+    chunkHashes,
+    allChunks,
+    changedChunks,
+    staleChunkIds,
+    manifestChanged,
+  };
+}
+
+/**
+ * Reassembles a raw Firestore `users/{uid}/state` snapshot into logical documents:
+ * merges legacy single docs, chunked manifests + `${key}__0..N` chunks, and any in-flight/orphan chunks
+ * with full per-item merge semantics.
+ */
+export function reassembleLogicalDocs(
+  rawDocs: Map<string, Record<string, unknown>>,
+  now = Date.now(),
+): Map<string, ReassembledDoc> {
+  const legacyByBase = new Map<string, SyncDocEnvelope>();
+  const manifestByBase = new Map<string, SyncManifestDoc>();
+  const chunksByBase = new Map<string, Map<string, SyncChunkDoc>>();
+  const allChunkIdsByBase = new Map<string, Set<string>>();
+
+  for (const [docId, data] of rawDocs) {
+    if (!data || typeof data !== 'object') continue;
+    const parsedChunk = parseChunkDocId(docId);
+    if (parsedChunk) {
+      const baseKey = typeof data.chunkOf === 'string' && data.chunkOf ? data.chunkOf : parsedChunk.baseKey;
+      let ids = allChunkIdsByBase.get(baseKey);
+      if (!ids) { ids = new Set(); allChunkIdsByBase.set(baseKey, ids); }
+      ids.add(docId);
+      if (data.entries && typeof data.entries === 'object') {
+        let cmap = chunksByBase.get(baseKey);
+        if (!cmap) { cmap = new Map(); chunksByBase.set(baseKey, cmap); }
+        const entriesObj = data.entries as Record<string, unknown>;
+        cmap.set(docId, {
+          chunkOf: baseKey,
+          index: typeof data.index === 'number' ? data.index : parsedChunk.index,
+          entries: entriesObj,
+          hash: typeof data.hash === 'string' && data.hash ? data.hash : hashCanonical(entriesObj),
+          updatedAt: Number(data.updatedAt) || 0,
+          deviceId: String(data.deviceId || ''),
+        });
+      }
+      continue;
+    }
+
+    if (isChunkManifestDoc(data)) {
+      manifestByBase.set(docId, {
+        chunked: true,
+        version: Number(data.version) || CHUNK_MANIFEST_VERSION,
+        chunks: data.chunks.filter((c): c is string => typeof c === 'string'),
+        chunkHashes: data.chunkHashes && typeof data.chunkHashes === 'object'
+          ? (data.chunkHashes as Record<string, string>)
+          : undefined,
+        meta: data.meta && typeof data.meta === 'object' ? (data.meta as Record<string, unknown>) : undefined,
+        updatedAt: Number(data.updatedAt) || 0,
+        deviceId: String(data.deviceId || ''),
+      });
+      continue;
+    }
+
+    if ('value' in data) {
+      legacyByBase.set(docId, {
+        value: data.value,
+        updatedAt: Number(data.updatedAt) || 0,
+        deviceId: String(data.deviceId || ''),
+      });
+    }
+  }
+
+  const allBaseKeys = new Set<string>([
+    ...legacyByBase.keys(),
+    ...manifestByBase.keys(),
+    ...chunksByBase.keys(),
+    ...allChunkIdsByBase.keys(),
+  ]);
+
+  const out = new Map<string, ReassembledDoc>();
+
+  for (const key of allBaseKeys) {
+    const legacy = legacyByBase.get(key) || null;
+    const manifest = manifestByBase.get(key) || null;
+    const chunks = chunksByBase.get(key) || new Map<string, SyncChunkDoc>();
+    const allChunkIds = allChunkIdsByBase.get(key) || new Set<string>();
+
+    if (!manifest && chunks.size === 0 && legacy) {
+      out.set(key, {
+        key,
+        envelope: legacy,
+        isChunked: false,
+        manifest: null,
+        chunks,
+        allChunkIdsInFirestore: allChunkIds,
+        hasMissingManifestChunk: false,
+      });
+      continue;
+    }
+
+    if (!isChunkableKey(key)) {
+      if (legacy) {
+        out.set(key, {
+          key,
+          envelope: legacy,
+          isChunked: false,
+          manifest: null,
+          chunks: new Map(),
+          allChunkIdsInFirestore: new Set(),
+          hasMissingManifestChunk: false,
+        });
+      }
+      continue;
+    }
+
+    const hasMissingManifestChunk = Boolean(
+      manifest && manifest.chunks.some((cid) => !chunks.has(cid)),
+    );
+
+    // Order chunks deterministically (manifest order first, then any extra/orphan chunks by index)
+    const orderedChunks: SyncChunkDoc[] = [];
+    const seen = new Set<string>();
+    if (manifest) {
+      for (const cid of manifest.chunks) {
+        const ch = chunks.get(cid);
+        if (ch) { orderedChunks.push(ch); seen.add(cid); }
+      }
+    }
+    const extras = [...chunks.entries()]
+      .filter(([cid]) => !seen.has(cid))
+      .sort((a, b) => a[1].index - b[1].index);
+    for (const [, ch] of extras) orderedChunks.push(ch);
+
+    const combinedValue = combineChunkedKey(
+      key,
+      orderedChunks.map((c) => c.entries),
+      manifest?.meta,
+      legacy?.value,
+      now,
+    );
+
+    let maxUpdatedAt = Math.max(manifest?.updatedAt || 0, legacy?.updatedAt || 0);
+    let latestDeviceId = manifest?.deviceId || legacy?.deviceId || '';
+    for (const ch of orderedChunks) {
+      if (ch.updatedAt > maxUpdatedAt) {
+        maxUpdatedAt = ch.updatedAt;
+        if (ch.deviceId) latestDeviceId = ch.deviceId;
+      }
+    }
+
+    out.set(key, {
+      key,
+      envelope: {
+        value: combinedValue,
+        updatedAt: maxUpdatedAt,
+        deviceId: latestDeviceId,
+      },
+      isChunked: Boolean(manifest),
+      manifest,
+      chunks,
+      allChunkIdsInFirestore: allChunkIds,
+      hasMissingManifestChunk,
+    });
+  }
+
+  return out;
+}
+
+// ---------- 8. Pure pairing session lifecycle coordinator ----------
+
+export interface PairDocPayload {
+  status: 'pending';
+  deviceUid: string;
+  deviceName: string;
+  deviceType: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface PairSessionCallbacks {
+  onPaired?: (accountUid: string, rawDoc: Record<string, unknown>) => void;
+  onExpired?: () => void;
+  onError?: (err: Error) => void;
+}
+
+export interface ManagedPairingSession {
+  code: string;
+  url: string;
+  expiresAt: number;
+  cancel: () => Promise<void>;
+}
+
+export interface PairSessionAdapter {
+  ensureAnonUid: () => Promise<string>;
+  getDeviceMeta: () => { name: string; type: string };
+  docExists: (code: string) => Promise<boolean>;
+  createDoc: (code: string, payload: PairDocPayload) => Promise<void>;
+  deleteDoc: (code: string) => Promise<void>;
+  subscribe: (
+    code: string,
+    onData: (data: Record<string, unknown> | null) => void,
+    onError: (err: Error) => void,
+  ) => () => void;
+  onPendingCodeChanged?: (pending: { code: string; anonUid: string } | null) => void;
+  onBeforePaired?: (code: string, accountUid: string, anonUid: string, rawDoc: Record<string, unknown>) => void;
+  now?: () => number;
+  generateCode?: () => string;
+  ttlMs?: number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (id: unknown) => void;
+}
+
+/**
+ * Race-safe device pairing coordinator:
+ * - Cancelling an active session OR an in-flight start ALWAYS deletes `pairs/{code}` (even if `createDoc`
+ *   finishes right after cancel, e.g. under React StrictMode or fast Back/Cancel clicks).
+ * - Starting a new session cancels and deletes any prior session first.
+ * - `cancel()` is idempotent and returns a Promise resolving after `deleteDoc`.
+ */
+export function createPairingManager(adapter: PairSessionAdapter) {
+  let seq = 0;
+  let activeCancel: (() => Promise<void>) | null = null;
+  let inflightStart: Promise<void> | null = null;
+
+  const nowFn = adapter.now ?? (() => Date.now());
+  const genCode = adapter.generateCode ?? (() => generatePairCode());
+  const ttlMs = adapter.ttlMs ?? PAIR_TTL_MS;
+  const setTimerFn = adapter.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const clearTimerFn = adapter.clearTimer ?? ((id: unknown) => clearTimeout(id as ReturnType<typeof setTimeout>));
+  const makeCancelledErr = () => Object.assign(new Error('Pairing cancelled'), { code: 'PAIR_CANCELLED' });
+
+  const cancelActive = async (): Promise<void> => {
+    seq += 1;
+    const fn = activeCancel;
+    activeCancel = null;
+    if (fn) await fn().catch(() => {});
+    const pending = inflightStart;
+    if (pending) await pending.catch(() => {});
+  };
+
+  const start = async (callbacks: PairSessionCallbacks = {}): Promise<ManagedPairingSession> => {
+    const mySeq = ++seq;
+    const prevCancel = activeCancel;
+    activeCancel = null;
+    if (prevCancel) await prevCancel().catch(() => {});
+    const prevStart = inflightStart;
+    if (prevStart) await prevStart.catch(() => {});
+    if (seq !== mySeq) throw makeCancelledErr();
+
+    let resolveStart!: () => void;
+    const startDone = new Promise<void>((r) => { resolveStart = r; });
+    inflightStart = startDone;
+
+    try {
+      const anonUid = await adapter.ensureAnonUid();
+      if (seq !== mySeq) throw makeCancelledErr();
+
+      const meta = adapter.getDeviceMeta();
+      const createdAt = nowFn();
+      const expiresAt = createdAt + ttlMs;
+
+      let code = '';
+      for (let attempt = 0; attempt < 5; attempt++) {
+        if (seq !== mySeq) throw makeCancelledErr();
+        const candidate = genCode();
+        const exists = await adapter.docExists(candidate).catch(() => false);
+        if (seq !== mySeq) throw makeCancelledErr();
+        if (exists) continue;
+
+        await adapter.createDoc(candidate, {
+          status: 'pending',
+          deviceUid: anonUid,
+          deviceName: meta.name,
+          deviceType: meta.type,
+          createdAt,
+          expiresAt,
+        });
+
+        // If cancelled while createDoc was on the wire, delete the just-created pairs/{code} immediately!
+        if (seq !== mySeq) {
+          await adapter.deleteDoc(candidate).catch(() => {});
+          throw makeCancelledErr();
+        }
+
+        code = candidate;
+        break;
+      }
+
+      if (!code) throw new Error('PAIR_CREATE_FAILED');
+      adapter.onPendingCodeChanged?.({ code, anonUid });
+
+      let closed = false;
+      let unsub: (() => void) | null = null;
+      let expiryTimer: unknown = undefined;
+      let deletePromise: Promise<void> | null = null;
+
+      const cleanup = (deleteRemote: boolean): Promise<void> => {
+        if (!closed) {
+          closed = true;
+          if (expiryTimer !== undefined) {
+            clearTimerFn(expiryTimer);
+            expiryTimer = undefined;
+          }
+          if (unsub) {
+            unsub();
+            unsub = null;
+          }
+          if (activeCancel === cancel) activeCancel = null;
+        }
+        if (deleteRemote && !deletePromise) {
+          deletePromise = adapter.deleteDoc(code)
+            .catch(() => {})
+            .finally(() => {
+              adapter.onPendingCodeChanged?.(null);
+            });
+        }
+        return deletePromise || Promise.resolve();
+      };
+
+      const cancel = (): Promise<void> => cleanup(true);
+      activeCancel = cancel;
+
+      expiryTimer = setTimerFn(() => {
+        if (closed) return;
+        void cleanup(true);
+        callbacks.onExpired?.();
+      }, ttlMs);
+
+      unsub = adapter.subscribe(
+        code,
+        (d) => {
+          if (closed || !d) return;
+          if (isPairExpired(Number(d.createdAt || createdAt), Number(d.expiresAt || expiresAt), nowFn())) {
+            void cleanup(true);
+            callbacks.onExpired?.();
+            return;
+          }
+          if (d.status === 'paired' && typeof d.uid === 'string' && d.uid) {
+            const accountUid = d.uid;
+            adapter.onBeforePaired?.(code, accountUid, anonUid, d);
+            void cleanup(true);
+            callbacks.onPaired?.(accountUid, d);
+          }
+        },
+        (err) => {
+          if (closed) return;
+          void cleanup(true);
+          callbacks.onError?.(err);
+        },
+      );
+
+      return {
+        code,
+        url: buildPairUrl(code),
+        expiresAt,
+        cancel,
+      };
+    } finally {
+      if (inflightStart === startDone) inflightStart = null;
+      resolveStart();
+    }
+  };
+
+  return { start, cancelActive };
+}

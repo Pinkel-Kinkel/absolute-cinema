@@ -14,3 +14,7 @@ ext {
     androidxEspressoCoreVersion = '3.5.1'
     cordovaAndroidVersion = '10.1.1'
 }
+// @capacitor-firebase/authentication: only the Google provider is used.
+ext {
+    rgcfaIncludeGoogle = true
+}

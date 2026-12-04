@@ -7,9 +7,11 @@ import {
   GoogleAuthProvider,
   onAuthStateChanged,
   signInAnonymously,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   type Auth,
+  type OAuthCredential,
   type User,
 } from 'firebase/auth';
 import {
@@ -31,18 +33,16 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { Capacitor } from '@capacitor/core';
-import { firebaseConfig } from './firebaseConfig';
-import { runMode } from './backendClient';
-import { isTV } from '../lib/tvnav';
+import { firebaseConfig } from './firebaseConfig.ts';
+import { isTV } from '../lib/tvnav.ts';
 import {
-  buildPairUrl,
-  generatePairCode,
+  createPairingManager,
   isPairCodeValid,
   isPairExpired,
   normalizePairCode,
   PAIR_TTL_MS,
   stripUndefined,
-} from './accountSyncCore';
+} from './accountSyncCore.ts';
 
 // ---------- types ----------
 
@@ -80,7 +80,7 @@ export interface PairingSession {
   code: string;
   url: string;
   expiresAt: number;
-  cancel: () => void;
+  cancel: () => Promise<void>;
 }
 
 export interface PairPreview {
@@ -96,12 +96,18 @@ export interface PairPreview {
 const DEVICE_ID_KEY = 'marquee-account-device-id';
 const PAIRED_KEY = 'marquee-account-paired';
 const SIGNED_IN_AT_KEY = 'marquee-account-signed-in-at';
+const PENDING_PAIR_KEY = 'marquee-account-pending-pair';
 
 interface StoredPairLink {
   accountUid: string;
   anonUid: string;
   profile?: AccountProfile;
   pairedAt: number;
+}
+
+interface StoredPendingPair {
+  code: string;
+  anonUid: string;
 }
 
 function readJson<T>(key: string): T | null {
@@ -146,9 +152,56 @@ export function getLocalDeviceId(): string {
 
 // ---------- platform helpers ----------
 
+export interface SignInUiEnv {
+  isTv: boolean;
+  isCapacitorNative: boolean;
+  isNativePluginAvailable: boolean;
+  isEmbeddedWebView: boolean;
+  userAgent: string;
+}
+
+export interface SignInUiCapabilities {
+  surface: 'phone' | 'tv' | 'desktop';
+  canGoogle: boolean;
+  useNativeGoogle: boolean;
+  showCodeOption: boolean;
+  codeIsSecondary: boolean;
+}
+
+export interface NativeFirebaseAuthLike {
+  signInWithGoogle: (options?: { skipNativeAuth?: boolean }) => Promise<{
+    credential?: { idToken?: string | null; accessToken?: string | null } | null;
+  }>;
+  signOut: () => Promise<void>;
+}
+
+function safeIsTV(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return isTV();
+  } catch {
+    return false;
+  }
+}
+
 export function isCapacitorNative(): boolean {
   try {
-    return Boolean(Capacitor.isNativePlatform?.() || (window as any).Capacitor?.isNativePlatform?.());
+    return Boolean(
+      Capacitor.isNativePlatform?.() ||
+      (typeof window !== 'undefined' && (window as any).Capacitor?.isNativePlatform?.()),
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isNativeFirebaseAuthAvailable(): boolean {
+  if (!isCapacitorNative()) return false;
+  try {
+    return Boolean(
+      Capacitor.isPluginAvailable?.('FirebaseAuthentication') ||
+      (typeof window !== 'undefined' && (window as any).Capacitor?.isPluginAvailable?.('FirebaseAuthentication')),
+    );
   } catch {
     return false;
   }
@@ -160,22 +213,85 @@ export function isEmbeddedAndroidWebView(): boolean {
   return /\bwv\b|; wv\)/i.test(ua) || (/Android/i.test(ua) && /Version\/\d+\.\d+.*Chrome\//i.test(ua));
 }
 
-/** True when Google OAuth popup is supported (PC WebView2/Electron, desktop browsers, regular mobile browsers). */
-export function canUseGooglePopup(): boolean {
-  if (typeof window === 'undefined') return false;
-  return !isCapacitorNative() && !isEmbeddedAndroidWebView() && !isTV();
+export function resolveSignInUiCapabilities(env: SignInUiEnv): SignInUiCapabilities {
+  const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(env.userAgent || '');
+  const surface: 'phone' | 'tv' | 'desktop' = env.isTv
+    ? 'tv'
+    : env.isCapacitorNative || env.isEmbeddedWebView || isMobileUa
+      ? 'phone'
+      : 'desktop';
+
+  const useNativeGoogle = env.isCapacitorNative && env.isNativePluginAvailable;
+  const canPopupGoogle = !env.isCapacitorNative && !env.isEmbeddedWebView;
+  const canGoogle = useNativeGoogle || canPopupGoogle;
+
+  // Phone: Gmail only (no code button) whenever Google sign-in is available.
+  // TV: Gmail first with pairing code as a small secondary option.
+  // Desktop/Web: Google + code option; old APK / embedded WebView without native plugin falls back to code.
+  const showCodeOption = !canGoogle || surface !== 'phone';
+  const codeIsSecondary = surface === 'tv' && canGoogle;
+
+  return {
+    surface,
+    canGoogle,
+    useNativeGoogle,
+    showCodeOption,
+    codeIsSecondary,
+  };
 }
 
-/** True on Android phone app, Android TV, or embedded Android WebView (targets first-run pairing prompt). */
+export function getSignInUiCapabilities(): SignInUiCapabilities {
+  return resolveSignInUiCapabilities({
+    isTv: safeIsTV(),
+    isCapacitorNative: isCapacitorNative(),
+    isNativePluginAvailable: isNativeFirebaseAuthAvailable(),
+    isEmbeddedWebView: isEmbeddedAndroidWebView(),
+    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent || '' : '',
+  });
+}
+
+/** True when direct Google/Gmail sign-in is available (native Capacitor plugin or web OAuth popup). */
+export function canUseGoogleSignIn(): boolean {
+  if (typeof window === 'undefined') return false;
+  return getSignInUiCapabilities().canGoogle;
+}
+
+/** Compatibility alias used by Pair.tsx: true when direct Google sign-in (popup or native) is supported. */
+export function canUseGooglePopup(): boolean {
+  return canUseGoogleSignIn();
+}
+
+/** True on Android phone app, Android TV, or embedded Android WebView (targets first-run sign-in prompt). */
 export function isPhoneOrTvClient(): boolean {
   if (typeof window === 'undefined') return false;
-  return isTV() || isCapacitorNative() || isEmbeddedAndroidWebView();
+  return safeIsTV() || isCapacitorNative() || isEmbeddedAndroidWebView();
+}
+
+export function isGoogleSignInCancelled(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; message?: unknown };
+  const code = String(e.code || '').trim();
+  const msg = String(e.message || '').trim();
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    code === '12501' ||
+    code === '16' ||
+    /^SIGN_IN_CANCELLED$/i.test(code) ||
+    /^CANCELL?ED$/i.test(code)
+  ) {
+    return true;
+  }
+  if (/\b12501\b/.test(msg) || /\bSIGN_IN_CANCELLED\b/i.test(msg)) return true;
+  if (/^\s*16\s*:/.test(msg) || /\buser\s+cancell?ed\b/i.test(msg) || /\bcancell?ed\s+by\s+user\b/i.test(msg)) return true;
+  if (/\bsign[\s-]?in\b.*\bcancell?ed\b/i.test(msg)) return true;
+  return false;
 }
 
 export function detectDeviceMeta(): { name: string; type: DevicePlatform } {
   if (typeof navigator === 'undefined') return { name: 'Device', type: 'web' };
   const ua = navigator.userAgent || '';
-  if (isTV()) return { name: 'Android TV', type: 'tv' };
+  if (safeIsTV()) return { name: 'Android TV', type: 'tv' };
   if (isCapacitorNative() || isEmbeddedAndroidWebView() || /Android/i.test(ua)) {
     const modelMatch = /;\s*([^;)]+)\s+Build\//i.exec(ua);
     const model = modelMatch?.[1]?.trim();
@@ -184,7 +300,10 @@ export function detectDeviceMeta(): { name: string; type: DevicePlatform } {
   }
   if (/iPad/i.test(ua)) return { name: 'iPad', type: 'phone' };
   if (/iPhone/i.test(ua)) return { name: 'iPhone', type: 'phone' };
-  const isLocalPc = runMode === 'server' || (typeof location !== 'undefined' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost'));
+  const proxyEnv = typeof import.meta !== 'undefined' ? (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_PROXY : undefined;
+  const isLocalPc =
+    (!isCapacitorNative() && !proxyEnv) ||
+    (typeof location !== 'undefined' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost'));
   if (isLocalPc) {
     if (/Mac/i.test(ua)) return { name: 'Mac', type: 'desktop' };
     if (/Linux/i.test(ua)) return { name: 'Linux PC', type: 'desktop' };
@@ -193,6 +312,63 @@ export function detectDeviceMeta(): { name: string; type: DevicePlatform } {
   if (/Mac/i.test(ua)) return { name: 'Mac · Web', type: 'web' };
   if (/Windows/i.test(ua)) return { name: 'Windows · Web', type: 'web' };
   return { name: 'Web Browser', type: 'web' };
+}
+
+// ---------- lazy native Capacitor Google Auth bridge ----------
+
+let cachedNativeAuthPlugin: Promise<NativeFirebaseAuthLike | null> | null = null;
+
+async function loadNativeFirebaseAuth(): Promise<NativeFirebaseAuthLike | null> {
+  if (!isNativeFirebaseAuthAvailable()) return null;
+  if (!cachedNativeAuthPlugin) {
+    cachedNativeAuthPlugin = import('@capacitor-firebase/authentication')
+      .then((mod) => {
+        const plugin = mod?.FirebaseAuthentication as NativeFirebaseAuthLike | undefined;
+        if (plugin && typeof plugin.signInWithGoogle === 'function' && typeof plugin.signOut === 'function') {
+          return plugin;
+        }
+        return null;
+      })
+      .catch(() => null);
+  }
+  const plugin = await cachedNativeAuthPlugin;
+  if (!plugin) cachedNativeAuthPlugin = null;
+  return plugin;
+}
+
+export async function executeNativeGoogleSignIn<TUser>(deps: {
+  loadPlugin: () => Promise<NativeFirebaseAuthLike | null>;
+  createCredential: (idToken: string) => OAuthCredential;
+  signInWithCred: (cred: OAuthCredential) => Promise<{ user: TUser }>;
+  onBeforeWebSignIn?: () => void;
+}): Promise<TUser> {
+  const plugin = await deps.loadPlugin();
+  if (!plugin) {
+    throw Object.assign(new Error('Native Google sign-in plugin is unavailable'), {
+      code: 'auth/native-plugin-unavailable',
+    });
+  }
+  const res = await plugin.signInWithGoogle({ skipNativeAuth: true });
+  const idToken = typeof res?.credential?.idToken === 'string' ? res.credential.idToken.trim() : '';
+  if (!idToken) {
+    throw Object.assign(new Error('Missing Google ID token'), {
+      code: 'auth/missing-id-token',
+    });
+  }
+  deps.onBeforeWebSignIn?.();
+  const cred = await deps.signInWithCred(deps.createCredential(idToken));
+  return cred.user;
+}
+
+export async function executeNativeSignOut(
+  nativeAvailable: boolean,
+  loadPlugin: () => Promise<NativeFirebaseAuthLike | null>,
+): Promise<void> {
+  if (!nativeAvailable) return;
+  try {
+    const plugin = await loadPlugin();
+    await plugin?.signOut();
+  } catch { /* ignore if native plugin missing or fails */ }
 }
 
 // ---------- Firebase singletons ----------
@@ -290,7 +466,8 @@ export function clearRevokedNotice() {
 let userDocUnsub: Unsubscribe | null = null;
 let authUnsub: Unsubscribe | null = null;
 let authStarted = false;
-let activePairCancel: (() => void) | null = null;
+let activePendingPairCode: string | null = null;
+let pairPageHideBound = false;
 let sessionSignedInAt = Number(readJson<number>(SIGNED_IN_AT_KEY) || 0);
 
 function stopUserDocListener() {
@@ -473,6 +650,7 @@ async function handleRevokedLocally() {
   try {
     await signOut(getFirebaseAuth());
   } catch { /* ignore */ }
+  await executeNativeSignOut(isNativeFirebaseAuthAvailable(), loadNativeFirebaseAuth);
 }
 
 /** Starts observing Firebase Auth state (idempotent). */
@@ -523,7 +701,8 @@ export function initFirebaseAuth(): void {
       return;
     }
 
-    // Anonymous user exists solely for an in-progress pairing code
+    // Anonymous user exists solely for an in-progress pairing code (clean up any abandoned code from a prior reload)
+    void cleanupAbandonedPendingPair(user.uid);
     stopUserDocListener();
     setAccountState({
       status: 'signedOut',
@@ -539,17 +718,30 @@ export function initFirebaseAuth(): void {
 // ---------- Auth actions ----------
 
 export async function signInWithGoogle(): Promise<AccountProfile> {
-  if (activePairCancel) {
-    activePairCancel();
-    activePairCancel = null;
-  }
+  // Delete any pending pairing doc BEFORE switching auth user so Firestore rules allow delete
+  await Promise.race([cancelActivePairing(), new Promise<void>((r) => setTimeout(r, 1500))]);
   const auth = getFirebaseAuth();
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  sessionSignedInAt = Date.now();
-  writeJson(SIGNED_IN_AT_KEY, sessionSignedInAt);
-  const cred = await signInWithPopup(auth, provider);
-  const u = cred.user;
+  const markSessionStart = () => {
+    sessionSignedInAt = Date.now();
+    writeJson(SIGNED_IN_AT_KEY, sessionSignedInAt);
+  };
+
+  let u: User;
+  if (isCapacitorNative()) {
+    u = await executeNativeGoogleSignIn({
+      loadPlugin: loadNativeFirebaseAuth,
+      createCredential: (idToken) => GoogleAuthProvider.credential(idToken),
+      signInWithCred: (credential) => signInWithCredential(auth, credential),
+      onBeforeWebSignIn: markSessionStart,
+    });
+  } else {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    markSessionStart();
+    const cred = await signInWithPopup(auth, provider);
+    u = cred.user;
+  }
+
   const profile: AccountProfile = {
     email: u.email || '',
     displayName: u.displayName || undefined,
@@ -560,10 +752,8 @@ export async function signInWithGoogle(): Promise<AccountProfile> {
 }
 
 export async function signOutAccount(): Promise<void> {
-  if (activePairCancel) {
-    activePairCancel();
-    activePairCancel = null;
-  }
+  // Delete any pending pairing doc BEFORE signing out so Firestore rules allow delete
+  await Promise.race([cancelActivePairing(), new Promise<void>((r) => setTimeout(r, 1500))]);
 
   // Best-effort flush of pending sync writes before detaching
   await Promise.all(
@@ -608,6 +798,7 @@ export async function signOutAccount(): Promise<void> {
   try {
     await signOut(getFirebaseAuth());
   } catch { /* ignore */ }
+  await executeNativeSignOut(isNativeFirebaseAuthAvailable(), loadNativeFirebaseAuth);
 }
 
 export async function removeConnectedDevice(device: ConnectedDevice): Promise<void> {
@@ -634,6 +825,105 @@ export async function removeConnectedDevice(device: ConnectedDevice): Promise<vo
 
 // ---------- Device pairing (6-char code + QR) ----------
 
+const onPairPageHide = () => {
+  void cancelActivePairing();
+};
+
+function bindPairPageHide(bind: boolean) {
+  if (typeof window === 'undefined') return;
+  if (bind && !pairPageHideBound) {
+    pairPageHideBound = true;
+    window.addEventListener('pagehide', onPairPageHide);
+  } else if (!bind && pairPageHideBound) {
+    pairPageHideBound = false;
+    window.removeEventListener('pagehide', onPairPageHide);
+  }
+}
+
+async function cleanupAbandonedPendingPair(anonUid: string) {
+  const stored = readJson<StoredPendingPair>(PENDING_PAIR_KEY);
+  if (!stored || !stored.code || stored.anonUid !== anonUid) return;
+  if (stored.code === activePendingPairCode) return;
+  removeKey(PENDING_PAIR_KEY);
+  try {
+    await deleteDoc(doc(getFirebaseDb(), 'pairs', stored.code));
+  } catch { /* already gone or offline */ }
+}
+
+const pairingManager = createPairingManager({
+  ensureAnonUid: async () => {
+    const auth = getFirebaseAuth();
+    let user = auth.currentUser;
+    if (!user || !user.isAnonymous) {
+      if (user && !user.isAnonymous) throw new Error('Already signed in');
+      const cred = await signInAnonymously(auth);
+      user = cred.user;
+    }
+    await cleanupAbandonedPendingPair(user.uid);
+    return user.uid;
+  },
+  getDeviceMeta: detectDeviceMeta,
+  docExists: async (code) => {
+    const snap = await getDoc(doc(getFirebaseDb(), 'pairs', code));
+    return snap.exists();
+  },
+  createDoc: async (code, payload) => {
+    await setDoc(doc(getFirebaseDb(), 'pairs', code), payload);
+  },
+  deleteDoc: async (code) => {
+    await deleteDoc(doc(getFirebaseDb(), 'pairs', code));
+  },
+  subscribe: (code, onData, onError) =>
+    onSnapshot(
+      doc(getFirebaseDb(), 'pairs', code),
+      (snap) => onData(snap.exists() ? (snap.data() as Record<string, unknown>) : null),
+      (err) => onError(err),
+    ),
+  onPendingCodeChanged: (pending) => {
+    if (pending) {
+      activePendingPairCode = pending.code;
+      writeJson(PENDING_PAIR_KEY, pending satisfies StoredPendingPair);
+      bindPairPageHide(true);
+    } else {
+      activePendingPairCode = null;
+      removeKey(PENDING_PAIR_KEY);
+      bindPairPageHide(false);
+    }
+  },
+  onBeforePaired: (_code, accountUid, anonUid, rawDoc) => {
+    const rawProfile = rawDoc.profile as Record<string, any> | undefined;
+    const profile: AccountProfile | undefined = rawProfile?.email
+      ? {
+          email: String(rawProfile.email),
+          displayName: rawProfile.displayName ? String(rawProfile.displayName) : undefined,
+          photoURL: rawProfile.photoURL ? String(rawProfile.photoURL) : undefined,
+        }
+      : undefined;
+    writeJson(PAIRED_KEY, {
+      accountUid,
+      anonUid,
+      profile,
+      pairedAt: Date.now(),
+    } satisfies StoredPairLink);
+    attachUserDocListener(accountUid, anonUid, true, profile || null);
+  },
+});
+
+/** Cancels any active or in-flight pairing session and deletes its `pairs/{code}` document. */
+export async function cancelActivePairing(): Promise<void> {
+  await pairingManager.cancelActive();
+  const stored = readJson<StoredPendingPair>(PENDING_PAIR_KEY);
+  const curUid = fbAuth?.currentUser?.uid;
+  if (stored?.code && curUid && stored.anonUid === curUid) {
+    removeKey(PENDING_PAIR_KEY);
+    activePendingPairCode = null;
+    bindPairPageHide(false);
+    try {
+      await deleteDoc(doc(getFirebaseDb(), 'pairs', stored.code));
+    } catch { /* ignore */ }
+  }
+}
+
 /**
  * Starts a pairing session on a signed-out device (Phone / TV / secondary browser):
  * signs in anonymously, creates pairs/{code}, and listens until an authenticated device approves it.
@@ -643,114 +933,11 @@ export async function startPairingSession(callbacks: {
   onExpired?: () => void;
   onError?: (err: Error) => void;
 } = {}): Promise<PairingSession> {
-  if (activePairCancel) {
-    activePairCancel();
-    activePairCancel = null;
-  }
-
-  const auth = getFirebaseAuth();
-  const db = getFirebaseDb();
-
-  let user = auth.currentUser;
-  if (!user || !user.isAnonymous) {
-    if (user && !user.isAnonymous) {
-      throw new Error('Already signed in');
-    }
-    const cred = await signInAnonymously(auth);
-    user = cred.user;
-  }
-
-  const anonUid = user.uid;
-  const meta = detectDeviceMeta();
-  const now = Date.now();
-  const expiresAt = now + PAIR_TTL_MS;
-
-  // Pick a fresh unused code (32^6 > 1B codes; skip any existing doc so setDoc always hits the create rule)
-  let code = '';
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const candidate = generatePairCode();
-    const ref = doc(db, 'pairs', candidate);
-    const existing = await getDoc(ref).catch(() => null);
-    if (existing && existing.exists()) continue;
-    await setDoc(ref, {
-      status: 'pending',
-      deviceUid: anonUid,
-      deviceName: meta.name,
-      deviceType: meta.type,
-      createdAt: now,
-      expiresAt,
-    });
-    code = candidate;
-    break;
-  }
-  if (!code) throw new Error('PAIR_CREATE_FAILED');
-
-  const pairRef = doc(db, 'pairs', code);
-  let closed = false;
-  let pairUnsub: Unsubscribe | null = null;
-  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
-
-  const cleanup = (deleteRemote = false) => {
-    if (closed) return;
-    closed = true;
-    if (expiryTimer) clearTimeout(expiryTimer);
-    if (pairUnsub) { pairUnsub(); pairUnsub = null; }
-    if (activePairCancel === cancel) activePairCancel = null;
-    if (deleteRemote) deleteDoc(pairRef).catch(() => {});
-  };
-
-  const cancel = () => cleanup(true);
-  activePairCancel = cancel;
-
-  expiryTimer = setTimeout(() => {
-    if (closed) return;
-    cleanup(true);
-    callbacks.onExpired?.();
-  }, PAIR_TTL_MS);
-
-  pairUnsub = onSnapshot(
-    pairRef,
-    (snap) => {
-      if (closed || !snap.exists()) return;
-      const d = snap.data() as Record<string, any>;
-      if (isPairExpired(Number(d.createdAt || now), Number(d.expiresAt || expiresAt))) {
-        cleanup(true);
-        callbacks.onExpired?.();
-        return;
-      }
-      if (d.status === 'paired' && typeof d.uid === 'string' && d.uid) {
-        const accountUid = d.uid;
-        const profile: AccountProfile | undefined = d.profile?.email
-          ? {
-              email: String(d.profile.email),
-              displayName: d.profile.displayName ? String(d.profile.displayName) : undefined,
-              photoURL: d.profile.photoURL ? String(d.profile.photoURL) : undefined,
-            }
-          : undefined;
-        writeJson(PAIRED_KEY, {
-          accountUid,
-          anonUid,
-          profile,
-          pairedAt: Date.now(),
-        } satisfies StoredPairLink);
-        cleanup(true); // deletes pairs/{code} now that pairing succeeded
-        attachUserDocListener(accountUid, anonUid, true, profile || null);
-        callbacks.onPaired?.(accountUid);
-      }
-    },
-    (err) => {
-      if (closed) return;
-      cleanup(false);
-      callbacks.onError?.(err);
-    },
-  );
-
-  return {
-    code,
-    url: buildPairUrl(code),
-    expiresAt,
-    cancel,
-  };
+  return pairingManager.start({
+    onPaired: (accountUid) => callbacks.onPaired?.(accountUid),
+    onExpired: callbacks.onExpired,
+    onError: callbacks.onError,
+  });
 }
 
 /** Reads pending pair info (for the confirmation screen on /#/pair?code=XXXX). */
@@ -843,6 +1030,8 @@ export async function approvePairingCode(rawCode: string): Promise<{ deviceName:
 }
 
 export function __cleanupFirebaseForTests() {
+  void pairingManager.cancelActive();
+  bindPairPageHide(false);
   stopUserDocListener();
   if (authUnsub) { authUnsub(); authUnsub = null; }
   authStarted = false;

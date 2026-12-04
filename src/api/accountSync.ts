@@ -5,10 +5,12 @@
 import { useSyncExternalStore } from 'react';
 import {
   collection,
+  deleteDoc,
   doc,
   getDocs,
   onSnapshot,
   setDoc,
+  type QuerySnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
@@ -49,9 +51,13 @@ import {
   type AccountState,
 } from './firebase';
 import {
+  baseKeyFromDocId,
+  canonicalStringify,
+  CHUNK_MANIFEST_VERSION,
   compactItem,
   decodeWatchedRanges,
   encodeWatchedRanges,
+  extractChunkableEntries,
   extractProfileFromAppState,
   mergeHistoryLedger,
   mergeItemsMap,
@@ -67,29 +73,36 @@ import {
   mergeWatchedRanges,
   mergeWatchLogLedger,
   myListFromLedger,
+  planChunkedWrite,
   primaryProfileId,
   profileDataFromBlob,
   profilesFromLedger,
   ratingsFromLedger,
+  reassembleLogicalDocs,
   seriesPrefsFromLedger,
+  shouldStoreChunked,
   stripUndefined,
   watchLogFromLedger,
   watchLogKey,
   type DiscoverSelectionLike,
+  type ExistingChunkInfo,
   type HistoryLedger,
   type MyListLedger,
   type ProfilesLedger,
   type RatingsLedger,
+  type ReassembledDoc,
   type SeriesPrefsLedger,
   type SettingsLedger,
   type StremioMetaSnapshot,
   type SubSyncMap,
+  type SyncChunkDoc,
   type SyncDocEnvelope,
+  type SyncManifestDoc,
   type SyncedProfileBlob,
   type SyncedWatchedRangesMap,
   type WatchLogLedger,
 } from './accountSyncCore';
-import type { AppState, Item, ProfileData, Settings } from '../types';
+import type { AppState, HistoryEntry, Item, ProfileData, Settings } from '../types';
 
 export interface AccountSyncStatus {
   state: 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
@@ -208,7 +221,9 @@ let applyingRemote = false;
 let ledger: LocalLedger = loadLedger();
 
 const dirtyKeys = new Set<string>();
-const lastRemoteJson = new Map<string, string>();
+const lastRemoteCanon = new Map<string, string>();
+const remoteStates = new Map<string, ReassembledDoc>();
+const recentlyDeletedChunks = new Map<string, number>();
 let pushTimer: ReturnType<typeof setTimeout> | undefined;
 let inflightPush: Promise<void> | null = null;
 let lastObservedVol: string | null = null;
@@ -485,8 +500,13 @@ function buildLocalDocValue(key: string, s: AppState): { value: unknown; updated
     return { value: stripUndefined(ledger.myList), updatedAt: fallbackAt };
   }
   if (key === 'history') {
+    const entries: Record<string, HistoryEntry> = {};
+    for (const [id, entry] of Object.entries(primary.history || {})) {
+      if (!entry) continue;
+      entries[id] = stripUndefined({ ...entry, item: entry.item ? compactItem(entry.item) : entry.item });
+    }
     const val: HistoryLedger = {
-      entries: stripUndefined(primary.history),
+      entries,
       clearedAt: ledger.historyClearedAt,
       deletedVideos: stripUndefined(ledger.deletedVideos),
     };
@@ -563,6 +583,231 @@ function schedulePush() {
   }, DEBOUNCE_MS);
 }
 
+const CHUNK_WRITE_CONCURRENCY = 6;
+
+function markSelfDeletedChunk(docId: string) {
+  const now = Date.now();
+  recentlyDeletedChunks.set(docId, now);
+  if (recentlyDeletedChunks.size > 200) {
+    for (const [k, ts] of recentlyDeletedChunks) {
+      if (now - ts > 60_000) recentlyDeletedChunks.delete(k);
+    }
+  }
+}
+
+function hasStaleChunks(remDoc: ReassembledDoc | undefined): boolean {
+  if (!remDoc) return false;
+  if (!remDoc.manifest) return remDoc.allChunkIdsInFirestore.size > 0;
+  const active = new Set(remDoc.manifest.chunks);
+  for (const cid of remDoc.allChunkIdsInFirestore) {
+    if (!active.has(cid)) return true;
+  }
+  return false;
+}
+
+async function runBounded<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (idx < items.length) {
+      const cur = items[idx++];
+      await fn(cur);
+    }
+  });
+  await Promise.all(workers);
+}
+
+/**
+ * Writes one logical state key to Firestore, automatically chunking large / growing keys
+ * (`history`, `items`, and any map-based key over threshold) into `${key}__0..N` + manifest doc.
+ * Writes ONLY changed chunks first, then updates the manifest, then deletes stale chunks.
+ */
+async function writeLogicalDoc(
+  db: ReturnType<typeof getFirebaseDb>,
+  uid: string,
+  key: string,
+  rawValue: unknown,
+  updatedAt: number,
+): Promise<boolean> {
+  const cleanValue = stripUndefined(rawValue);
+  const canon = canonicalStringify(cleanValue);
+  const prevRemote = remoteStates.get(key);
+  const useChunks = shouldStoreChunked(key, cleanValue, prevRemote?.isChunked || false);
+
+  if (!useChunks) {
+    if (lastRemoteCanon.get(key) === canon && !prevRemote?.isChunked) return true;
+    const payload: SyncDocEnvelope = stripUndefined({
+      value: cleanValue,
+      updatedAt,
+      deviceId,
+    });
+    try {
+      await setDoc(doc(db, 'users', uid, 'state', key), payload);
+      lastRemoteCanon.set(key, canon);
+      remoteStates.set(key, {
+        key,
+        envelope: payload,
+        isChunked: false,
+        manifest: null,
+        chunks: new Map(),
+        allChunkIdsInFirestore: new Set(),
+        hasMissingManifestChunk: false,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  const extracted = extractChunkableEntries(key, cleanValue, Date.now());
+  if (!extracted) {
+    if (lastRemoteCanon.get(key) === canon) return true;
+    const payload: SyncDocEnvelope = stripUndefined({ value: cleanValue, updatedAt, deviceId });
+    try {
+      await setDoc(doc(db, 'users', uid, 'state', key), payload);
+      lastRemoteCanon.set(key, canon);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  const prevChunks: ExistingChunkInfo[] = prevRemote
+    ? [...prevRemote.chunks.entries()].map(([docId, c]) => ({
+        docId,
+        index: c.index,
+        entries: c.entries,
+        hash: c.hash,
+      }))
+    : [];
+  const prevAllIds = new Set<string>(prevRemote?.allChunkIdsInFirestore || []);
+  if (prevRemote) {
+    for (const cid of prevRemote.chunks.keys()) prevAllIds.add(cid);
+  }
+
+  const plan = planChunkedWrite(
+    key,
+    extracted.entries,
+    prevChunks,
+    prevAllIds,
+    prevRemote?.manifest || null,
+    extracted.meta,
+    { getOrder: extracted.getOrder },
+  );
+
+  if (!plan.changedChunks.length && !plan.manifestChanged && !plan.staleChunkIds.length && prevRemote?.isChunked) {
+    lastRemoteCanon.set(key, canon);
+    return true;
+  }
+
+  const nextChunksMap = new Map<string, SyncChunkDoc>(prevRemote?.chunks || []);
+  const nextAllIds = new Set<string>(prevAllIds);
+
+  // Step 1: Write ONLY new/changed chunks first so the manifest never references missing chunks
+  let chunkWriteFailed = false;
+  if (plan.changedChunks.length > 0) {
+    await runBounded(plan.changedChunks, CHUNK_WRITE_CONCURRENCY, async (ch) => {
+      if (activeAccountUid !== uid) { chunkWriteFailed = true; return; }
+      const chunkPayload: SyncChunkDoc = stripUndefined({
+        chunkOf: key,
+        index: ch.index,
+        entries: ch.entries,
+        hash: ch.hash,
+        updatedAt,
+        deviceId,
+      });
+      try {
+        await setDoc(doc(db, 'users', uid, 'state', ch.docId), chunkPayload);
+        nextChunksMap.set(ch.docId, chunkPayload);
+        nextAllIds.add(ch.docId);
+      } catch {
+        chunkWriteFailed = true;
+      }
+    });
+  }
+
+  if (chunkWriteFailed || activeAccountUid !== uid) {
+    // Remember chunks that did land so retry skips them and can clean up orphans
+    if (nextAllIds.size > 0) {
+      remoteStates.set(key, {
+        key,
+        envelope: prevRemote?.envelope || { value: cleanValue, updatedAt, deviceId },
+        isChunked: prevRemote?.isChunked || false,
+        manifest: prevRemote?.manifest || null,
+        chunks: nextChunksMap,
+        allChunkIdsInFirestore: nextAllIds,
+        hasMissingManifestChunk: prevRemote?.hasMissingManifestChunk || false,
+      });
+    }
+    return false;
+  }
+
+  // Step 2: Commit the small manifest doc listing active chunks + hashes + compact metadata
+  let finalManifest: SyncManifestDoc | null = prevRemote?.manifest || null;
+  if (plan.manifestChanged) {
+    const manifestPayload: SyncManifestDoc = stripUndefined({
+      chunked: true,
+      version: CHUNK_MANIFEST_VERSION,
+      chunks: plan.chunkIds,
+      chunkHashes: plan.chunkHashes,
+      meta: extracted.meta,
+      updatedAt,
+      deviceId,
+    });
+    try {
+      await setDoc(doc(db, 'users', uid, 'state', key), manifestPayload);
+      finalManifest = manifestPayload;
+    } catch {
+      if (nextAllIds.size > 0) {
+        remoteStates.set(key, {
+          key,
+          envelope: prevRemote?.envelope || { value: cleanValue, updatedAt, deviceId },
+          isChunked: prevRemote?.isChunked || false,
+          manifest: prevRemote?.manifest || null,
+          chunks: nextChunksMap,
+          allChunkIdsInFirestore: nextAllIds,
+          hasMissingManifestChunk: prevRemote?.hasMissingManifestChunk || false,
+        });
+      }
+      return false;
+    }
+  }
+
+  // Step 3: Delete stale chunk docs only after all active chunks and manifest succeeded
+  let deleteFailed = false;
+  if (plan.staleChunkIds.length > 0) {
+    await runBounded(plan.staleChunkIds, CHUNK_WRITE_CONCURRENCY, async (staleId) => {
+      if (activeAccountUid !== uid) return;
+      markSelfDeletedChunk(staleId);
+      try {
+        await deleteDoc(doc(db, 'users', uid, 'state', staleId));
+        nextChunksMap.delete(staleId);
+        nextAllIds.delete(staleId);
+      } catch {
+        deleteFailed = true;
+      }
+    });
+  }
+
+  // Keep only active chunks in nextChunksMap
+  const activeSet = new Set(plan.chunkIds);
+  for (const cid of [...nextChunksMap.keys()]) {
+    if (!activeSet.has(cid)) nextChunksMap.delete(cid);
+  }
+
+  lastRemoteCanon.set(key, canon);
+  remoteStates.set(key, {
+    key,
+    envelope: { value: cleanValue, updatedAt, deviceId },
+    isChunked: true,
+    manifest: finalManifest,
+    chunks: nextChunksMap,
+    allChunkIdsInFirestore: nextAllIds,
+    hasMissingManifestChunk: false,
+  });
+
+  return !deleteFailed;
+}
+
 /** Immediately pushes all dirty state documents to Firestore. */
 export async function flushAccountSync(): Promise<void> {
   clearTimeout(pushTimer);
@@ -590,17 +835,8 @@ export async function flushAccountSync(): Promise<void> {
         if (activeAccountUid !== uid) return;
         const built = buildLocalDocValue(key, s);
         if (!built) return;
-        const payload: SyncDocEnvelope = stripUndefined({
-          value: built.value,
-          updatedAt: built.updatedAt || now,
-          deviceId,
-        });
-        const canon = JSON.stringify(payload.value);
-        if (lastRemoteJson.get(key) === canon) return;
-        try {
-          await setDoc(doc(db, 'users', uid, 'state', key), payload);
-          lastRemoteJson.set(key, canon);
-        } catch {
+        const ok = await writeLogicalDoc(db, uid, key, built.value, built.updatedAt || now);
+        if (!ok) {
           hadError = true;
           dirtyKeys.add(key);
         }
@@ -783,7 +1019,21 @@ function handleLocalStoreChange(prev: AppState, next: AppState) {
 
 // ---------- applying remote Firestore snapshots ----------
 
-function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial: boolean) {
+function collectRawDocs(snap: QuerySnapshot): Map<string, Record<string, unknown>> {
+  const rawDocs = new Map<string, Record<string, unknown>>();
+  snap.forEach((d) => {
+    const data = d.data() as Record<string, unknown> | undefined;
+    if (data && typeof data === 'object') rawDocs.set(d.id, data);
+  });
+  return rawDocs;
+}
+
+function processRemoteSnapshot(
+  docsMap: Map<string, ReassembledDoc>,
+  isInitial: boolean,
+  touchedKeys?: Set<string>,
+  selfEchoKeys?: Set<string>,
+) {
   const now = Date.now();
   const s = getState();
   hydrateLedgerFromLocal(s);
@@ -805,31 +1055,57 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   const docsToPush = new Set<string>();
 
-  const considerDoc = (key: string, remoteEnv: SyncDocEnvelope | undefined) => {
-    if (remoteEnv) lastRemoteJson.set(key, JSON.stringify(remoteEnv.value));
-    if (!remoteEnv && !isInitial) return false;
-    // Skip pure self-echo on live updates when remote matches our already-applied local value
-    if (!isInitial && remoteEnv && remoteEnv.deviceId === deviceId) return false;
+  const considerDoc = (key: string, remDoc: ReassembledDoc | undefined) => {
+    if (remDoc) lastRemoteCanon.set(key, canonicalStringify(stripUndefined(remDoc.envelope.value)));
+    if (!isInitial) {
+      if (touchedKeys && !touchedKeys.has(key)) return false;
+      if (selfEchoKeys?.has(key)) return false;
+      if (!remDoc) return false;
+    }
     return true;
+  };
+
+  const shouldPushKey = (
+    key: string,
+    remDoc: ReassembledDoc | undefined,
+    mergedValue: unknown,
+    hasContent: boolean,
+  ): boolean => {
+    if (!hasContent) {
+      return Boolean(isInitial && remDoc && hasStaleChunks(remDoc));
+    }
+    if (!remDoc) return true;
+    if (canonicalStringify(stripUndefined(mergedValue)) !== canonicalStringify(stripUndefined(remDoc.envelope.value))) {
+      return true;
+    }
+    // Migrate existing legacy single docs (e.g. history / items or any oversized map) to chunked docs on first run
+    if (!remDoc.isChunked && shouldStoreChunked(key, mergedValue, false)) {
+      return true;
+    }
+    // On initial sync, also clean up any orphan/stale chunk docs from a prior interrupted write
+    if (isInitial && remDoc.isChunked && hasStaleChunks(remDoc)) {
+      return true;
+    }
+    return false;
   };
 
   // 1) Settings
   {
-    const remEnv = docsMap.get('settings');
-    if (considerDoc('settings', remEnv)) {
+    const remDoc = docsMap.get('settings');
+    if (considerDoc('settings', remDoc)) {
       const localSL: SettingsLedger = { settings: s.settings, fieldTimes: ledger.settingsFieldTimes };
-      const remSL = remEnv?.value as SettingsLedger | undefined;
+      const remSL = remDoc?.envelope.value as SettingsLedger | undefined;
       const merged = mergeSettingsLedger(localSL, remSL || null, DEFAULT_SETTINGS, {
         initialMerge: isInitial,
         localDocAt: isFreshDevice ? 0 : (ledger.docUpdatedAt.settings || s.savedAt || 0),
-        remoteDocAt: remEnv?.updatedAt || 0,
+        remoteDocAt: remDoc?.envelope.updatedAt || 0,
       });
       ledger.settingsFieldTimes = merged.fieldTimes;
-      if (JSON.stringify(merged.settings) !== JSON.stringify(s.settings)) {
+      if (canonicalStringify(merged.settings) !== canonicalStringify(s.settings)) {
         nextSettings = merged.settings;
         storeChanged = true;
       }
-      if (!remSL || JSON.stringify(stripUndefined(merged)) !== JSON.stringify(stripUndefined(remSL))) {
+      if (!remSL || canonicalStringify(stripUndefined(merged)) !== canonicalStringify(stripUndefined(remSL))) {
         docsToPush.add('settings');
       }
     }
@@ -837,23 +1113,23 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 2) History (merge before watchLog & watchedRanges so clearedAt propagates)
   {
-    const remEnv = docsMap.get('history');
-    if (considerDoc('history', remEnv)) {
+    const remDoc = docsMap.get('history');
+    if (considerDoc('history', remDoc)) {
       const localHL: HistoryLedger = {
         entries: localPrimary.history,
         clearedAt: ledger.historyClearedAt,
         deletedVideos: ledger.deletedVideos,
       };
-      const remHL = remEnv?.value as HistoryLedger | undefined;
+      const remHL = remDoc?.envelope.value as HistoryLedger | undefined;
       const merged = mergeHistoryLedger(localHL, remHL || null, now);
       ledger.historyClearedAt = merged.clearedAt;
       ledger.deletedVideos = merged.deletedVideos || {};
-      if (JSON.stringify(merged.entries) !== JSON.stringify(localPrimary.history)) {
+      if (canonicalStringify(merged.entries) !== canonicalStringify(localPrimary.history)) {
         nextHistory = merged.entries;
         storeChanged = true;
       }
       const hasContent = Object.keys(merged.entries).length > 0 || merged.clearedAt > 0;
-      if (hasContent && (!remHL || JSON.stringify(stripUndefined(merged)) !== JSON.stringify(stripUndefined(remHL)))) {
+      if (shouldPushKey('history', remDoc, merged, hasContent)) {
         docsToPush.add('history');
       }
     }
@@ -861,17 +1137,17 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 3) My List
   {
-    const remEnv = docsMap.get('myList');
-    if (considerDoc('myList', remEnv)) {
-      const remML = remEnv?.value as MyListLedger | undefined;
+    const remDoc = docsMap.get('myList');
+    if (considerDoc('myList', remDoc)) {
+      const remML = remDoc?.envelope.value as MyListLedger | undefined;
       const merged = mergeMyListLedger(ledger.myList, remML || null, now);
       ledger.myList = merged;
       const list = myListFromLedger(merged);
-      if (JSON.stringify(list) !== JSON.stringify(localPrimary.myList)) {
+      if (canonicalStringify(list) !== canonicalStringify(localPrimary.myList)) {
         nextMyList = list;
         storeChanged = true;
       }
-      if (Object.keys(merged).length > 0 && (!remML || JSON.stringify(stripUndefined(merged)) !== JSON.stringify(stripUndefined(remML)))) {
+      if (shouldPushKey('myList', remDoc, merged, Object.keys(merged).length > 0)) {
         docsToPush.add('myList');
       }
     }
@@ -879,17 +1155,17 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 4) Watch Log (Diary)
   {
-    const remEnv = docsMap.get('watchLog');
-    if (considerDoc('watchLog', remEnv)) {
-      const remWL = remEnv?.value as WatchLogLedger | undefined;
+    const remDoc = docsMap.get('watchLog');
+    if (considerDoc('watchLog', remDoc)) {
+      const remWL = remDoc?.envelope.value as WatchLogLedger | undefined;
       const merged = mergeWatchLogLedger(ledger.watchLog, remWL || null, ledger.historyClearedAt, now);
       ledger.watchLog = merged;
       const log = watchLogFromLedger(merged);
-      if (JSON.stringify(log) !== JSON.stringify(localPrimary.watchLog)) {
+      if (canonicalStringify(log) !== canonicalStringify(localPrimary.watchLog)) {
         nextWatchLog = log;
         storeChanged = true;
       }
-      if (Object.keys(merged).length > 0 && (!remWL || JSON.stringify(stripUndefined(merged)) !== JSON.stringify(stripUndefined(remWL)))) {
+      if (shouldPushKey('watchLog', remDoc, merged, Object.keys(merged).length > 0)) {
         docsToPush.add('watchLog');
       }
     }
@@ -897,17 +1173,17 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 5) Ratings (likes / loves / dislikes)
   {
-    const remEnv = docsMap.get('ratings');
-    if (considerDoc('ratings', remEnv)) {
-      const remRL = remEnv?.value as RatingsLedger | undefined;
+    const remDoc = docsMap.get('ratings');
+    if (considerDoc('ratings', remDoc)) {
+      const remRL = remDoc?.envelope.value as RatingsLedger | undefined;
       const merged = mergeRatingsLedger(ledger.ratings, remRL || null, now);
       ledger.ratings = merged;
       const rMap = ratingsFromLedger(merged);
-      if (JSON.stringify(rMap) !== JSON.stringify(localPrimary.ratings)) {
+      if (canonicalStringify(rMap) !== canonicalStringify(localPrimary.ratings)) {
         nextRatings = rMap;
         storeChanged = true;
       }
-      if (Object.keys(merged).length > 0 && (!remRL || JSON.stringify(stripUndefined(merged)) !== JSON.stringify(stripUndefined(remRL)))) {
+      if (shouldPushKey('ratings', remDoc, merged, Object.keys(merged).length > 0)) {
         docsToPush.add('ratings');
       }
     }
@@ -915,15 +1191,15 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 6) Items snapshots
   {
-    const remEnv = docsMap.get('items');
-    if (considerDoc('items', remEnv)) {
-      const remItems = remEnv?.value as Record<string, Item> | undefined;
+    const remDoc = docsMap.get('items');
+    if (considerDoc('items', remDoc)) {
+      const remItems = remDoc?.envelope.value as Record<string, Item> | undefined;
       const merged = mergeItemsMap(localPrimary.items, remItems || null);
-      if (JSON.stringify(merged) !== JSON.stringify(localPrimary.items)) {
+      if (canonicalStringify(merged) !== canonicalStringify(localPrimary.items)) {
         nextItems = merged;
         storeChanged = true;
       }
-      if (Object.keys(merged).length > 0 && (!remItems || JSON.stringify(stripUndefined(merged)) !== JSON.stringify(stripUndefined(remItems)))) {
+      if (shouldPushKey('items', remDoc, merged, Object.keys(merged).length > 0)) {
         docsToPush.add('items');
       }
     }
@@ -931,22 +1207,22 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 7) Series Prefs + Series Audio
   {
-    const remEnv = docsMap.get('seriesPrefs');
-    if (considerDoc('seriesPrefs', remEnv)) {
+    const remDoc = docsMap.get('seriesPrefs');
+    if (considerDoc('seriesPrefs', remDoc)) {
       const localSPL = currentSeriesPrefsLedger(s);
-      const remSPL = remEnv?.value as SeriesPrefsLedger | undefined;
+      const remSPL = remDoc?.envelope.value as SeriesPrefsLedger | undefined;
       const merged = mergeSeriesPrefsLedger(localSPL, remSPL || null);
       for (const [id, entry] of Object.entries(merged)) ledger.seriesPrefsAt[id] = entry.updatedAt;
       const extracted = seriesPrefsFromLedger(merged);
-      if (JSON.stringify(extracted.seriesPrefs) !== JSON.stringify(localPrimary.seriesPrefs)) {
+      if (canonicalStringify(extracted.seriesPrefs) !== canonicalStringify(localPrimary.seriesPrefs)) {
         nextSeriesPrefs = extracted.seriesPrefs;
         storeChanged = true;
       }
-      if (JSON.stringify(extracted.seriesAudio) !== JSON.stringify(nextSeriesAudio)) {
+      if (canonicalStringify(extracted.seriesAudio) !== canonicalStringify(nextSeriesAudio)) {
         nextSeriesAudio = extracted.seriesAudio;
         applyRemoteSeriesAudioMap(extracted.seriesAudio);
       }
-      if (Object.keys(merged).length > 0 && (!remSPL || JSON.stringify(stripUndefined(merged)) !== JSON.stringify(stripUndefined(remSPL)))) {
+      if (shouldPushKey('seriesPrefs', remDoc, merged, Object.keys(merged).length > 0)) {
         docsToPush.add('seriesPrefs');
       }
     }
@@ -954,16 +1230,16 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 8) Watched Ranges
   {
-    const remEnv = docsMap.get('watchedRanges');
-    if (considerDoc('watchedRanges', remEnv)) {
-      const remWR = remEnv?.value as SyncedWatchedRangesMap | undefined;
+    const remDoc = docsMap.get('watchedRanges');
+    if (considerDoc('watchedRanges', remDoc)) {
+      const remWR = remDoc?.envelope.value as SyncedWatchedRangesMap | undefined;
       const merged = mergeWatchedRanges(ledger.watchedRanges, remWR || null, ledger.historyClearedAt);
       ledger.watchedRanges = merged;
       const decoded = decodeWatchedRanges(merged);
-      if (JSON.stringify(decoded) !== JSON.stringify(getWatchedRanges())) {
+      if (canonicalStringify(decoded) !== canonicalStringify(getWatchedRanges())) {
         applyRemoteWatchedRanges(decoded);
       }
-      if (Object.keys(merged).length > 0 && (!remWR || JSON.stringify(stripUndefined(merged)) !== JSON.stringify(stripUndefined(remWR)))) {
+      if (shouldPushKey('watchedRanges', remDoc, merged, Object.keys(merged).length > 0)) {
         docsToPush.add('watchedRanges');
       }
     }
@@ -971,17 +1247,17 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 9) Profiles & Extra Profiles
   {
-    const remEnv = docsMap.get('profiles');
-    if (considerDoc('profiles', remEnv)) {
-      const remPL = remEnv?.value as ProfilesLedger | undefined;
+    const remDoc = docsMap.get('profiles');
+    if (considerDoc('profiles', remDoc)) {
+      const remPL = remDoc?.envelope.value as ProfilesLedger | undefined;
       const merged = mergeProfilesLedger(ledger.profiles, remPL || null, now);
       ledger.profiles = merged;
       const list = profilesFromLedger(merged, s.profiles);
-      if (JSON.stringify(list) !== JSON.stringify(s.profiles)) {
+      if (canonicalStringify(list) !== canonicalStringify(s.profiles)) {
         nextProfiles = list;
         storeChanged = true;
       }
-      if (Object.keys(merged).length > 0 && (!remPL || JSON.stringify(stripUndefined(merged)) !== JSON.stringify(stripUndefined(remPL)))) {
+      if (Object.keys(merged).length > 0 && (!remPL || canonicalStringify(stripUndefined(merged)) !== canonicalStringify(stripUndefined(remPL)))) {
         docsToPush.add('profiles');
       }
     }
@@ -994,14 +1270,17 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
     for (const pid of extraIds) {
       if (pid === pId) continue;
       const docKey = `profile_${pid}`;
-      const remEnvP = docsMap.get(docKey);
-      if (!considerDoc(docKey, remEnvP)) continue;
-      const remBlob = remEnvP?.value as SyncedProfileBlob | undefined;
+      const remDocP = docsMap.get(docKey);
+      if (!considerDoc(docKey, remDocP)) continue;
+      const remBlob = remDocP?.envelope.value as SyncedProfileBlob | undefined;
       const merged = mergeProfileBlob(ledger.extraProfiles[pid] || null, remBlob || null, now);
       ledger.extraProfiles[pid] = merged;
-      nextOtherProfiles[pid] = profileDataFromBlob(merged);
-      storeChanged = true;
-      if (!remBlob || JSON.stringify(stripUndefined(merged)) !== JSON.stringify(stripUndefined(remBlob))) {
+      const nextPData = profileDataFromBlob(merged);
+      if (canonicalStringify(nextPData) !== canonicalStringify(s.otherProfiles[pid])) {
+        storeChanged = true;
+      }
+      nextOtherProfiles[pid] = nextPData;
+      if (shouldPushKey(docKey, remDocP, merged, true)) {
         docsToPush.add(docKey);
       }
     }
@@ -1009,9 +1288,10 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 10) Subtitle vertical position (subPos)
   {
-    const remEnv = docsMap.get('subPos');
-    if (considerDoc('subPos', remEnv)) {
+    const remDoc = docsMap.get('subPos');
+    if (considerDoc('subPos', remDoc)) {
       const localPos = getSubPos();
+      const remEnv = remDoc?.envelope;
       const remPos = typeof remEnv?.value === 'number' ? { value: remEnv.value, updatedAt: remEnv.updatedAt } : null;
       const merged = mergeScalarLww(
         { value: localPos, updatedAt: ledger.subPosAt },
@@ -1030,9 +1310,10 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 11) Volume (marquee-vol)
   {
-    const remEnv = docsMap.get('volume');
-    if (considerDoc('volume', remEnv)) {
+    const remDoc = docsMap.get('volume');
+    if (considerDoc('volume', remDoc)) {
       const localVol = readLocalVolume();
+      const remEnv = remDoc?.envelope;
       const remVol = typeof remEnv?.value === 'number' ? { value: remEnv.value, updatedAt: remEnv.updatedAt } : null;
       const merged = mergeScalarLww(
         { value: localVol.value, updatedAt: ledger.volumeAt },
@@ -1053,10 +1334,11 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 12) Discover selection (marquee-discover-v1)
   {
-    const remEnv = docsMap.get('discover');
-    if (considerDoc('discover', remEnv)) {
+    const remDoc = docsMap.get('discover');
+    if (considerDoc('discover', remDoc)) {
       const localSel = loadDiscoverSelection();
       const isDefaultDiscover = localSel.type === 'movie' && !localSel.catalog && !localSel.genre && !localSel.year;
+      const remEnv = remDoc?.envelope;
       const remSel = remEnv?.value && typeof remEnv.value === 'object'
         ? { value: remEnv.value as DiscoverSelectionLike, updatedAt: remEnv.updatedAt }
         : null;
@@ -1067,10 +1349,10 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
       );
       if (merged) {
         ledger.discoverAt = merged.updatedAt;
-        if (JSON.stringify(merged.value) !== JSON.stringify(localSel)) {
+        if (canonicalStringify(merged.value) !== canonicalStringify(localSel)) {
           applyRemoteDiscoverSelection(merged.value as DiscoverSelection);
         }
-        if ((!remSel && !isDefaultDiscover) || (remSel && JSON.stringify(merged.value) !== JSON.stringify(remSel.value))) {
+        if ((!remSel && !isDefaultDiscover) || (remSel && canonicalStringify(merged.value) !== canonicalStringify(remSel.value))) {
           docsToPush.add('discover');
         }
       }
@@ -1079,13 +1361,13 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 13) Per-video subtitle sync offsets (marquee-sync-*)
   {
-    const remEnv = docsMap.get('subSync');
-    if (considerDoc('subSync', remEnv)) {
-      const remSS = remEnv?.value as SubSyncMap | undefined;
+    const remDoc = docsMap.get('subSync');
+    if (considerDoc('subSync', remDoc)) {
+      const remSS = remDoc?.envelope.value as SubSyncMap | undefined;
       const merged = mergeSubSyncMap(ledger.subSync, remSS || null);
       ledger.subSync = merged;
       writeLocalSubSync(merged);
-      if (Object.keys(merged).length > 0 && (!remSS || JSON.stringify(stripUndefined(merged)) !== JSON.stringify(stripUndefined(remSS)))) {
+      if (Object.keys(merged).length > 0 && (!remSS || canonicalStringify(stripUndefined(merged)) !== canonicalStringify(stripUndefined(remSS)))) {
         docsToPush.add('subSync');
       }
     }
@@ -1093,25 +1375,25 @@ function processRemoteSnapshot(docsMap: Map<string, SyncDocEnvelope>, isInitial:
 
   // 14) Stremio two-way sync metadata
   {
-    const remEnv = docsMap.get('stremioMeta');
-    if (considerDoc('stremioMeta', remEnv)) {
+    const remDoc = docsMap.get('stremioMeta');
+    if (considerDoc('stremioMeta', remDoc)) {
       const localSnap = getStremioMetaSnapshot();
       const localSM: StremioMetaSnapshot = {
         syncMeta: localSnap.syncMeta as Record<string, { mtime: number; [k: string]: unknown }>,
         syncedLikes: localSnap.syncedLikes,
         updatedAt: ledger.stremioMetaAt,
       };
-      const remSM = remEnv?.value as StremioMetaSnapshot | undefined;
+      const remSM = remDoc?.envelope.value as StremioMetaSnapshot | undefined;
       const merged = mergeStremioMeta(localSM, remSM || null);
       ledger.stremioMetaAt = merged.updatedAt;
       if (
-        JSON.stringify(merged.syncMeta) !== JSON.stringify(localSnap.syncMeta) ||
-        JSON.stringify(merged.syncedLikes) !== JSON.stringify(localSnap.syncedLikes)
+        canonicalStringify(merged.syncMeta) !== canonicalStringify(localSnap.syncMeta) ||
+        canonicalStringify(merged.syncedLikes) !== canonicalStringify(localSnap.syncedLikes)
       ) {
         applyRemoteStremioMeta(merged.syncMeta as Record<string, LocalSyncMeta>, merged.syncedLikes);
       }
       const hasMeta = Object.keys(merged.syncMeta).length > 0 || Object.keys(merged.syncedLikes).length > 0;
-      if (hasMeta && (!remSM || JSON.stringify(stripUndefined(merged)) !== JSON.stringify(stripUndefined(remSM)))) {
+      if (shouldPushKey('stremioMeta', remDoc, merged, hasMeta)) {
         docsToPush.add('stremioMeta');
       }
     }
@@ -1201,7 +1483,9 @@ function detachSyncListener() {
   activeAccountUid = null;
   initialSnapshotHandled = false;
   serverSnapshotSeen = false;
-  lastRemoteJson.clear();
+  lastRemoteCanon.clear();
+  remoteStates.clear();
+  recentlyDeletedChunks.clear();
   dirtyKeys.clear();
   setSyncStatus({ state: 'idle', pendingCount: 0, error: null });
 }
@@ -1234,16 +1518,10 @@ function attachSyncListener(accountUid: string) {
         return;
       }
 
-      const docsMap = new Map<string, SyncDocEnvelope>();
-      snap.forEach((d) => {
-        const data = d.data() as Partial<SyncDocEnvelope> | undefined;
-        if (!data || !('value' in data)) return;
-        docsMap.set(d.id, {
-          value: data.value,
-          updatedAt: Number(data.updatedAt) || 0,
-          deviceId: String(data.deviceId || ''),
-        });
-      });
+      const rawDocs = collectRawDocs(snap);
+      const reassembled = reassembleLogicalDocs(rawDocs, Date.now());
+      remoteStates.clear();
+      for (const [k, rd] of reassembled) remoteStates.set(k, rd);
 
       const isFirstServer = !serverSnapshotSeen && !fromCache;
       if (!fromCache) serverSnapshotSeen = true;
@@ -1252,18 +1530,33 @@ function attachSyncListener(accountUid: string) {
       initialSnapshotHandled = true;
 
       if (runInitialMerge) {
-        processRemoteSnapshot(docsMap, true);
+        processRemoteSnapshot(reassembled, true);
         return;
       }
 
-      // Subsequent live updates: process only changed docs so untouched local state isn't re-diffed
-      const changedMap = new Map<string, SyncDocEnvelope>();
+      // Subsequent live updates: map changed/added/removed chunk or manifest docs to their logical keys
+      const touchedKeys = new Set<string>();
+      const hasForeignChange = new Set<string>();
+      const nowTs = Date.now();
       for (const ch of snap.docChanges()) {
-        if (ch.type === 'removed') continue;
-        const env = docsMap.get(ch.doc.id);
-        if (env) changedMap.set(ch.doc.id, env);
+        const docId = ch.doc.id;
+        const data = ch.doc.data() as Record<string, unknown> | undefined;
+        const baseKey =
+          (data && typeof data.chunkOf === 'string' && data.chunkOf) ||
+          baseKeyFromDocId(docId);
+        if (ch.type === 'removed') {
+          const selfDelAt = recentlyDeletedChunks.get(docId);
+          if (selfDelAt && nowTs - selfDelAt < 60_000) continue;
+          touchedKeys.add(baseKey);
+          hasForeignChange.add(baseKey);
+          continue;
+        }
+        touchedKeys.add(baseKey);
+        const docDev = String(data?.deviceId || '');
+        if (docDev !== deviceId) hasForeignChange.add(baseKey);
       }
-      if (!changedMap.size) {
+
+      if (!touchedKeys.size) {
         setSyncStatus({
           state: fromCache && navigator.onLine === false ? 'offline' : 'synced',
           lastSyncAt: Date.now(),
@@ -1271,7 +1564,22 @@ function attachSyncListener(accountUid: string) {
         });
         return;
       }
-      processRemoteSnapshot(changedMap, false);
+
+      const selfEchoKeys = new Set<string>();
+      for (const k of touchedKeys) {
+        if (!hasForeignChange.has(k)) selfEchoKeys.add(k);
+      }
+
+      if (selfEchoKeys.size === touchedKeys.size) {
+        setSyncStatus({
+          state: fromCache && navigator.onLine === false ? 'offline' : 'synced',
+          lastSyncAt: Date.now(),
+          pendingCount: dirtyKeys.size,
+        });
+        return;
+      }
+
+      processRemoteSnapshot(reassembled, false, touchedKeys, selfEchoKeys);
     },
     (err) => {
       if (activeAccountUid !== accountUid) return;
@@ -1293,17 +1601,11 @@ export async function syncAccountNow(): Promise<boolean> {
     const db = getFirebaseDb();
     const snap = await getDocs(collection(db, 'users', uid, 'state'));
     if (activeAccountUid !== uid) return false;
-    const docsMap = new Map<string, SyncDocEnvelope>();
-    snap.forEach((d) => {
-      const data = d.data() as Partial<SyncDocEnvelope> | undefined;
-      if (!data || !('value' in data)) return;
-      docsMap.set(d.id, {
-        value: data.value,
-        updatedAt: Number(data.updatedAt) || 0,
-        deviceId: String(data.deviceId || ''),
-      });
-    });
-    processRemoteSnapshot(docsMap, true);
+    const rawDocs = collectRawDocs(snap);
+    const reassembled = reassembleLogicalDocs(rawDocs, Date.now());
+    remoteStates.clear();
+    for (const [k, rd] of reassembled) remoteStates.set(k, rd);
+    processRemoteSnapshot(reassembled, true);
     await flushAccountSync();
     return true;
   } catch {

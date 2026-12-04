@@ -1,15 +1,23 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useT } from '../i18n';
-import { isPhoneOrTvClient, useAccount } from '../api/firebase';
-import { PairingCodeBox } from './AccountSection';
+import {
+  clearRevokedNotice,
+  getSignInUiCapabilities,
+  isGoogleSignInCancelled,
+  isPhoneOrTvClient,
+  signInWithGoogle,
+  useAccount,
+} from '../api/firebase';
+import { GoogleLogo, PairingCodeBox } from './AccountSection';
 import { IconX } from './Icons';
+import { toast } from './ui';
 
 const PROMPT_DISMISSED_KEY = 'marquee-account-prompt-dismissed';
 
 /**
- * First-run account pairing prompt on Android phone & Android TV.
- * Lets the user link to their Google account via 6-char code / QR on launch or dismiss cleanly.
+ * First-run account sign-in prompt on Android phone & Android TV.
+ * Phone shows Gmail sign-in only; TV shows Gmail first with a small secondary pairing-code option.
  */
 export function AccountPrompt() {
   const t = useT();
@@ -18,14 +26,40 @@ export function AccountPrompt() {
     try { return localStorage.getItem(PROMPT_DISMISSED_KEY) === '1'; } catch { return false; }
   });
   const [showCode, setShowCode] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [googleErr, setGoogleErr] = useState('');
 
   if (!isPhoneOrTvClient()) return null;
   if (dismissed || account.status !== 'signedOut') return null;
 
+  const ui = getSignInUiCapabilities();
+
   const dismiss = () => {
     setDismissed(true);
     setShowCode(false);
+    setGoogleErr('');
     try { localStorage.setItem(PROMPT_DISMISSED_KEY, '1'); } catch { /* ignore */ }
+  };
+
+  const handleGoogleSignIn = async () => {
+    if (googleBusy) return;
+    setGoogleBusy(true);
+    setGoogleErr('');
+    clearRevokedNotice();
+    try {
+      await signInWithGoogle();
+      toast(t('accountSignedInToast'));
+      dismiss();
+    } catch (err: any) {
+      if (!isGoogleSignInCancelled(err)) {
+        const code = String(err?.code || '');
+        if (code === 'auth/popup-blocked') setGoogleErr(t('accountPopupBlocked'));
+        else if (code === 'auth/native-plugin-unavailable') setGoogleErr(t('accountNativeUnavailable'));
+        else setGoogleErr(t('accountSignInFailed'));
+      }
+    } finally {
+      setGoogleBusy(false);
+    }
   };
 
   return (
@@ -50,19 +84,47 @@ export function AccountPrompt() {
             <IconX />
           </button>
           <h2 className="acct-prompt-title">{t('accountPromptTitle')}</h2>
-          <p className="acct-prompt-desc">{t('accountPromptDesc')}</p>
+          <p className="acct-prompt-desc">{ui.canGoogle ? t('accountGmailPromptDesc') : t('accountPromptDesc')}</p>
 
-          {showCode ? (
+          {showCode && ui.showCodeOption ? (
             <PairingCodeBox compact onCancel={() => setShowCode(false)} onPaired={dismiss} />
           ) : (
-            <div className="acct-prompt-actions">
-              <button type="button" className="btn btn-accent" onClick={() => setShowCode(true)} autoFocus>
-                {t('accountSignInCode')}
-              </button>
-              <button type="button" className="btn btn-glass" onClick={dismiss}>
-                {t('stremioWelcomeDismiss')}
-              </button>
-            </div>
+            <>
+              <div className="acct-prompt-actions" style={{ alignItems: 'center' }}>
+                {ui.canGoogle ? (
+                  <button
+                    type="button"
+                    className="btn btn-google"
+                    onClick={handleGoogleSignIn}
+                    disabled={googleBusy}
+                    autoFocus
+                  >
+                    <GoogleLogo />
+                    <span>{googleBusy ? t('accountSigningIn') : t('accountSignInGmail')}</span>
+                  </button>
+                ) : null}
+                {ui.showCodeOption ? (
+                  <button
+                    type="button"
+                    className={ui.codeIsSecondary ? 'btn btn-glass btn-sm' : 'btn btn-accent'}
+                    onClick={() => { setGoogleErr(''); setShowCode(true); }}
+                    disabled={googleBusy}
+                    autoFocus={!ui.canGoogle}
+                  >
+                    {ui.codeIsSecondary ? t('accountTvCodeFallback') : t('accountSignInCode')}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className={ui.codeIsSecondary ? 'btn btn-glass btn-sm' : 'btn btn-glass'}
+                  onClick={dismiss}
+                  disabled={googleBusy}
+                >
+                  {t('stremioWelcomeDismiss')}
+                </button>
+              </div>
+              {googleErr ? <div className="key-state bad" style={{ marginTop: 12 }}>{googleErr}</div> : null}
+            </>
           )}
         </motion.div>
       </motion.div>

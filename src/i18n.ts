@@ -111,6 +111,9 @@ const he = {
   accountPairNeedSignIn: 'התחבר עם Google כדי לחבר את המכשיר החדש לחשבון שלך.',
   accountPairOpenInBrowser: 'פתח את הקישור הזה בדפדפן רגיל (Chrome או Safari) כדי להתחבר עם Google.',
   accountPairAs: 'מחובר בתור', accountPairDeviceReady: 'מכשיר ממתין לחיבור:',
+  accountSignInGmail: 'התחבר עם Gmail', accountTvCodeFallback: 'או התחבר עם קוד',
+  accountGmailPromptDesc: 'התחבר עם חשבון ה-Gmail שלך כדי לסנכרן את התוספים, הרשימה, יומן הצפייה, הלייקים וההגדרות מכל המכשירים.',
+  accountNativeUnavailable: 'נדרש עדכון של האפליקציה כדי להתחבר עם Gmail.',
 };
 
 type Dict = typeof he;
@@ -225,6 +228,9 @@ const en: Dict = {
   accountPairNeedSignIn: 'Sign in with Google to link this new device to your account.',
   accountPairOpenInBrowser: 'Open this link in a regular browser (Chrome or Safari) to sign in with Google.',
   accountPairAs: 'Signed in as', accountPairDeviceReady: 'Device waiting to connect:',
+  accountSignInGmail: 'Sign in with Gmail', accountTvCodeFallback: 'Or sign in with a code',
+  accountGmailPromptDesc: 'Sign in with your Gmail account to sync your addons, My List, watch history, likes and settings across all your devices.',
+  accountNativeUnavailable: 'Please update the app to sign in with Gmail.',
 };
 
 const dicts: Record<Lang, Dict> = { he, en };
