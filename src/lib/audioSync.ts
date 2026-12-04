@@ -1,5 +1,5 @@
 // Syncs subtitles to the film's own sound, the way ffsubsync does, but live while it plays:
-// speech energy (300-3400 Hz) is sampled every 100 ms, and the subtitle shift that best lines
+// speech (loudness in the 300-3400 Hz voice band times its share of the sound) is sampled every 100 ms, and the subtitle shift that best lines
 // the lines up with the moments people talk wins. Needs a same-origin (or CORS-open) video:
 // on the phone the stream goes through the app's local relay (CinemaNative.proxyUrl).
 import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -17,15 +17,11 @@ function tap(el: HTMLMediaElement): { ctx: AudioContext; analyser: AnalyserNode 
     const Ctx = (window.AudioContext || (window as any).webkitAudioContext) as typeof AudioContext;
     const ctx = new Ctx();
     const src = ctx.createMediaElementSource(el);
-    const band = ctx.createBiquadFilter();
-    band.type = 'bandpass';
-    band.frequency.value = 1100;
-    band.Q.value = 0.55;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0.3;
     src.connect(ctx.destination);
-    src.connect(band);
-    band.connect(analyser);
+    src.connect(analyser);
     const out = { ctx, analyser };
     sources.set(el, out);
     return out;
@@ -41,7 +37,7 @@ function tap(el: HTMLMediaElement): { ctx: AudioContext; analyser: AnalyserNode 
 /** Scores of the last search, for diagnostics. */
 export let lastSpeechDebug: Record<string, number> | null = null;
 
-export function bestSpeechShift(samples: EnergySample[], cues: Cue[], maxShift = 25): { offset: number; strength: number } | null {
+export function bestSpeechShift(samples: EnergySample[], cues: Cue[], maxShift = 25, candidates: number[] = []): { offset: number; strength: number } | null {
   if (samples.length < 600) return null; // ~60 s of sound
   const sorted = [...samples].sort((a, b) => a.t - b.t);
   const t0 = sorted[0].t, t1 = sorted[sorted.length - 1].t;
@@ -80,6 +76,18 @@ export function bestSpeechShift(samples: EnergySample[], cues: Cue[], maxShift =
     if (used >= 10) scores.push({ o: Math.round(o * 10) / 10, v: sum / used });
   }
   if (scores.length < 20) return null;
+  // When the subtitle files already told us the possible timings (e.g. 0 or -11.1 s), the sound only
+  // has to pick one of them: compare the best score within ±0.6 s of each candidate.
+  if (candidates.length >= 2) {
+    const near = candidates.map((c) => ({ c, v: Math.max(...scores.filter((x) => Math.abs(x.o - c) <= 0.6).map((x) => x.v), -Infinity) }))
+      .filter((x) => Number.isFinite(x.v)).sort((a, b) => b.v - a.v);
+    lastSpeechDebug = { mode: 1, first: near[0]?.c ?? NaN, firstV: +(near[0]?.v ?? 0).toFixed(3), second: near[1]?.c ?? NaN, secondV: +(near[1]?.v ?? 0).toFixed(3), lines: inWindow.length };
+    if (near.length >= 2 && near[0].v - near[1].v >= 0.015) {
+      const local = scores.filter((x) => Math.abs(x.o - near[0].c) <= 0.6).reduce((a, b) => (b.v > a.v ? b : a));
+      return { offset: local.o, strength: near[0].v - near[1].v };
+    }
+    return null;
+  }
   const best = scores.reduce((a, b) => (b.v > a.v ? b : a));
   const rival = scores.filter((x) => Math.abs(x.o - best.o) > 1.5).reduce((a, b) => (b.v > a.v ? b : a), { o: 0, v: -Infinity });
   const mean = scores.reduce((a, b) => a + b.v, 0) / scores.length;
@@ -97,7 +105,7 @@ export function bestSpeechShift(samples: EnergySample[], cues: Cue[], maxShift =
 export function listenForSpeech(el: HTMLVideoElement, minSeconds: number, onReady: (s: EnergySample[]) => void): () => void {
   const node = tap(el);
   if (!node) return () => {};
-  const buf = new Float32Array(node.analyser.fftSize);
+  const spec = new Float32Array(node.analyser.frequencyBinCount);
   let samples: EnergySample[] = [];
   let lastT = -1;
   let done = false;
@@ -107,10 +115,18 @@ export function listenForSpeech(el: HTMLVideoElement, minSeconds: number, onRead
     const t = el.currentTime;
     if (lastT >= 0 && (t < lastT - 0.05 || t > lastT + 1.5)) samples = []; // a seek: start over
     lastT = t;
-    node.analyser.getFloatTimeDomainData(buf);
-    let sum = 0;
-    for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-    samples.push({ t, e: Math.sqrt(sum / buf.length) });
+    node.analyser.getFloatFrequencyData(spec);
+    const hz = node.ctx.sampleRate / node.analyser.fftSize;
+    let voice = 0, all = 0;
+    for (let i = 1; i < spec.length; i++) {
+      const p = Math.pow(10, spec[i] / 10);
+      const f = i * hz;
+      if (f > 8000) break;
+      all += p;
+      if (f >= 300 && f <= 3400) voice += p;
+    }
+    // speech = loud enough AND concentrated in the voice band
+    samples.push({ t, e: all > 0 ? Math.sqrt(voice) * (voice / all) : 0 });
     if (samples.length && samples[samples.length - 1].t - samples[0].t >= minSeconds) {
       done = true;
       window.clearInterval(timer);

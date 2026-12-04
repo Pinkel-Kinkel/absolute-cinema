@@ -939,6 +939,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   const [fs, setFs] = useState(false);
   const [timingOptions, setTimingOptions] = useState<number[]>([0]);
+  const timingOptionsRef = useRef<number[]>([0]);
+  timingOptionsRef.current = timingOptions;
   const goodMarkedRef = useRef('');
   const relayRef = useRef<string | null>(null);
   // Phones and TVs fill the whole screen by default (any screen shape); a double tap / the button shows the whole picture.
@@ -2953,9 +2955,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     audioSyncKey.current = key;
     console.info('[audio-sync] listening', subSel.id);
     audioStopRef.current?.();
-    audioStopRef.current = listenForSpeech(el, 75, (samples) => {
+    audioStopRef.current = listenForSpeech(el, 120, (samples) => {
       if (audioSyncKey.current !== key) return;
-      const r = bestSpeechShift(samples, cuesRef.current, 25);
+      const r = bestSpeechShift(samples, cuesRef.current, 25, timingOptionsRef.current.length > 1 ? timingOptionsRef.current : []);
       const es = samples.map((x) => x.e).sort((a, b) => a - b);
       console.info('[audio-sync] heard', samples.length, 'samples, energy median', es[es.length >> 1]?.toFixed(4), 'p90', es[Math.floor(es.length * 0.9)]?.toFixed(4), '->', JSON.stringify(r), JSON.stringify(lastSpeechDebug));
       if (!r || Math.abs(r.offset) < 0.3) return;
