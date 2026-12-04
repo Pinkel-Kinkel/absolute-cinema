@@ -11,7 +11,7 @@ import { getState, useStore } from '../store';
 import { buildProfile, matchPercent } from '../lib/recommend';
 import { useLang, useT } from '../i18n';
 import { getJson } from '../api/http';
-import { tmdbLocalize } from '../api/tmdb';
+import { cleanCjkText, hasCjk, isTmdbImageUrl, peekHebrewCard, tmdbFindImdb, tmdbHebrewCard, tmdbLocalize, type TmdbHeCard } from '../api/tmdb';
 import {
   HoverPreviewPortal,
   cancelPendingHover,
@@ -28,18 +28,30 @@ import './preview.css';
 // Titles TMDB has no Hebrew name for come back in their original script (Japanese, Chinese, Korean): those, in
 // either language, show the English name instead.
 const englishNames = new Map<string, Promise<string | null>>();
-const HEBREW = /[֐-׿]/;
-const CJK = /[぀-ヿ㐀-鿿가-힯]/;
-const readable = (n?: string | null) => !!n && !HEBREW.test(n) && !CJK.test(n);
+const HEBREW = /[\u0590-\u05FF]/;
+const readable = (n?: string | null) => !!n && !HEBREW.test(n) && !hasCjk(n);
 function englishName(it: Item): Promise<string | null> {
   const tt = it.imdbId || (it.id.startsWith('tt') ? it.id : '');
   const key = tt || (it.tmdbId ? `tmdb:${it.type}:${it.tmdbId}` : '');
   if (!key) return Promise.resolve(null);
   if (!englishNames.has(key)) {
     const tmdbKey = getState().settings.tmdbKey;
-    const viaTmdb = () => (it.tmdbId && tmdbKey
-      ? tmdbLocalize(tmdbKey, 'en', it.type, it.tmdbId).then((x) => (readable(x.name) ? x.name! : null)).catch(() => null)
-      : Promise.resolve(null));
+    const viaTmdb = async (): Promise<string | null> => {
+      if (!tmdbKey) return null;
+      if (it.tmdbId) {
+        const x = await tmdbLocalize(tmdbKey, 'en', it.type, it.tmdbId).catch(() => null);
+        return readable(x?.name) ? x!.name! : null;
+      }
+      if (tt) {
+        const f = await tmdbFindImdb(tmdbKey, 'en', tt, it.type).catch(() => null);
+        if (readable(f?.name)) return f!.name;
+        if (f?.tmdbId) {
+          const x = await tmdbLocalize(tmdbKey, 'en', f.type, f.tmdbId).catch(() => null);
+          return readable(x?.name) ? x!.name! : null;
+        }
+      }
+      return null;
+    };
     englishNames.set(key, (tt
       ? getJson(`https://v3-cinemeta.strem.io/meta/${it.type === 'movie' ? 'movie' : 'series'}/${tt}.json`, { ttl: 7 * 86400 })
         .then((j: any) => (readable(j?.meta?.name) ? String(j.meta.name) : null))
@@ -51,17 +63,49 @@ function englishName(it: Item): Promise<string | null> {
 /** The name to show for a title in the app's language: never Hebrew in English, never a CJK original. */
 export function useNameInLang(it: Item, active = true) {
   const lang = useLang();
-  const foreign = CJK.test(it.name) || (lang === 'en' && HEBREW.test(it.name));
+  const foreign = hasCjk(it.name) || (lang === 'en' && HEBREW.test(it.name));
   const local = foreign ? [it.originalName, it.searchName].find((n) => readable(n)) : undefined;
-  const [fetched, setFetched] = useState<string | null>(null);
+  const reqKey = `${it.id}|${it.imdbId || ''}|${it.tmdbId || ''}|${it.name}`;
+  const [fetched, setFetched] = useState<{ key: string; name: string | null }>({ key: '', name: null });
   const need = foreign && !local;
   useEffect(() => {
     if (!need || !active) return;
     let live = true;
-    englishName(it).then((n) => live && setFetched(n));
+    englishName(it).then((n) => live && setFetched({ key: reqKey, name: n }));
     return () => { live = false; };
-  }, [need, active, it.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  return local || (need && fetched) || it.name;
+  }, [need, active, reqKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (local) return local;
+  if (need) {
+    if (fetched.key === reqKey && fetched.name) return fetched.name;
+    const cleaned = cleanCjkText(it.name, lang);
+    if (cleaned) return cleaned;
+  }
+  return it.name;
+}
+
+/** In Hebrew mode with a TMDB key, prefer TMDB's Hebrew poster (and Hebrew title) for non-TMDB cards (Discover/Spotlight/Addons). */
+function useHebrewCardArt(it: Item, active: boolean): TmdbHeCard | null {
+  const lang = useLang();
+  const tmdbKey = useStore((s) => s.settings.tmdbKey);
+  const alreadyTmdbHe = it.id.startsWith('tmdb:') && isTmdbImageUrl(it.poster);
+  const hasLookupId = Boolean(it.imdbId || /^tt\d+$/.test(it.id) || it.tmdbId);
+  const need = lang === 'he' && !!tmdbKey && !alreadyTmdbHe && hasLookupId;
+  const reqKey = need ? `${tmdbKey.slice(-6)}|${it.type}|${it.imdbId || it.id}|${it.tmdbId || ''}` : '';
+  const cached = need ? peekHebrewCard(tmdbKey, it) : undefined;
+  const [fetched, setFetched] = useState<{ key: string; art: TmdbHeCard | null }>({ key: '', art: null });
+
+  useEffect(() => {
+    if (!need || !active || cached !== undefined) return;
+    let live = true;
+    tmdbHebrewCard(tmdbKey, it).then((art) => {
+      if (live) setFetched({ key: reqKey, art });
+    });
+    return () => { live = false; };
+  }, [need, active, reqKey, cached]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!need) return null;
+  if (cached !== undefined) return cached;
+  return fetched.key === reqKey ? fetched.art : null;
 }
 
 export function useProfile() {
@@ -107,9 +151,13 @@ export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; 
   const match = showMatch ? matchPercent(profile, item) : null;
   const progress = h && !h.finished && h.duration ? h.position / h.duration : 0;
   const t = useT();
-  const shownName = useNameInLang(item, near);
+  const lang = useLang();
+  const baseName = useNameInLang(item, near);
+  const heArt = useHebrewCardArt(item, near);
+  const shownName = lang === 'he' && heArt?.name && !HEBREW.test(baseName) && HEBREW.test(heArt.name) && !hasCjk(heArt.name) ? heArt.name : baseName;
   const r = useCardRatings(item, near);
-  const poster = usePoster(item);
+  const basePoster = usePoster(item);
+  const poster = heArt?.poster || basePoster;
   const hasRt = typeof r.rt === 'number' && !Number.isNaN(r.rt);
   const showTmdb = r.imdb === undefined && !hasRt && item.tmdbRating;
 
@@ -151,7 +199,7 @@ export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; 
         onClick={() => closeHoverPreview()}
       >
         <div className="card-inner" ref={ref} style={{ transition: 'transform 0.35s cubic-bezier(0.22,1,0.36,1), box-shadow 0.35s' }}>
-          <Img src={poster} alt={item.name} loading="lazy" fallback={<div className="card-fallback">{item.name}</div>} />
+          <Img src={poster} alt={shownName} loading="lazy" fallback={<div className="card-fallback">{shownName}</div>} />
           <div className="card-shine" />
           {match && match >= 70 ? <span className="card-badge">{match}%</span> : null}
           {r.imdb !== undefined || hasRt || showTmdb ? (
@@ -194,8 +242,10 @@ export function ContinueCard({ entry, onRemove, index = 0 }: { entry: HistoryEnt
   const isPoster = !entry.epThumb && !!bg && !!art.poster && bg === art.poster;
   const pct = entry.duration ? entry.position / entry.duration : 0;
   const left = entry.duration ? Math.max(1, Math.round((entry.duration - entry.position) / 60)) : 0;
+  const lang = useLang();
+  const safeEpTitle = entry.epTitle && !hasCjk(entry.epTitle) ? entry.epTitle : cleanCjkText(entry.epTitle, lang);
   const sub = it.type === 'series' && entry.season !== undefined
-    ? `${t('season')} ${entry.season} · ${t('episode')} ${entry.episode}${entry.epTitle ? ' · ' + entry.epTitle : ''}`
+    ? `${t('season')} ${entry.season} · ${t('episode')} ${entry.episode}${safeEpTitle ? ' · ' + safeEpTitle : ''}`
     : left ? `${left} ${t('minutesLeft')}` : '';
   const play = () => navigate(watchHref(it.type, it.id, entry.lastVideoId));
   return (
@@ -207,7 +257,7 @@ export function ContinueCard({ entry, onRemove, index = 0 }: { entry: HistoryEnt
       transition={{ duration: 0.45, delay: index * 0.05 }}
       layout
     >
-      <button className="wcard-inner" style={{ width: '100%' }} onClick={play} aria-label={it.name}>
+      <button className="wcard-inner" style={{ width: '100%' }} onClick={play} aria-label={name}>
         <Img src={bg} alt="" loading="lazy" style={isPoster ? { objectPosition: 'center 22%' } : undefined} />
         <div className="wcard-shade" />
         <span className="wcard-play"><IconPlay /></span>

@@ -12,9 +12,11 @@ import {
   type DiscoverType,
 } from './discover/catalogs';
 import { withTimeout } from '../api/http';
+import { selectDisplayLogo } from '../api/tmdb';
 import { tFor, useLang, useT } from '../i18n';
-import { getState } from '../store';
+import { getState, useStore } from '../store';
 import type { Item, Lang, SpotlightCatalogKey } from '../types';
+import { useNameInLang } from './Cards';
 import { IconPlus, IconPuzzle, IconSearch, IconX } from './Icons';
 import { Img } from './ui';
 import './spotlight.css';
@@ -301,6 +303,8 @@ export async function loadSpotlightRowItems(
 
 // ---------- Live preview card for Settings ----------
 
+const EMPTY_PREVIEW_ITEM: Item = { id: '', type: 'movie', name: '' };
+
 export function SpotlightPreview({
   activeEntries,
   enabled,
@@ -312,6 +316,7 @@ export function SpotlightPreview({
 }) {
   const t = useT();
   const lang = useLang();
+  const tmdbKey = useStore((s) => s.settings.tmdbKey);
   const [slides, setSlides] = useState<SpotlightSlide[] | null>(null);
   const [idx, setIdx] = useState(0);
   const [failedLogos, setFailedLogos] = useState<Record<string, true>>({});
@@ -342,11 +347,13 @@ export function SpotlightPreview({
   const safeIdx = slides && slides.length ? (idx < slides.length ? idx : 0) : 0;
   const curSlide = slides && slides.length ? slides[safeIdx] : null;
   const curItem = curSlide?.item;
-  const showLogo = Boolean(
-    curItem?.logo
-    && !failedLogos[curItem.id]
-    && !(lang === 'he' && curItem.originalName),
-  );
+  const curName = useNameInLang(curItem || EMPTY_PREVIEW_ITEM, Boolean(curItem));
+  const logoUrl = selectDisplayLogo({
+    lang,
+    hasTmdbKey: !!tmdbKey,
+    itemLogo: curItem?.logo,
+    failed: failedLogos,
+  });
 
   return (
     <div className="spot-preview-wrap">
@@ -393,15 +400,15 @@ export function SpotlightPreview({
         {curItem ? (
           <div className="spot-preview-foot">
             <div className="spot-preview-identity">
-              {showLogo ? (
+              {logoUrl ? (
                 <img
                   className="spot-preview-logo"
-                  src={curItem.logo}
-                  alt={curItem.name}
-                  onError={() => setFailedLogos((m) => (m[curItem.id] ? m : { ...m, [curItem.id]: true }))}
+                  src={logoUrl}
+                  alt={curName}
+                  onError={() => setFailedLogos((m) => (m[logoUrl] ? m : { ...m, [logoUrl]: true }))}
                 />
               ) : (
-                <h4 className="spot-preview-title" dir="auto">{curItem.name}</h4>
+                <h4 className="spot-preview-title" dir="auto">{curName}</h4>
               )}
               <div className="spot-preview-sub">
                 {curItem.year ? <span>{curItem.year}</span> : null}

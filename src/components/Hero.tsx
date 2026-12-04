@@ -4,10 +4,12 @@ import type { Item } from '../types';
 import { navigate, titleHref } from '../router';
 import { IconFilm, IconInfo, IconPlay, IconX, TomatoIcon } from './Icons';
 import { getMeta } from '../api/meta';
+import { selectDisplayLogo } from '../api/tmdb';
 import { useLocalDescription } from '../api/translate';
 import { releaseLabel } from '../lib/release';
 import { formatRuntime, genreLabel, useLang, useT } from '../i18n';
-import { useProfile } from './Cards';
+import { useStore } from '../store';
+import { useNameInLang, useProfile } from './Cards';
 import { matchPercent } from '../lib/recommend';
 import { useCardRatings } from '../api/ratings';
 import { api } from '../api/backendClient';
@@ -16,6 +18,16 @@ import './hero.css';
 
 const SLIDE_MS = 9000;
 const MAX_FEATURED = 4;
+const HAS_HEBREW = /[\u0590-\u05FF]/;
+
+interface HeroMeta {
+  name?: string;
+  originalName?: string;
+  logo?: string;
+  description?: string;
+  runtime: string;
+  release: string | null;
+}
 
 const heDesc = new Map<string, string | null>();
 /** In Hebrew without a TMDB key, catalog descriptions are English: use Hebrew Wikipedia's. */
@@ -46,6 +58,7 @@ export function Hero({
 }) {
   const t = useT();
   const lang = useLang();
+  const tmdbKey = useStore((s) => s.settings.tmdbKey);
   const profile = useProfile();
   const [i, setI] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -102,23 +115,65 @@ export function Hero({
   const heroImdbId = cur?.imdbId || heroRatings.imdbId || (cur?.id.startsWith('tt') ? cur.id : undefined);
   const heroRt = typeof heroRatings.rt === 'number' && isFinite(heroRatings.rt) ? heroRatings.rt : undefined;
   const desc = useHebrewDescription(cur, lang);
-  const shownDesc = useLocalDescription(desc || cur?.description, lang);
-  // catalog items carry no running time: it comes from the title's details (the same fetch the trailer uses)
-  const [runtimes, setRuntimes] = useState<Record<string, string>>({});
-  const [releases, setReleases] = useState<Record<string, string | null>>({});
+  // catalog/addon items carry no runtime and only English metahub logos: fetch localized meta (TMDB he logo/title/desc + runtime)
+  const [metaMap, setMetaMap] = useState<Record<string, HeroMeta>>({});
+  const inflightRef = useRef(new Set<string>());
   useEffect(() => {
-    if (!cur || runtimes[cur.id] !== undefined) return;
-    getMeta(cur.type, cur.id).then((m) => {
-      setRuntimes((r) => ({ ...r, [cur.id]: m.runtime || '' }));
-      if (cur.type === 'movie') setReleases((r) => ({ ...r, [cur.id]: releaseLabel(m.releaseDate, lang) }));
-    }).catch(() => {});
-  }, [cur?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    const targets = [cur, list.length > 1 ? list[(idx + 1) % list.length] : undefined].filter(Boolean) as Item[];
+    let live = true;
+    for (const slide of targets) {
+      const k = `${lang}|${tmdbKey ? 1 : 0}|${slide.type}|${slide.id}`;
+      if (metaMap[k] !== undefined || inflightRef.current.has(k)) continue;
+      inflightRef.current.add(k);
+      getMeta(slide.type, slide.id).then((m) => {
+        inflightRef.current.delete(k);
+        if (!live) return;
+        setMetaMap((prev) => ({
+          ...prev,
+          [k]: {
+            name: m.name,
+            originalName: m.originalName,
+            logo: m.logo,
+            description: m.description,
+            runtime: m.runtime || '',
+            release: slide.type === 'movie' ? releaseLabel(m.releaseDate, lang) : null,
+          },
+        }));
+      }).catch(() => {
+        inflightRef.current.delete(k);
+      });
+    }
+    return () => { live = false; };
+  }, [cur?.id, cur?.type, idx, list, lang, tmdbKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const curMetaKey = cur ? `${lang}|${tmdbKey ? 1 : 0}|${cur.type}|${cur.id}` : '';
+  const curMeta = curMetaKey ? metaMap[curMetaKey] : undefined;
+  const heroItem = useMemo<Item>(() => {
+    if (!cur) return { id: '', type: 'movie', name: '' };
+    if (!curMeta) return cur;
+    return {
+      ...cur,
+      name: curMeta.name || cur.name,
+      originalName: curMeta.originalName || cur.originalName,
+    };
+  }, [cur, curMeta]);
+  const displayName = useNameInLang(heroItem, !!cur);
+  const rawDesc = lang === 'he' && curMeta?.description && HAS_HEBREW.test(curMeta.description)
+    ? curMeta.description
+    : (desc || curMeta?.description || cur?.description);
+  const shownDesc = useLocalDescription(rawDesc, lang);
 
   if (!list.length) return <div className="hero"><div className="skel" style={{ position: 'absolute', inset: 0, borderRadius: 0 }} /></div>;
   const it = list[idx];
   const match = matchPercent(profile, it);
-  // English logos would contradict a Hebrew title, so in Hebrew we show the name in text
-  const showLogo = Boolean(it.logo && !failedLogos[it.id] && !(lang === 'he' && it.originalName));
+  // In Hebrew mode only a verified TMDB Hebrew logo is allowed; otherwise render the Hebrew title as styled text
+  const logoUrl = selectDisplayLogo({
+    lang,
+    hasTmdbKey: !!tmdbKey,
+    metaLogo: curMeta?.logo,
+    itemLogo: it.logo,
+    failed: failedLogos,
+  });
 
   return (
     <div
@@ -160,29 +215,29 @@ export function Hero({
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.7, delay: 0.25, ease: [0.22, 1, 0.36, 1] }}
           >
-            {showLogo ? (
+            {logoUrl ? (
               <img
                 className="hero-logo"
-                src={it.logo}
-                alt={it.name}
-                onError={() => setFailedLogos((m) => (m[it.id] ? m : { ...m, [it.id]: true }))}
+                src={logoUrl}
+                alt={displayName}
+                onError={() => setFailedLogos((m) => (m[logoUrl] ? m : { ...m, [logoUrl]: true }))}
               />
             ) : (
-              <h1 className="hero-title">{it.name}</h1>
+              <h1 className="hero-title" dir="auto">{displayName}</h1>
             )}
             <div className="hero-meta">
               {match ? <span className="hero-match">{match}% {t('match')}</span> : null}
               {/* both scores open their own site, as on the title page */}
-              {heroImdb ? <a className="hero-imdb" href={heroImdbId ? `https://www.imdb.com/title/${heroImdbId}/` : `https://www.imdb.com/find/?q=${encodeURIComponent(it.originalName || it.name)}`} target="_blank" rel="noreferrer" title="IMDb"><span className="imdb">IMDb</span>{heroImdb.toFixed(1)}</a> : null}
-              {heroRt !== undefined ? <a className="hero-imdb" href={`https://www.rottentomatoes.com/search?search=${encodeURIComponent(it.originalName || it.name)}`} target="_blank" rel="noreferrer" title="Rotten Tomatoes"><TomatoIcon fresh={heroRt >= 60} />{heroRt}%</a> : null}
+              {heroImdb ? <a className="hero-imdb" href={heroImdbId ? `https://www.imdb.com/title/${heroImdbId}/` : `https://www.imdb.com/find/?q=${encodeURIComponent(curMeta?.originalName || it.originalName || it.name)}`} target="_blank" rel="noreferrer" title="IMDb"><span className="imdb">IMDb</span>{heroImdb.toFixed(1)}</a> : null}
+              {heroRt !== undefined ? <a className="hero-imdb" href={`https://www.rottentomatoes.com/search?search=${encodeURIComponent(curMeta?.originalName || it.originalName || it.name)}`} target="_blank" rel="noreferrer" title="Rotten Tomatoes"><TomatoIcon fresh={heroRt >= 60} />{heroRt}%</a> : null}
               {it.year ? <span className="hero-year">{it.year}</span> : null}
-              {runtimes[it.id] ? <span className="hero-year">{formatRuntime(runtimes[it.id], lang)}</span> : null}
+              {curMeta?.runtime ? <span className="hero-year">{formatRuntime(curMeta.runtime, lang)}</span> : null}
               {(it.genres || []).slice(0, 3).map((g) => <span key={g} className="chip">{genreLabel(g, lang)}</span>)}
             </div>
             {shownDesc ? <p className="hero-desc" dir="auto">{shownDesc}</p> : null}
             <div className="hero-actions">
-              {releases[it.id] ? (
-                <button className="btn btn-primary" disabled title={releases[it.id]!}>{lang === 'he' ? 'עוד לא יצא' : 'Not out yet'} · {releases[it.id]}</button>
+              {curMeta?.release ? (
+                <button className="btn btn-primary" disabled title={curMeta.release}>{lang === 'he' ? 'עוד לא יצא' : 'Not out yet'} · {curMeta.release}</button>
               ) : (
                 <button className="btn btn-primary" onClick={() => navigate(titleHref(it.type, it.id) + '?play=1')}><IconPlay />{t('play')}</button>
               )}

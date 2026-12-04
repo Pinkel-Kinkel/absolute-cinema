@@ -52,9 +52,20 @@ export async function tmdbCollectionByImdb(key: string, lang: Lang, imdbId: stri
   if (!cid) return [];
   const col = await req(`/collection/${cid}`, key, { language: tmdbLang(lang) });
   const parts: any[] = (col?.parts || []).filter((p: any) => p?.id);
+  let enById: Map<number, any> | null = null;
+  if (lang === 'he' && parts.some((p) => hasCjk(p.title || p.original_title))) {
+    const enCol = await req(`/collection/${cid}`, key, { language: 'en-US' }).catch(() => null);
+    if (Array.isArray(enCol?.parts)) enById = new Map(enCol.parts.map((p: any) => [p.id, p]));
+  }
   const withIds = await Promise.all(parts.map(async (p) => {
     const ext = await req(`/movie/${p.id}/external_ids`, key).catch(() => null);
-    return { imdb: String(ext?.imdb_id || ''), title: p.title || p.original_title || '', original: p.original_title || p.title || '', date: p.release_date || '' };
+    const enP = enById?.get(p.id);
+    const title = pickReadableTitle({ primary: p.title || p.original_title, en: enP?.title || enP?.original_title, lang }) || p.title || p.original_title || '';
+    const rawOrig = p.original_title || p.title || '';
+    const original = isReadableText(rawOrig, 'en')
+      ? rawOrig
+      : (pickReadableTitle({ primary: enP?.title, en: enP?.original_title, lang: 'en' }) || title);
+    return { imdb: String(ext?.imdb_id || ''), title, original, date: p.release_date || '' };
   }));
   const seen = new Set<string>();
   return withIds
@@ -68,6 +79,384 @@ export async function testTmdbKey(key: string) {
 
 export function img(path: string | null | undefined, size: string) {
   return path ? IMG + size + path : undefined;
+}
+
+const HE_LANGS = new Set(['he', 'iw']);
+const hePosterUrls = new Set<string>();
+const HAS_HEB = /[\u0590-\u05FF]/;
+const HAS_LATIN = /[A-Za-z]/;
+const PURE_LATIN = /^[A-Za-z\u00C0-\u024F\u1E00-\u1EFF0-9\s.'’\-:,!&()]+$/;
+
+/** Matches Japanese (Hiragana, Katakana, Kanji), Chinese (Han), and Korean (Hangul) scripts. */
+export const CJK_RE = /[\u1100-\u11FF\u3005-\u3007\u3040-\u30FF\u3100-\u312F\u3130-\u318F\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF65-\uFF9F\u{20000}-\u{2FA1F}]/u;
+
+export function hasCjk(s?: string | null): boolean {
+  return !!s && CJK_RE.test(s);
+}
+
+/** True when text is non-empty, contains no CJK script, and (in English mode) no Hebrew script. */
+export function isReadableText(s: string | null | undefined, lang: Lang): s is string {
+  const t = s?.trim();
+  if (!t || CJK_RE.test(t)) return false;
+  if (lang === 'en' && HAS_HEB.test(t)) return false;
+  return true;
+}
+
+const KANA_DIGRAPHS: Record<string, string> = {
+  きゃ: 'kya', きゅ: 'kyu', きょ: 'kyo', ぎゃ: 'gya', ぎゅ: 'gyu', ぎょ: 'gyo',
+  しゃ: 'sha', しゅ: 'shu', しょ: 'sho', しぇ: 'she',
+  じゃ: 'ja', じゅ: 'ju', じょ: 'jo', じぇ: 'je',
+  ちゃ: 'cha', ちゅ: 'chu', ちょ: 'cho', ちぇ: 'che',
+  にゃ: 'nya', にゅ: 'nyu', にょ: 'nyo',
+  ひゃ: 'hya', ひゅ: 'hyu', ひょ: 'hyo',
+  びゃ: 'bya', びゅ: 'byu', びょ: 'byo',
+  ぴゃ: 'pya', ぴゅ: 'pyu', ぴょ: 'pyo',
+  みゃ: 'mya', みゅ: 'myu', みょ: 'myo',
+  りゃ: 'rya', りゅ: 'ryu', りょ: 'ryo',
+  ふぁ: 'fa', ふぃ: 'fi', ふぇ: 'fe', ふぉ: 'fo', ふゅ: 'fyu',
+  ゔぁ: 'va', ゔぃ: 'vi', ゔぇ: 've', ゔぉ: 'vo', ゔゅ: 'vyu',
+  てぃ: 'ti', でぃ: 'di', てゅ: 'tyu', でゅ: 'dyu',
+  うぃ: 'wi', うぇ: 'we', うぉ: 'wo',
+  つぁ: 'tsa', つぃ: 'tsi', つぇ: 'tse', つぉ: 'tso',
+};
+
+const KANA_SINGLES: Record<string, string> = {
+  あ: 'a', い: 'i', う: 'u', え: 'e', お: 'o',
+  ぁ: 'a', ぃ: 'i', ぅ: 'u', ぇ: 'e', ぉ: 'o',
+  か: 'ka', き: 'ki', く: 'ku', け: 'ke', こ: 'ko',
+  が: 'ga', ぎ: 'gi', ぐ: 'gu', げ: 'ge', ご: 'go',
+  さ: 'sa', し: 'shi', す: 'su', せ: 'se', そ: 'so',
+  ざ: 'za', じ: 'ji', ず: 'zu', ぜ: 'ze', ぞ: 'zo',
+  た: 'ta', ち: 'chi', つ: 'tsu', て: 'te', と: 'to',
+  だ: 'da', ぢ: 'ji', づ: 'zu', で: 'de', ど: 'do',
+  な: 'na', に: 'ni', ぬ: 'nu', ね: 'ne', の: 'no',
+  は: 'ha', ひ: 'hi', ふ: 'fu', へ: 'he', ほ: 'ho',
+  ば: 'ba', び: 'bi', ぶ: 'bu', べ: 'be', ぼ: 'bo',
+  ぱ: 'pa', ぴ: 'pi', ぷ: 'pu', ぺ: 'pe', ぽ: 'po',
+  ま: 'ma', み: 'mi', む: 'mu', め: 'me', も: 'mo',
+  や: 'ya', ゆ: 'yu', よ: 'yo', ゃ: 'ya', ゅ: 'yu', ょ: 'yo',
+  ら: 'ra', り: 'ri', る: 'ru', れ: 're', ろ: 'ro',
+  わ: 'wa', ゐ: 'i', ゑ: 'e', を: 'o', ん: 'n', ゔ: 'vu',
+};
+
+const HANGUL_LEAD = ['g', 'kk', 'n', 'd', 'tt', 'r', 'm', 'b', 'pp', 's', 'ss', '', 'j', 'jj', 'ch', 'k', 't', 'p', 'h'];
+const HANGUL_VOWEL = ['a', 'ae', 'ya', 'yae', 'eo', 'e', 'yeo', 'ye', 'o', 'wa', 'wae', 'oe', 'yo', 'u', 'wo', 'we', 'wi', 'yu', 'eu', 'ui', 'i'];
+const HANGUL_TAIL = ['', 'k', 'k', 'k', 'n', 'n', 'n', 't', 'l', 'l', 'l', 'l', 'l', 'l', 'l', 'l', 'm', 'p', 'p', 't', 't', 'ng', 't', 't', 'k', 't', 'p', 't'];
+
+function titleCaseWords(s: string): string {
+  return s.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+/** Romanize Japanese Hiragana/Katakana and Korean Hangul; leaves Han/Kanji untouched. */
+export function romanizeCjkPhonetic(input: string): string {
+  const norm = input
+    .normalize('NFKC')
+    .replace(/[\u30FB\u3000]/g, ' ')
+    .replace(/[\u30A1-\u30F6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+  let out = '';
+  let doubleNext = false;
+  for (let i = 0; i < norm.length; i++) {
+    const ch = norm[i];
+    if (ch === 'ー') continue;
+    if (ch === 'っ') {
+      doubleNext = true;
+      continue;
+    }
+    const pair = norm.slice(i, i + 2);
+    let rom = KANA_DIGRAPHS[pair];
+    if (rom) {
+      i++;
+    } else if (KANA_SINGLES[ch]) {
+      rom = KANA_SINGLES[ch];
+    } else {
+      const code = ch.charCodeAt(0);
+      if (code >= 0xAC00 && code <= 0xD7A3) {
+        const idx = code - 0xAC00;
+        rom = HANGUL_LEAD[Math.floor(idx / 588)]
+          + HANGUL_VOWEL[Math.floor((idx % 588) / 28)]
+          + HANGUL_TAIL[idx % 28];
+      }
+    }
+    if (rom !== undefined) {
+      if (doubleNext && rom.length) {
+        out += rom.startsWith('ch') ? 't' : rom[0];
+        doubleNext = false;
+      }
+      out += rom;
+    } else {
+      doubleNext = false;
+      out += ch;
+    }
+  }
+  const cleaned = out.replace(/\s+/g, ' ').trim();
+  return !HAS_LATIN.test(input) && HAS_LATIN.test(cleaned) ? titleCaseWords(cleaned) : cleaned;
+}
+
+/**
+ * Extracts a clean non-CJK string from mixed strings (e.g. "Haruo Sotozaki (外崎春雄)") or
+ * romanizes pure Kana/Hangul. Returns undefined when unromanizable Kanji/Han remain.
+ */
+export function cleanCjkText(s?: string | null, lang: Lang = 'he'): string | undefined {
+  const raw = s?.trim();
+  if (!raw) return undefined;
+  if (!CJK_RE.test(raw)) return isReadableText(raw, lang) ? raw : undefined;
+
+  // Strip parenthetical/bracketed segments containing CJK
+  const strippedParens = raw
+    .replace(/\s*[(\[（【][^)\]）】]*[\)\]）】]/g, (seg) => (CJK_RE.test(seg) ? '' : seg))
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (strippedParens && !CJK_RE.test(strippedParens) && (HAS_LATIN.test(strippedParens) || (lang === 'he' && HAS_HEB.test(strippedParens)))) {
+    return isReadableText(strippedParens, lang) ? strippedParens : undefined;
+  }
+
+  // Split multi-script labels ("外崎春雄 / Haruo Sotozaki") and keep the readable part
+  if (/[\/|·・]/.test(raw)) {
+    const parts = raw.split(/[\/|·・]/).map((p) => p.trim()).filter((p) => isReadableText(p, lang) && (HAS_LATIN.test(p) || (lang === 'he' && HAS_HEB.test(p))));
+    if (parts.length) return parts[0];
+  }
+
+  // Pure Kana or Hangul can be romanized cleanly without losing meaning
+  const rom = romanizeCjkPhonetic(raw);
+  if (rom && !CJK_RE.test(rom) && isReadableText(rom, lang)) return rom;
+  return undefined;
+}
+
+/** Pick the best non-CJK title from TMDB primary, en-US, translations and alternative_titles. */
+export function pickReadableTitle(opts: {
+  primary?: string | null;
+  en?: string | null;
+  translations?: any[] | null;
+  altTitles?: any[] | null;
+  lang: Lang;
+}): string | undefined {
+  const { primary, en, translations, altTitles, lang } = opts;
+  if (isReadableText(primary, lang)) return primary.trim();
+  if (isReadableText(en, 'en')) return en.trim();
+
+  if (Array.isArray(translations) && translations.length) {
+    const trTitle = (tr: any) => String(tr?.data?.title || tr?.data?.name || '').trim();
+    if (lang === 'he') {
+      const heHit = translations.find((tr) => isHeIso(tr?.iso_639_1) && isReadableText(trTitle(tr), 'he'));
+      if (heHit) return trTitle(heHit);
+    }
+    const enList = translations.filter((tr) => String(tr?.iso_639_1 || '').toLowerCase() === 'en' && isReadableText(trTitle(tr), 'en'));
+    const enHit = enList.find((tr) => tr?.iso_3166_1 === 'US') || enList.find((tr) => tr?.iso_3166_1 === 'GB') || enList[0];
+    if (enHit) return trTitle(enHit);
+    const latinHit = translations.find((tr) => {
+      const t = trTitle(tr);
+      return HAS_LATIN.test(t) && isReadableText(t, 'en');
+    });
+    if (latinHit) return trTitle(latinHit);
+  }
+
+  if (Array.isArray(altTitles) && altTitles.length) {
+    const regions = lang === 'he' ? ['US', 'GB', 'IL', 'JP'] : ['US', 'GB', 'JP'];
+    for (const r of regions) {
+      const hit = altTitles.find((a) => a?.iso_3166_1 === r && isReadableText(a?.title, lang) && (HAS_LATIN.test(a.title) || (lang === 'he' && HAS_HEB.test(a.title))));
+      if (hit) return String(hit.title).trim();
+    }
+    const anyLatin = altTitles.find((a) => isReadableText(a?.title, 'en') && HAS_LATIN.test(a.title));
+    if (anyLatin) return String(anyLatin.title).trim();
+  }
+
+  return cleanCjkText(primary, lang) || cleanCjkText(en, 'en');
+}
+
+/** Pick a non-CJK credit name from primary + en-US TMDB credit entries. */
+export function pickReadablePersonName(
+  primary: { name?: string | null; original_name?: string | null } | null | undefined,
+  en: { name?: string | null; original_name?: string | null } | null | undefined,
+  lang: Lang,
+): string | undefined {
+  const cands = lang === 'he'
+    ? [primary?.name, en?.name, en?.original_name, primary?.original_name]
+    : [primary?.name, en?.name, primary?.original_name, en?.original_name];
+  for (const c of cands) {
+    if (isReadableText(c, lang)) return c.trim();
+  }
+  for (const c of [en?.name, primary?.name, en?.original_name, primary?.original_name]) {
+    const cleaned = cleanCjkText(c, lang);
+    if (cleaned) return cleaned;
+  }
+  return undefined;
+}
+
+/** Pick the best readable alias from a TMDB /person/{id} response (prefers Hebrew in he, then clean Latin over Cyrillic/Arabic). */
+export function pickPersonAlias(
+  person: { name?: string | null; also_known_as?: unknown } | null | undefined,
+  lang: Lang,
+): string | undefined {
+  if (!person) return undefined;
+  const aliases = Array.isArray(person.also_known_as)
+    ? person.also_known_as.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim())
+    : [];
+  if (lang === 'he') {
+    if (person.name && HAS_HEB.test(person.name) && isReadableText(person.name, 'he')) return person.name.trim();
+    const heAlias = aliases.find((a) => HAS_HEB.test(a) && isReadableText(a, 'he'));
+    if (heAlias) return heAlias;
+  }
+  if (person.name && PURE_LATIN.test(person.name.trim()) && HAS_LATIN.test(person.name)) return person.name.trim();
+  const pureLatin = aliases.find((a) => PURE_LATIN.test(a) && HAS_LATIN.test(a));
+  if (pureLatin) return pureLatin;
+  if (isReadableText(person.name, lang) && HAS_LATIN.test(person.name)) return person.name.trim();
+  const latinAlias = aliases.find((a) => isReadableText(a, lang) && HAS_LATIN.test(a));
+  if (latinAlias) return latinAlias;
+  if (isReadableText(person.name, lang)) return person.name.trim();
+  for (const a of [person.name, ...aliases]) {
+    const cleaned = cleanCjkText(a, lang);
+    if (cleaned) return cleaned;
+  }
+  return undefined;
+}
+
+/** Merge primary and en-US TMDB credit arrays by person id, returning non-CJK names where available. */
+export function resolveCreditEntries(
+  primaryList: any[] | undefined,
+  enList: any[] | undefined,
+  lang: Lang,
+  limit = 15,
+): { id?: number; name?: string; rawName?: string; character?: string; photo?: string }[] {
+  const prim = Array.isArray(primaryList) ? primaryList.slice(0, limit) : [];
+  const enArr = Array.isArray(enList) ? enList : [];
+  const enById = new Map<number, any>();
+  for (const e of enArr) {
+    if (typeof e?.id === 'number' && !enById.has(e.id)) enById.set(e.id, e);
+  }
+  return prim.map((c, idx) => {
+    const enMatch = (typeof c?.id === 'number' ? enById.get(c.id) : undefined) || enArr[idx];
+    const name = pickReadablePersonName(c, enMatch, lang);
+    const rawChar = c?.character;
+    const enChar = enMatch?.character;
+    const character = isReadableText(rawChar, lang)
+      ? rawChar.trim()
+      : (isReadableText(enChar, 'en') ? enChar.trim() : cleanCjkText(rawChar || enChar, lang));
+    return {
+      id: typeof c?.id === 'number' ? c.id : undefined,
+      name,
+      rawName: typeof c?.name === 'string' ? c.name : undefined,
+      character,
+      photo: img(c?.profile_path || enMatch?.profile_path, 'w185'),
+    };
+  });
+}
+
+/** Filter and deduplicate a list of people names so CJK script is never shown in he/en mode. */
+export function sanitizePeopleNames(names: readonly (string | null | undefined)[] | undefined, lang: Lang): string[] {
+  if (!names?.length) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of names) {
+    const clean = isReadableText(raw, lang) ? raw.trim() : cleanCjkText(raw, lang);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+/** Compute Detail page headline, subtitle/original line and search title with zero CJK leakage. */
+export function resolveDetailTitles(opts: {
+  readableName: string;
+  curName: string;
+  curOriginalName?: string;
+  seasonArtName?: string;
+  seasonArtSubtitle?: string;
+  seasonEnName?: string | null;
+  isSpin: boolean;
+  lang: Lang;
+}): { title: string; seasonName: string | null; seasonSub: string | null; origLine: string | null; searchTitle: string } {
+  const { readableName, curName, curOriginalName, seasonArtName, seasonArtSubtitle, seasonEnName, isSpin, lang } = opts;
+  const rawSName = !isSpin && seasonArtName && seasonArtName !== curName ? seasonArtName : null;
+  let seasonName: string | null = null;
+  if (rawSName) {
+    if (isReadableText(rawSName, lang)) seasonName = rawSName.trim();
+    else if (isReadableText(seasonEnName, 'en')) seasonName = seasonEnName.trim();
+    else seasonName = cleanCjkText(rawSName, lang) || null;
+  }
+
+  const baseTitle = isReadableText(readableName, lang)
+    ? readableName.trim()
+    : (cleanCjkText(readableName, lang) || readableName);
+  const title = seasonName || baseTitle;
+
+  const seasonSub = !isSpin && !seasonName && isReadableText(seasonArtSubtitle, lang)
+    ? seasonArtSubtitle.trim()
+    : null;
+
+  let origLine: string | null = null;
+  if (seasonName) {
+    if (lang === 'he' && seasonEnName && seasonEnName.trim() !== seasonName && isReadableText(seasonEnName, 'en')) {
+      origLine = seasonEnName.trim();
+    }
+  } else if (
+    curOriginalName
+    && curOriginalName.trim() !== curName.trim()
+    && curOriginalName.trim() !== title.trim()
+    && isReadableText(curOriginalName, lang)
+  ) {
+    origLine = curOriginalName.trim();
+  }
+
+  const searchTitle = (curOriginalName && isReadableText(curOriginalName, 'en') ? curOriginalName.trim() : '') || title;
+  return { title, seasonName, seasonSub, origLine, searchTitle };
+}
+
+const personNameCache = new Map<string, Promise<string | undefined>>();
+function tmdbPersonName(key: string, personId: number, lang: Lang): Promise<string | undefined> {
+  const k = `${key.slice(-6)}|${lang}|${personId}`;
+  if (!personNameCache.has(k)) {
+    const p = req(`/person/${personId}`, key, { language: 'en-US' })
+      .then((d) => pickPersonAlias(d, lang))
+      .catch(() => undefined);
+    if (personNameCache.size > 2000) personNameCache.delete(personNameCache.keys().next().value!);
+    personNameCache.set(k, p);
+  }
+  return personNameCache.get(k)!;
+}
+
+function markHebrewPoster(url?: string) {
+  if (!url) return;
+  if (hePosterUrls.size > 2000) hePosterUrls.delete(hePosterUrls.values().next().value!);
+  hePosterUrls.add(url);
+}
+
+/** True when a URL points at TMDB's image host (directly or via the wsrv.nl proxy). */
+export function isTmdbImageUrl(url?: string | null): boolean {
+  return !!url && /(?:^|\/\/|url=)image\.tmdb\.org\//i.test(url);
+}
+
+/** True when TMDB explicitly tagged this poster URL with Hebrew (iso_639_1 = he/iw). */
+export function isHebrewPosterUrl(url?: string | null): boolean {
+  return !!url && hePosterUrls.has(url);
+}
+
+function isHeIso(iso: unknown): boolean {
+  return typeof iso === 'string' && HE_LANGS.has(iso.toLowerCase());
+}
+
+/**
+ * Choose which logo URL (if any) to display for a title.
+ * In Hebrew mode ONLY a verified Hebrew TMDB logo is allowed — never a metahub/Cinemeta/TVmaze/addon
+ * English logo (callers render the Hebrew title as styled text when this returns undefined).
+ */
+export function selectDisplayLogo(opts: {
+  lang: Lang;
+  hasTmdbKey: boolean;
+  metaLogo?: string;
+  itemLogo?: string;
+  failed?: Record<string, true>;
+}): string | undefined {
+  const { lang, hasTmdbKey, metaLogo, itemLogo, failed } = opts;
+  const ok = (u?: string) => (u && !failed?.[u] ? u : undefined);
+  if (lang === 'he') {
+    if (!hasTmdbKey) return undefined;
+    const cand = ok(metaLogo);
+    return cand && isTmdbImageUrl(cand) ? cand : undefined;
+  }
+  return ok(metaLogo) || ok(itemLogo);
 }
 
 export function fromTmdb(r: any, type: Kind): Item {
@@ -119,7 +508,18 @@ export async function tmdbList(key: string, lang: Lang, type: Kind, list: TmdbLi
       language, page, with_genres: g, sort_by: 'popularity.desc', 'vote_count.gte': 300,
     });
   }
-  return (j.results || []).filter((r: any) => r.poster_path).map((r: any) => fromTmdb(r, type));
+  const items = (j.results || []).filter((r: any) => r.poster_path).map((r: any) => fromTmdb(r, type));
+  if (lang === 'he' && items.some((it: Item) => hasCjk(it.name))) {
+    const enItems = await tmdbList(key, 'en', type, list, opts).catch(() => [] as Item[]);
+    const enById = new Map(enItems.map((it) => [it.tmdbId, it]));
+    return items.map((it: Item) => {
+      const en = it.tmdbId ? enById.get(it.tmdbId) : undefined;
+      const name = hasCjk(it.name) && en && isReadableText(en.name, 'en') ? en.name : it.name;
+      const originalName = hasCjk(it.originalName) && en && isReadableText(en.name, 'en') ? en.name : it.originalName;
+      return name !== it.name || originalName !== it.originalName ? { ...it, name, originalName } : it;
+    });
+  }
+  return items;
 }
 
 const seasonAlias = new Map<string, { tmdbId: number; season: number }>();
@@ -127,10 +527,59 @@ export function getTmdbSeasonAlias(imdbId: string | undefined) {
   return imdbId ? seasonAlias.get(imdbId) : undefined;
 }
 
-export async function tmdbFindImdb(key: string, lang: Lang, imdbId: string): Promise<Item | null> {
+function tmdbResultScore(r: any): number {
+  if (!r) return -1;
+  let s = 0;
+  if (r.poster_path) s += 4;
+  if (r.backdrop_path) s += 3;
+  if (r.overview) s += 2;
+  if (r.release_date || r.first_air_date) s += 2;
+  if ((r.vote_count || 0) > 0) s += 4;
+  if ((r.popularity || 0) > 1) s += 3;
+  return s;
+}
+
+function bestOf(list: any[] | undefined): any {
+  if (!Array.isArray(list) || !list.length) return undefined;
+  let best = list[0];
+  let bestScore = tmdbResultScore(best);
+  for (let i = 1; i < list.length; i++) {
+    const sc = tmdbResultScore(list[i]);
+    if (sc > bestScore || (sc === bestScore && (list[i]?.vote_count || 0) > (best?.vote_count || 0))) {
+      best = list[i];
+      bestScore = sc;
+    }
+  }
+  return best;
+}
+
+/**
+ * Pick the real title when TMDB /find returns both movie_results and tv_results for an IMDb id
+ * (e.g. tt8014982 "The Body" has an empty stub movie alongside the real 2026 series).
+ */
+export function pickFindResult(j: any, preferredType?: Kind): { raw: any; type: Kind } | null {
+  const movie = bestOf(j?.movie_results);
+  const tvHit = bestOf(j?.tv_results);
+  if (movie && !tvHit) return { raw: movie, type: 'movie' };
+  if (tvHit && !movie) return { raw: tvHit, type: 'series' };
+  if (!movie && !tvHit) return null;
+
+  const mScore = tmdbResultScore(movie);
+  const tScore = tmdbResultScore(tvHit);
+  if (preferredType === 'series' && (tScore > 0 || mScore === 0)) return { raw: tvHit, type: 'series' };
+  if (preferredType === 'movie' && (mScore > 0 || tScore === 0)) return { raw: movie, type: 'movie' };
+  if (tScore !== mScore) return tScore > mScore ? { raw: tvHit, type: 'series' } : { raw: movie, type: 'movie' };
+  if ((tvHit.vote_count || 0) !== (movie.vote_count || 0)) {
+    return (tvHit.vote_count || 0) > (movie.vote_count || 0) ? { raw: tvHit, type: 'series' } : { raw: movie, type: 'movie' };
+  }
+  if ((tvHit.popularity || 0) > (movie.popularity || 0)) return { raw: tvHit, type: 'series' };
+  return { raw: movie, type: 'movie' };
+}
+
+export async function tmdbFindImdb(key: string, lang: Lang, imdbId: string, preferredType?: Kind): Promise<Item | null> {
   const j = await req(`/find/${imdbId}`, key, { external_source: 'imdb_id', language: tmdbLang(lang) });
-  if (j.movie_results?.[0]) return { ...fromTmdb(j.movie_results[0], 'movie'), imdbId };
-  if (j.tv_results?.[0]) return { ...fromTmdb(j.tv_results[0], 'series'), imdbId };
+  const hit = pickFindResult(j, preferredType);
+  if (hit) return { ...fromTmdb(hit.raw, hit.type), imdbId };
   const s = j.tv_season_results?.[0];
   if (s?.show_id) {
     if (typeof s.season_number === 'number') seasonAlias.set(imdbId, { tmdbId: s.show_id, season: s.season_number });
@@ -148,13 +597,21 @@ export async function tmdbFindImdb(key: string, lang: Lang, imdbId: string): Pro
   return null;
 }
 
-function pickLogo(logos: any[] | undefined, lang: Lang) {
+export function pickLogo(logos: any[] | undefined, lang: Lang): string | undefined {
   if (!logos?.length) return undefined;
+  const usable = logos.filter((x) => x?.file_path);
+  if (!usable.length) return undefined;
+  const pickFrom = (matches: any[]) => {
+    const hit = matches.find((x) => !/\.svg$/i.test(String(x.file_path))) || matches[0];
+    if (!hit) return undefined;
+    const size = /\.svg$/i.test(String(hit.file_path)) ? 'original' : 'w500';
+    return img(hit.file_path, size);
+  };
   // in Hebrew only a Hebrew logo: an English one would contradict the Hebrew title, which then shows as text
-  const want = lang === 'he' ? ['he'] : ['en', null];
-  for (const l of want) {
-    const hit = logos.find((x) => (x.iso_639_1 || null) === l && x.file_path);
-    if (hit) return img(hit.file_path, 'w500');
+  if (lang === 'he') return pickFrom(usable.filter((x) => isHeIso(x.iso_639_1)));
+  for (const l of ['en', null] as const) {
+    const chosen = pickFrom(usable.filter((x) => (x.iso_639_1 || null) === l));
+    if (chosen) return chosen;
   }
   return undefined;
 }
@@ -170,12 +627,84 @@ export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: numb
   });
   const base = fromTmdb(d, type);
   const imdbId: string | undefined = d.external_ids?.imdb_id || d.imdb_id || undefined;
-  const castFull: CastMember[] = (d.credits?.cast || []).slice(0, 15).map((c: any) => ({
-    name: c.name, character: c.character, photo: img(c.profile_path, 'w185'),
-  }));
-  const director = type === 'movie'
-    ? (d.credits?.crew || []).filter((c: any) => c.job === 'Director').map((c: any) => c.name)
-    : (d.created_by || []).map((c: any) => c.name);
+  const rawCast: any[] = (d.credits?.cast || []).slice(0, 15);
+  const rawDir: any[] = type === 'movie'
+    ? (d.credits?.crew || []).filter((c: any) => c.job === 'Director')
+    : (d.created_by || []);
+  const rawSeasons: any[] = type === 'series' && Array.isArray(d.seasons) ? d.seasons : [];
+
+  const needsEnFallback =
+    hasCjk(base.name)
+    || hasCjk(base.originalName)
+    || hasCjk(d.overview)
+    || hasCjk(d.tagline)
+    || rawCast.some((c) => hasCjk(c?.name) || hasCjk(c?.character))
+    || rawDir.some((c) => hasCjk(c?.name))
+    || rawSeasons.some((s) => hasCjk(s?.name) || hasCjk(s?.overview));
+
+  let en: any = null;
+  if (needsEnFallback) {
+    if (lang === 'he') {
+      en = await req(`/${t}/${tmdbId}`, key, {
+        language: 'en-US',
+        append_to_response: 'credits,alternative_titles,translations',
+      }).catch(() => null);
+    } else if (hasCjk(base.name) || hasCjk(base.originalName)) {
+      en = await req(`/${t}/${tmdbId}`, key, {
+        language: 'en-US',
+        append_to_response: 'alternative_titles,translations',
+      }).catch(() => null);
+    }
+  }
+
+  const resolvedTitle = pickReadableTitle({
+    primary: base.name,
+    en: en?.title || en?.name,
+    translations: en?.translations?.translations,
+    altTitles: en?.alternative_titles?.titles || en?.alternative_titles?.results,
+    lang,
+  });
+  if (resolvedTitle) base.name = resolvedTitle;
+
+  if (hasCjk(base.originalName)) {
+    const enTitle = pickReadableTitle({
+      primary: en?.title || en?.name,
+      translations: en?.translations?.translations,
+      altTitles: en?.alternative_titles?.titles || en?.alternative_titles?.results,
+      lang: 'en',
+    });
+    base.originalName = enTitle || cleanCjkText(base.originalName, 'en') || undefined;
+  }
+
+  if (hasCjk(base.description)) {
+    base.description = isReadableText(en?.overview, lang) ? en.overview.trim() : undefined;
+  }
+
+  const enCast: any[] | undefined = en?.credits?.cast;
+  const enDir: any[] | undefined = type === 'movie'
+    ? (en?.credits?.crew || []).filter((c: any) => c.job === 'Director')
+    : en?.created_by;
+
+  const castEntries = resolveCreditEntries(rawCast, enCast, lang, 15);
+  const dirEntries = resolveCreditEntries(rawDir, enDir, lang, 8);
+
+  // If any displayed cast/director still has a CJK-only name on TMDB credits, look up their TMDB person aliases
+  const unresolvedIds = [...new Set([
+    ...dirEntries.slice(0, 4).filter((c) => !c.name && c.id).map((c) => c.id!),
+    ...castEntries.slice(0, 8).filter((c) => !c.name && c.id).map((c) => c.id!),
+  ])];
+  if (unresolvedIds.length) {
+    const lookedUp = await Promise.all(unresolvedIds.map(async (pid) => [pid, await tmdbPersonName(key, pid, lang)] as const));
+    const aliasMap = new Map(lookedUp);
+    for (const c of dirEntries) if (!c.name && c.id) c.name = aliasMap.get(c.id);
+    for (const c of castEntries) if (!c.name && c.id) c.name = aliasMap.get(c.id);
+  }
+
+  const castFull: CastMember[] = castEntries
+    .filter((c): c is typeof c & { name: string } => Boolean(c.name))
+    .map((c) => ({ name: c.name, character: c.character, photo: c.photo }));
+  const director = sanitizePeopleNames(dirEntries.map((c) => c.name), lang);
+
   const trailers = (d.videos?.results || [])
     .filter((v: any) => v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser'))
     .sort((a: any, b: any) => (a.type === 'Trailer' ? -1 : 1) - (b.type === 'Trailer' ? -1 : 1))
@@ -184,20 +713,32 @@ export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: numb
   const seasons = type === 'series'
     ? (d.seasons || []).map((s: any) => s.season_number).filter((n: number) => n > 0).concat((d.seasons || []).some((s: any) => s.season_number === 0) ? [0] : [])
     : undefined;
+  const enSeasonsByNum = new Map<number, any>(
+    Array.isArray(en?.seasons) ? en.seasons.map((s: any) => [s.season_number, s]) : [],
+  );
   const seasonMetas: Record<number, SeasonMeta> | undefined = type === 'series' && Array.isArray(d.seasons)
     ? Object.fromEntries(
         d.seasons
           .filter((s: any) => typeof s?.season_number === 'number')
-          .map((s: any) => [
-            s.season_number,
-            {
-              season: s.season_number,
-              name: s.name || undefined,
-              poster: img(s.poster_path, 'w780'),
-              overview: s.overview || undefined,
-              year: s.air_date ? String(s.air_date).slice(0, 4) || undefined : undefined,
-            } satisfies SeasonMeta,
-          ]),
+          .map((s: any) => {
+            const enS = enSeasonsByNum.get(s.season_number);
+            const sName = isReadableText(s.name, lang)
+              ? s.name.trim()
+              : (isReadableText(enS?.name, 'en') ? enS.name.trim() : cleanCjkText(s.name, lang));
+            const sOver = isReadableText(s.overview, lang)
+              ? s.overview.trim()
+              : (isReadableText(enS?.overview, 'en') ? enS.overview.trim() : undefined);
+            return [
+              s.season_number,
+              {
+                season: s.season_number,
+                name: sName || undefined,
+                poster: img(s.poster_path, 'w780'),
+                overview: sOver || undefined,
+                year: s.air_date ? String(s.air_date).slice(0, 4) || undefined : undefined,
+              } satisfies SeasonMeta,
+            ];
+          }),
       )
     : undefined;
   let certification: string | undefined;
@@ -210,10 +751,19 @@ export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: numb
   // a poster in the chosen language when TMDB has one
   let poster = base.poster;
   const posters: any[] = d.images?.posters || [];
-  const localPoster = posters.find((p) => p.iso_639_1 === (lang === 'he' ? 'he' : 'en'));
-  if (localPoster) poster = img(localPoster.file_path, 'w500');
-  if (!poster) poster = pickSeasonPoster(posters, lang);
+  const hePosterHit = lang === 'he' ? posters.find((p) => p?.file_path && isHeIso(p.iso_639_1)) : undefined;
+  const enPosterHit = lang !== 'he' ? posters.find((p) => p?.file_path && p.iso_639_1 === 'en') : undefined;
+  if (hePosterHit) {
+    poster = img(hePosterHit.file_path, 'w500');
+    markHebrewPoster(poster);
+  } else if (enPosterHit) {
+    poster = img(enPosterHit.file_path, 'w500');
+  }
+  if (!poster) poster = pickPoster(posters, lang, 'w500');
   const background = img(d.backdrop_path, 'original') || base.background || pickSeasonBackdrop(d.images?.backdrops, lang);
+  const tagline = isReadableText(d.tagline, lang)
+    ? d.tagline.trim()
+    : (isReadableText(en?.tagline, 'en') ? en.tagline.trim() : undefined);
   return {
     ...base,
     poster,
@@ -227,7 +777,7 @@ export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: numb
     castFull,
     cast: castFull.map((c) => c.name),
     director,
-    tagline: d.tagline || undefined,
+    tagline,
     certification,
     releaseDate: (type === 'movie' ? d.release_date : d.first_air_date) || undefined,
     originalLanguage: d.original_language,
@@ -242,15 +792,26 @@ export interface TmdbSeasonImages {
   logo?: string;
 }
 
-function pickSeasonPoster(posters: any[] | undefined, lang: Lang): string | undefined {
+export function pickPoster(posters: any[] | undefined, lang: Lang, size = 'w500'): string | undefined {
   if (!posters?.length) return undefined;
-  const want = lang === 'he' ? ['he', 'en', null] : ['en', null];
-  for (const l of want) {
+  if (lang === 'he') {
+    const he = posters.find((x) => x?.file_path && isHeIso(x.iso_639_1));
+    if (he) {
+      const url = img(he.file_path, size);
+      markHebrewPoster(url);
+      return url;
+    }
+  }
+  for (const l of ['en', null] as const) {
     const hit = posters.find((x) => (x.iso_639_1 ?? null) === l && x.file_path);
-    if (hit) return img(hit.file_path, 'w780');
+    if (hit) return img(hit.file_path, size);
   }
   const first = posters.find((x) => x?.file_path);
-  return first ? img(first.file_path, 'w780') : undefined;
+  return first ? img(first.file_path, size) : undefined;
+}
+
+function pickSeasonPoster(posters: any[] | undefined, lang: Lang): string | undefined {
+  return pickPoster(posters, lang, 'w780');
 }
 
 function pickSeasonBackdrop(backdrops: any[] | undefined, lang: Lang): string | undefined {
@@ -338,8 +899,6 @@ export interface TmdbSeasonEpisode extends Episode {
   enTitle?: string;
 }
 
-const HAS_HEB = /[\u0590-\u05FF]/;
-
 export async function tmdbSeasonDetailed(
   key: string,
   lang: Lang,
@@ -352,7 +911,7 @@ export async function tmdbSeasonDetailed(
   let enEps: any[] = [];
   if (lang === 'he') {
     const needsEn = !primEps.length || primEps.some(
-      (e) => !e?.name || isGenericEpisodeTitle(e.name) || !HAS_HEB.test(e.name) || !e.overview || !e.still_path,
+      (e) => !e?.name || isGenericEpisodeTitle(e.name) || !HAS_HEB.test(e.name) || !e.overview || hasCjk(e.overview) || !e.still_path,
     );
     if (needsEn) {
       const en = await req(`/tv/${tmdbId}/season/${season}`, key, { language: 'en-US' }).catch(() => null);
@@ -376,14 +935,18 @@ export async function tmdbSeasonDetailed(
     .map(([num, { he, en }]) => {
       const heTitle = he?.name || undefined;
       const enTitle = en?.name || undefined;
+      const picked = pickEpisodeTitle({ tmdbHe: heTitle, tmdbEn: enTitle, lang });
+      const title = hasCjk(picked) ? (cleanCjkText(picked, lang) || '') : picked;
+      const overview = (isReadableText(he?.overview, lang) ? he.overview.trim() : undefined)
+        || (isReadableText(en?.overview, 'en') ? en.overview.trim() : undefined);
       return {
         id: `${imdbId}:${season}:${num}`,
         season,
         episode: num,
-        title: pickEpisodeTitle({ tmdbHe: heTitle, tmdbEn: enTitle, lang }),
-        heTitle,
-        enTitle,
-        overview: he?.overview || en?.overview || undefined,
+        title,
+        heTitle: hasCjk(heTitle) ? undefined : heTitle,
+        enTitle: hasCjk(enTitle) ? cleanCjkText(enTitle, 'en') : enTitle,
+        overview,
         thumbnail: img(he?.still_path || en?.still_path, 'w500'),
         released: he?.air_date || en?.air_date || undefined,
       };
@@ -415,17 +978,125 @@ export async function tmdbSearch(key: string, lang: Lang, q: string): Promise<It
   return [...local, ...named, ...extra.slice(8)].map((r: any) => {
     const it = fromTmdb(r, r.media_type === 'tv' ? 'series' : 'movie');
     const en = r.english || englishName.get(r.media_type + r.id);
-    return en ? { ...it, searchName: en } : it;
+    if (en && isReadableText(en, 'en')) {
+      if (hasCjk(it.name)) it.name = en;
+      if (hasCjk(it.originalName)) it.originalName = en;
+      return { ...it, searchName: en };
+    }
+    return it;
   });
 }
 
 export async function tmdbRecommendations(key: string, lang: Lang, type: Kind, tmdbId: number): Promise<Item[]> {
   const j = await req(`/${tv(type)}/${tmdbId}/recommendations`, key, { language: tmdbLang(lang) });
-  return (j.results || []).filter((r: any) => r.poster_path).map((r: any) => fromTmdb(r, type));
+  const items = (j.results || []).filter((r: any) => r.poster_path).map((r: any) => fromTmdb(r, type));
+  if (lang === 'he' && items.some((it: Item) => hasCjk(it.name))) {
+    const enItems = await tmdbRecommendations(key, 'en', type, tmdbId).catch(() => [] as Item[]);
+    const enById = new Map(enItems.map((it) => [it.tmdbId, it]));
+    return items.map((it: Item) => {
+      const en = it.tmdbId ? enById.get(it.tmdbId) : undefined;
+      const name = hasCjk(it.name) && en && isReadableText(en.name, 'en') ? en.name : it.name;
+      const originalName = hasCjk(it.originalName) && en && isReadableText(en.name, 'en') ? en.name : it.originalName;
+      return name !== it.name || originalName !== it.originalName ? { ...it, name, originalName } : it;
+    });
+  }
+  return items;
 }
 
 /** A light localized copy of an item (name + poster) for history/list cards. */
 export async function tmdbLocalize(key: string, lang: Lang, type: Kind, tmdbId: number): Promise<Partial<Item>> {
   const d = await req(`/${tv(type)}/${tmdbId}`, key, { language: tmdbLang(lang) });
-  return { name: d.title || d.name, poster: img(d.poster_path, 'w342'), background: img(d.backdrop_path, 'w1280'), description: d.overview || undefined };
+  let name: string | undefined = d.title || d.name;
+  let description: string | undefined = isReadableText(d.overview, lang) ? d.overview : undefined;
+  if (hasCjk(name) || hasCjk(d.overview)) {
+    const en = await req(`/${tv(type)}/${tmdbId}`, key, {
+      language: 'en-US',
+      append_to_response: 'alternative_titles,translations',
+    }).catch(() => null);
+    name = pickReadableTitle({
+      primary: name,
+      en: en?.title || en?.name,
+      translations: en?.translations?.translations,
+      altTitles: en?.alternative_titles?.titles || en?.alternative_titles?.results,
+      lang,
+    }) || name;
+    if (!description && isReadableText(en?.overview, 'en')) description = en.overview.trim();
+  }
+  return { name, poster: img(d.poster_path, 'w342'), background: img(d.backdrop_path, 'w1280'), description };
+}
+
+// ---------- Hebrew poster + title lookup for non-TMDB cards (Discover / Spotlight / Addons / My List) ----------
+export interface TmdbHeCard {
+  poster?: string;
+  name?: string;
+}
+
+const heCardResolved = new Map<string, TmdbHeCard | null>();
+const heCardInflight = new Map<string, Promise<TmdbHeCard | null>>();
+const HE_CARD_MAX_CONCURRENCY = 6;
+let heCardActive = 0;
+const heCardQueue: (() => void)[] = [];
+
+function runHeCardQueued<T>(fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      heCardActive++;
+      fn().then(resolve, reject).finally(() => {
+        heCardActive--;
+        const next = heCardQueue.shift();
+        if (next) next();
+      });
+    };
+    if (heCardActive < HE_CARD_MAX_CONCURRENCY) start();
+    else heCardQueue.push(start);
+  });
+}
+
+function heCardKey(key: string, item: Pick<Item, 'id' | 'type' | 'imdbId' | 'tmdbId'>): string | null {
+  const imdbId = item.imdbId || (/^tt\d+$/.test(item.id) ? item.id : undefined);
+  if (imdbId) return `${key.slice(-6)}|${item.type}|${imdbId}`;
+  if (item.tmdbId) return `${key.slice(-6)}|${item.type}|tmdb:${item.tmdbId}`;
+  return null;
+}
+
+export function peekHebrewCard(key: string, item: Pick<Item, 'id' | 'type' | 'imdbId' | 'tmdbId'>): TmdbHeCard | null | undefined {
+  if (!key) return undefined;
+  const k = heCardKey(key, item);
+  return k ? heCardResolved.get(k) : undefined;
+}
+
+/**
+ * Looks up TMDB's Hebrew poster (and Hebrew title) for a card item in a single cached request.
+ * TMDB returns the he-IL poster_path whenever a Hebrew poster exists.
+ */
+export function tmdbHebrewCard(key: string, item: Pick<Item, 'id' | 'type' | 'imdbId' | 'tmdbId'>): Promise<TmdbHeCard | null> {
+  if (!key) return Promise.resolve(null);
+  const k = heCardKey(key, item);
+  if (!k) return Promise.resolve(null);
+  if (heCardResolved.has(k)) return Promise.resolve(heCardResolved.get(k)!);
+  const existing = heCardInflight.get(k);
+  if (existing) return existing;
+
+  const imdbId = item.imdbId || (/^tt\d+$/.test(item.id) ? item.id : undefined);
+  const p = runHeCardQueued<TmdbHeCard | null>(async () => {
+    try {
+      const hit = imdbId
+        ? await tmdbFindImdb(key, 'he', imdbId, item.type)
+        : item.tmdbId
+          ? await tmdbLocalize(key, 'he', item.type, item.tmdbId)
+          : null;
+      const res: TmdbHeCard | null = hit && (hit.poster || hit.name)
+        ? { poster: hit.poster, name: hit.name }
+        : null;
+      if (heCardResolved.size > 1500) heCardResolved.delete(heCardResolved.keys().next().value!);
+      heCardResolved.set(k, res);
+      return res;
+    } catch {
+      return null;
+    } finally {
+      heCardInflight.delete(k);
+    }
+  });
+  heCardInflight.set(k, p);
+  return p;
 }

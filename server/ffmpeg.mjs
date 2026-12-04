@@ -155,6 +155,29 @@ function parseFps(rate) {
   return Math.round(fps * 1000) / 1000;
 }
 
+function detectContainer(j) {
+  const fmt = String(j.format?.format_name || '').toLowerCase().trim();
+  const rawName = String(j.format?.filename || '');
+  let ext = '';
+  if (rawName) {
+    try {
+      const p = new URL(rawName).pathname;
+      const m = /\.([a-z0-9]{2,5})$/i.exec(p);
+      if (m) ext = m[1].toLowerCase();
+    } catch {
+      const m = /\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(rawName);
+      if (m) ext = m[1].toLowerCase();
+    }
+  }
+  if (ext === 'webm' || fmt === 'webm') return 'webm';
+  if (ext === 'mkv' || ext === 'mka') return 'mkv';
+  if (ext === 'mp4' || ext === 'm4v' || ext === 'mov') return 'mp4';
+  if (fmt.includes('matroska')) return 'mkv';
+  if (fmt.includes('mp4') || fmt.includes('mov')) return 'mp4';
+  if (ext) return ext;
+  return fmt || undefined;
+}
+
 /** Audio streams: `index` counts audio streams only (0 = first), the value /api/remux takes as `a`. */
 export function summarise(j) {
   const streams = j.streams || [];
@@ -179,7 +202,7 @@ export function summarise(j) {
     const o = { index: i };
     if (lang && lang !== 'und') o.lang = String(lang);
     if (title) o.title = String(title);
-    if (s.codec_name) o.codec = String(s.codec_name);
+    if (s.codec_name) o.codec = String(s.codec_name).toLowerCase();
     if (s.disposition?.default === 1) o.default = true;
     if (s.disposition?.comment === 1) o.commentary = true;
     return o;
@@ -191,6 +214,9 @@ export function summarise(j) {
     forced: !!s.disposition?.forced, hearing_impaired: !!s.disposition?.hearing_impaired,
   }));
   const out = { audio, subtitles };
+  const container = detectContainer(j);
+  if (container) out.container = container;
+  if (j.format?.format_name) out.format = String(j.format.format_name).toLowerCase();
   if (video) out.video = video;
   if (dur.length) out.duration = Math.max(...dur);
   return out;

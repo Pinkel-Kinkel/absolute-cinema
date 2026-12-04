@@ -6,21 +6,31 @@ const FLAGS: Record<string, string> = {
   '🇷🇺': 'ru', '🇮🇳': 'hi', '🇵🇹': 'pt', '🇧🇷': 'pt', '🇰🇷': 'ko', '🇨🇳': 'zh', '🇹🇼': 'zh', '🇹🇷': 'tr', '🇵🇱': 'pl',
   '🇺🇦': 'uk', '🇳🇱': 'nl', '🇸🇪': 'sv', '🇩🇰': 'da', '🇳🇴': 'no', '🇫🇮': 'fi', '🇬🇷': 'el', '🇭🇺': 'hu', '🇨🇿': 'cs',
   '🇷🇴': 'ro', '🇹🇭': 'th', '🇻🇳': 'vi', '🇮🇩': 'id', '🇦🇪': 'ar', '🇸🇦': 'ar', '🇮🇷': 'fa',
+  '🇪🇬': 'ar', '🇲🇦': 'ar', '🇩🇿': 'ar', '🇹🇳': 'ar', '🇮🇶': 'ar', '🇯🇴': 'ar', '🇱🇧': 'ar', '🇸🇾': 'ar', '🇰🇼': 'ar',
+  '🇶🇦': 'ar', '🇦🇷': 'es', '🇨🇴': 'es', '🇨🇱': 'es', '🇵🇪': 'es', '🇻🇪': 'es', '🇭🇰': 'zh', '🇵🇭': 'tl', '🇲🇾': 'ms',
+  '🇵🇰': 'ur', '🇧🇩': 'bn', '🇧🇬': 'bg', '🇷🇸': 'sr', '🇭🇷': 'hr', '🇸🇰': 'sk', '🇦🇺': 'en', '🇳🇿': 'en', '🇮🇪': 'en',
 };
 
 const WORDS: [RegExp, string][] = [
   [/\b(ita|italian|italiano)\b/i, 'it'],
-  [/\b(latino|castellano|spanish|español|esp)\b/i, 'es'],
+  [/\b(latino|castellano|spanish|español|esp|spa|lat)\b/i, 'es'],
+  [/\b(arabic|arab|ara|arabe)\b/i, 'ar'],
+  [/\b(hin|tamil|telugu|malayalam|kannada|bengali|punjabi|marathi)\b/i, 'hi'],
+  [/\b(persian|farsi)\b/i, 'fa'],
+  [/\b(chinese|mandarin|cantonese)\b/i, 'zh'],
+  [/\b(thai)\b/i, 'th'],
+  [/\b(vietnamese|viet)\b/i, 'vi'],
+  [/\b(indonesian|indo)\b/i, 'id'],
   [/\b(french|truefrench|vff|vfq|vf2|fra)\b/i, 'fr'],
   [/\b(german|deutsch|ger)\b/i, 'de'],
   [/\b(hindi)\b/i, 'hi'],
   [/\b(rus|russian)\b/i, 'ru'],
   [/\b(dublado|portuguese|pt-br)\b/i, 'pt'],
-  [/\b(korean)\b/i, 'ko'],
+  [/\b(korean|kor)\b/i, 'ko'],
   [/\b(japanese|jpn|jap)\b/i, 'ja'],
   [/\b(hebrew|heb)\b/i, 'he'],
   [/\b(polish|pl)\b/i, 'pl'],
-  [/\b(turkish)\b/i, 'tr'],
+  [/\b(turkish|türkçe|dublaj)\b/i, 'tr'],
   [/\b(ukr|ukrainian)\b/i, 'uk'],
 ];
 
@@ -39,7 +49,42 @@ export function parseQuality(text: string): { quality: number; label: string } {
  * such releases often still call themselves 1080p, so they are recognised by name and never picked first.
  */
 export function isCamRip(text: string): boolean {
-  return /\b(hd)?cam(rip)?\b|\bhq-?cam\b|\btele-?(sync|cine)\b|\b(hd)?ts(rip)?\b|\bhd-?tc\b|\btc\b|\b(dvd)?scr(eener)?\b|\bpdvd\b|\bhc\b|hard-?sub|korsub|cinema\s?city/i.test(text);
+  return /\b(hd)?cam(rip)?\b|\bhq-?cam\b|\btele-?(sync|cine)\b|\b(hd)?ts(rip)?\b|\bhd-?tc\b|\btc(-?rip)?\b|\b(dvd)?scr(eener)?\b|\bp(re)?-?dvd(rip)?\b|\bnew[\s._-]?source\b|\bs-?print\b|\bworkprint\b|\bhc\b|hard-?sub|korsub|cinema\s?city/i.test(text);
+}
+
+/**
+ * Subtitles in a foreign script burnt into the picture: Arabic-subbed copies (Arabic script in the name, 'AR-SUB',
+ * Egybest / Akwam / MyCima style site tags) and Chinese fansub copies ([CHS], 简体, 内嵌).
+ */
+const FOREIGN_SUB_RE = /[\u0600-\u06FF]|\b(arabic|ara?)[\s._-]?sub(bed|s|titled|titles)?\b|\bsub(bed|titled)?[\s._-]?(in[\s._-]?)?arabic\b|\b(egy-?best|akwam|my-?cima|cima-?club|cima4u|shahid4u|fasel-?hd|arab-?seed|egy-?dead|we-?cima|cima-?now|anime4up|wit-?anime|okanime|anime-?lek|movizland|tuk-?tuk)\b|\[(chs|cht|big5|gb)\]|简体|繁体|繁體|简繁|内嵌/i;
+export function isForeignHardSub(text: string): boolean {
+  return FOREIGN_SUB_RE.test(text);
+}
+
+/** Not the film itself: a trailer, sample, stage greeting, making-of… (a word that is part of the title is ignored). */
+const EXTRA_RE = /\b(trailers?|teasers?|sample|featurettes?|stage[\s._-]?greetings?|butai[\s._-]?aisatsu|premiere[\s._-]?event|press[\s._-]?conference|interviews?|making[\s._-]?of|behind[\s._-]?the[\s._-]?scenes|promo|ncop|nced|creditless)\b|舞台挨拶|予告/gi;
+export function isExtra(text: string, title = ''): boolean {
+  const own = title.toLowerCase();
+  return [...text.matchAll(EXTRA_RE)].some((m) => !own.includes(m[0].toLowerCase()));
+}
+
+/** Says where the copy came from: a streaming service or disc, never a cinema. */
+export function hasProperSource(text: string): boolean {
+  return /\b(web[\s._-]?(dl|rip)|web|blu-?ray|bd-?rip|br-?rip|bd-?remux|remux|bdmv|hdtv|dvd-?rip|amzn|nf|dsnp|hmax|atvp|hulu|pcok|itunes|cr)\b/i.test(text);
+}
+
+/** Seeders as addons write them: 👤 12, 👥 12, Seeders: 12, S:12. */
+export function parseSeeders(text: string): number | undefined {
+  const m = /👤\s*(\d+)/.exec(text) || /👥\s*(\d+)/.exec(text) || /\bseed(?:er)?s?\s*[:=]?\s*(\d+)/i.exec(text)
+    || /(?:^|[\s|•,(\[])S\s*:\s*(\d+)\b/.exec(text) || /\bpeers?\s*[:=]\s*(\d+)/i.exec(text);
+  return m ? Number(m[1]) : undefined;
+}
+
+/** A dub the viewer doesn't want: neither the original language nor English (Arabic, Hindi, Russian, Latino…). */
+export function hasUnwantedAudio(s: Pick<StreamInfo, 'audio' | 'audioLangs'>): boolean {
+  if (s.audio !== 'dub' || !s.audioLangs.length) return false;
+  // Hebrew is the viewer's own language: a plain dub, not a disqualifier
+  return !s.audioLangs.some((l) => l === 'en' || l === 'he');
 }
 
 export function parseSize(text: string): { bytes?: number; label?: string } {
@@ -71,17 +116,22 @@ export function parseStream(s: any, addonName: string, originalLang: string | un
   let audio: StreamInfo['audio'] = 'unknown';
   let audioLangs: string[] = [];
   if (isAnime) {
+    const foreign = langs.filter((l) => l !== 'ja' && l !== 'en');
     if (dual || multi) { audio = 'dual'; audioLangs = ['ja', 'en']; }
+    // an Arabic / Hindi / Latino… copy of an anime is not the Japanese original
+    else if (foreign.length && !langs.includes('ja') && !langs.includes('en')) { audio = 'dub'; audioLangs = foreign; }
     else if (dubWord || (langs.includes('en') && !langs.includes('ja'))) { audio = 'dub'; audioLangs = ['en']; }
     else { audio = 'original'; audioLangs = ['ja']; }
   } else {
     const orig = originalLang || 'en';
+    // 'Hindi English' / 'ENG + RUS' carries an English track too ('English subs' doesn't)
+    if (/\b(english|eng)\b(?![\s._-]*(sub|subs|subtitles?|subbed|cc)\b)/i.test(title + ' ' + (filename || '')) && !langs.includes('en')) langs.push('en');
     const foreign = langs.filter((l) => l !== orig && l !== 'en');
     if (multi || dual) { audio = multi ? 'multi' : 'dual'; audioLangs = [orig, ...foreign]; }
-    else if (foreign.length && !langs.includes(orig)) { audio = 'dub'; audioLangs = foreign; }
+    else if (foreign.length && !langs.includes(orig)) { audio = 'dub'; audioLangs = langs.includes('en') ? [...foreign, 'en'] : foreign; }
     else { audio = 'original'; audioLangs = [orig]; }
   }
-  const seeders = /👤\s*(\d+)/.exec(title)?.[1];
+  const seeders = parseSeeders(`${name}\n${title}`);
   const hdr = /\b(DV|dolby[\s.]?vision)\b/i.test(text) ? 'DV' : /\bHDR10\+?\b|\bHDR\b/i.test(text) ? 'HDR' : undefined;
   const codec = /\b(x265|h\.?265|hevc)\b/i.test(text) ? 'HEVC' : /\b(av1)\b/i.test(text) ? 'AV1' : /\b(x264|h\.?264|avc)\b/i.test(text) ? 'H.264' : undefined;
   const url: string | undefined = s.url;
@@ -102,30 +152,109 @@ export function parseStream(s: any, addonName: string, originalLang: string | un
     hdr,
     codec,
     notWebReady: !!s.behaviorHints?.notWebReady,
-    seeders: seeders ? Number(seeders) : undefined,
+    seeders,
     isHls: !!url && /\.m3u8(\?|$)/i.test(url),
     headers: s.behaviorHints?.proxyHeaders?.request,
   };
 }
 
-export interface Prefer { audio?: 'ja' | 'en'; quality?: number; hasFfmpeg?: boolean }
-
-const UNSUPPORTED_AUDIO_RE = /\b(e-?ac-?3|ec-?3|ddp\d*(?:\.\d)?|dd\+|dolby[\s._-]?digital[\s._-]?plus|ac-?3|dd5\.1|truehd|atmos|dts(?:[\s._-]?(?:hd|ma|x))?|mlp)\b/i;
-const BROWSER_AUDIO_RE = /\b(aac|opus|mp3|vorbis|flac)\b/i;
-
-/** Likely carries E-AC3 / AC3 / TrueHD / DTS audio that browsers cannot decode directly. */
-export function likelyUnsupportedAudio(s: Pick<StreamInfo, 'name' | 'title' | 'filename'>): boolean {
-  const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
-  return UNSUPPORTED_AUDIO_RE.test(text) && !BROWSER_AUDIO_RE.test(text);
+export interface Prefer {
+  audio?: 'ja' | 'en';
+  anime?: boolean;
+  quality?: number;
+  hasFfmpeg?: boolean;
+  /** first release (YYYY-MM-DD): a film still in cinemas has no proper digital copy yet */
+  releaseDate?: string;
+  /** the title's own name, so a film called 'The Interview' isn't taken for an extra */
+  title?: string;
+  now?: number;
 }
 
-const UNDECODABLE_CODECS = new Set(['eac3', 'ec-3', 'ac3', 'truehd', 'dts', 'dca', 'mlp']);
+/** Released less than ~60 days ago (or not yet): any copy without a WEB / Blu-ray tag is probably filmed in a cinema. */
+export function inCinemaWindow(releaseDate?: string, now = Date.now()): boolean {
+  if (!releaseDate) return false;
+  const t = Date.parse(releaseDate);
+  if (!Number.isFinite(t)) return false;
+  return (now - t) / 86_400_000 < 60;
+}
 
-/** True when an ffprobe audio codec name cannot be decoded natively by Chromium. */
-export function isUndecodableCodec(codec?: string): boolean {
+export interface AudioContainerHint {
+  container?: string;
+  format?: string;
+  url?: string;
+  filename?: string;
+}
+
+/** True when the stream container is WebM (not MKV/MP4), where Opus and Vorbis are browser-safe. */
+export function isWebmContainer(hint?: AudioContainerHint): boolean {
+  if (!hint) return false;
+  const cont = (hint.container || '').toLowerCase().trim();
+  if (cont === 'webm') return true;
+  if (cont && cont !== 'matroska,webm') return false;
+  const fmt = (hint.format || '').toLowerCase().trim();
+  const name = `${hint.filename || ''} ${hint.url || ''}`;
+  if (/\.(?:mkv|mka|mp4|m4v|mov|avi|ts|m2ts)(?:[?#\s]|$)/i.test(name)) return false;
+  if (fmt === 'webm') return true;
+  if (/\.webm(?:[?#\s]|$)/i.test(name)) return !fmt || fmt.includes('webm');
+  return false;
+}
+
+/**
+ * True when an ffprobe audio codec is safe for direct browser playback without remux:
+ * aac and mp3 anywhere; opus and vorbis only in WebM.
+ */
+export function isBrowserSafeAudio(codec?: string, container?: AudioContainerHint): boolean {
   if (!codec) return false;
   const c = codec.toLowerCase().trim();
-  return UNDECODABLE_CODECS.has(c) || c.startsWith('dts') || c.startsWith('pcm_bluray');
+  if (c === 'aac' || c === 'mp3') return true;
+  if (c === 'opus' || c === 'vorbis') return isWebmContainer(container);
+  return false;
+}
+
+/** True when an ffprobe audio codec name cannot be decoded reliably in direct browser playback. */
+export function isUndecodableCodec(codec?: string, container?: AudioContainerHint): boolean {
+  if (!codec) return false;
+  return !isBrowserSafeAudio(codec, container);
+}
+
+const UNSUPPORTED_AUDIO_RE = /(?:^|[^a-z0-9])(e-?ac-?3(?:[\s._-]*\d(?:\.\d)?)?|ec-?3|ddp(?:[\s._-]*\d(?:\.\d)?)?|dd\+(?:[\s._-]*\d(?:\.\d)?)?|dolby[\s._-]?digital(?:[\s._-]?plus)?|ac-?3(?:[\s._-]*\d(?:\.\d)?)?|dd[\s._-]?(?:5\.1|2\.0|7\.1)|truehd(?:[\s._-]*\d(?:\.\d)?)?|atmos|dts(?:[\s._:-]?(?:hd|ma|x|es))*(?:[\s._-]*\d(?:\.\d)?)?|mlp|flac(?:[\s._-]*\d(?:\.\d)?)?|l?pcm)(?=$|[^a-z0-9])/i;
+const SAFE_AUDIO_NAME_RE = /(?:^|[^a-z0-9])(aac(?:[\s._-]*(?:2\.0|5\.1|lc|he))?|mp3)(?=$|[^a-z0-9])/i;
+const WEBM_AUDIO_NAME_RE = /(?:^|[^a-z0-9])(opus|vorbis)(?=$|[^a-z0-9])/i;
+
+/** Stream name/filename explicitly mentions browser-safe audio (AAC, MP3, or Opus/Vorbis in WebM). */
+export function likelyCompatibleAudio(s: Pick<StreamInfo, 'name' | 'title' | 'filename' | 'url'>): boolean {
+  const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
+  if (SAFE_AUDIO_NAME_RE.test(text)) return true;
+  if (WEBM_AUDIO_NAME_RE.test(text) && isWebmContainer({ url: s.url, filename: s.filename || s.title })) return true;
+  return false;
+}
+
+/** Likely carries E-AC3 / AC3 / TrueHD / DTS / FLAC / PCM (or Opus/Vorbis outside WebM) that browsers cannot decode directly. */
+export function likelyUnsupportedAudio(s: Pick<StreamInfo, 'name' | 'title' | 'filename' | 'url'>): boolean {
+  if (likelyCompatibleAudio(s)) return false;
+  const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
+  if (UNSUPPORTED_AUDIO_RE.test(text)) return true;
+  if (WEBM_AUDIO_NAME_RE.test(text) && !isWebmContainer({ url: s.url, filename: s.filename || s.title })) return true;
+  return false;
+}
+
+const ENG_SUB_HINT_RE = /\b(eng(?:lish)?[\s._-]?subs?|en[\s._-]?subs?|esubs?|multi[\s._-]?subs?|msubs?|soft[\s._-]?subs?|subbed|subsplease|erai[\s._-]?raws|horriblesubs|judas|ember|asw|dkb|yameii|toonshub|varyg|golumpa|crunchyroll)\b/i;
+const RAW_ANIME_RE = /\b(ohys[\s._-]?raws|leopard[\s._-]?raws|zero[\s._-]?raws|raws?|unsubbed|no[\s._-]?subs?)\b/i;
+
+/** True when a stream's name/filename indicates English subtitles (for anime preference/failover). */
+export function likelyHasEnglishSubs(s: Pick<StreamInfo, 'name' | 'title' | 'filename' | 'audio' | 'audioLangs'>): boolean {
+  const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
+  if (isForeignHardSub(text)) return false;
+  if (ENG_SUB_HINT_RE.test(text)) return true;
+  if (s.audio === 'dual' && s.audioLangs.includes('en')) return true;
+  return false;
+}
+
+/** True when an anime stream's name explicitly marks it as an unsubbed RAW release. */
+export function isRawAnime(s: Pick<StreamInfo, 'name' | 'title' | 'filename'>): boolean {
+  const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
+  if (ENG_SUB_HINT_RE.test(text)) return false;
+  return RAW_ANIME_RE.test(text);
 }
 
 export type TranscodeCodecFamily = 'hevc' | 'av1';
@@ -253,7 +382,7 @@ export function qualityFit(q: number, target = 1080) {
 /** True when a stream is marked as cached on Real-Debrid ([RD⚡] or [RD+]). */
 export function isRdCached(s: Pick<StreamInfo, 'name' | 'title'>): boolean {
   const txt = `${s.name} ${s.title}`;
-  return txt.includes('[RD⚡]') || txt.includes('[RD+]');
+  return txt.includes('[RD⚡]') || txt.includes('[RD+]') || /⚡\s*real-?debrid/i.test(txt);
 }
 
 const DEBRID_PLACEHOLDER_URL_RE = /\/videos\/[^?#]*(?:downloading|failed|denied|limit)/i;
@@ -296,13 +425,27 @@ export function isDebridPlaceholder(opts: {
 export function streamScore(s: StreamInfo, prefer: Prefer = {}) {
   if (!s.url) return -1e9;
   let score = qualityFit(s.quality, prefer.quality || 1080);
+  const label = `${s.name} ${s.title} ${s.filename || ''}`;
   // a cinema-camera / screener / hard-subbed copy only plays when nothing proper exists
-  if (s.qualityLabel === 'CAM') score -= 5000;
+  const cam = s.qualityLabel === 'CAM';
+  if (cam) score -= 5000;
+  // Arabic / Chinese subtitles burnt into the picture, or a dub into a language that is neither original nor English
+  if (isForeignHardSub(label)) score -= 5000;
+  if (hasUnwantedAudio(s)) score -= 5000;
+  // a trailer / sample / stage greeting is not the film
+  if (isExtra(label, prefer.title)) score -= 6000;
+  // still in cinemas: an untagged copy is most likely a CAM that doesn't say so
+  if (!cam && inCinemaWindow(prefer.releaseDate, prefer.now) && !hasProperSource(label)) score -= 3000;
   // already cached on Real-Debrid: starts at once, where an uncached torrent may take minutes to fetch first
-  if (isRdCached(s)) score += 900;
+  const cached = isRdCached(s);
+  if (cached) score += 900;
+  // hardly anyone shares it: slow or dead (doesn't matter once cached); a widely shared proper copy is a safe bet
+  if (s.seeders !== undefined && !cached) {
+    if (s.seeders < 3) score -= 400;
+    else if (s.seeders >= 100 && !cam) score += 150;
+  }
   // HEVC (x265), and 10-bit above all, plays with dropped frames in Chromium on many PCs: an H.264 copy of the
   // same quality goes first, HEVC stays for when there is nothing else
-  const label = `${s.name} ${s.title} ${s.filename || ''}`;
   if (/\b(x265|hevc|h\.?265)\b/i.test(label)) score -= /10.?bit|hdr|main ?10/i.test(label) ? 450 : 300;
   // AV1 has no hardware decoding on most PCs, TVs and phones (a GTX 1060 included) and stutters or never starts;
   // MKV is only half supported by the browser engine: an H.264 MP4 of the same quality goes first
@@ -321,7 +464,14 @@ export function streamScore(s: StreamInfo, prefer: Prefer = {}) {
     if (s.audio === 'original' || s.audio === 'dual' || s.audio === 'multi') score += 800;
     if (s.audio === 'dub') score -= 800;
   }
-  if (!prefer.hasFfmpeg && likelyUnsupportedAudio(s)) score -= 500;
+  if (!prefer.hasFfmpeg) {
+    if (likelyUnsupportedAudio(s)) score -= 900;
+    else if (likelyCompatibleAudio(s)) score += 350;
+  }
+  if (prefer.anime) {
+    if (isRawAnime(s)) score -= 800;
+    else if (likelyHasEnglishSubs(s)) score += 200;
+  }
   if (s.codec === 'HEVC' || s.codec === 'AV1') score -= 400; // often not playable in a browser
   if (s.hdr === 'DV') score -= 300;
   if (s.notWebReady) score -= 150;
@@ -337,7 +487,13 @@ export function rankStreams(list: StreamInfo[], prefer: Prefer = {}) {
 
 /** The next source to try after one failed or loaded too slowly: same quality and audio first. */
 export function nextSource(current: StreamInfo, ranked: StreamInfo[], failed: string[], opts?: { preferCached?: boolean }) {
-  const ok = ranked.filter((s) => s.url && s.url !== current.url && !failed.includes(s.url));
+  const open = ranked.filter((s) => s.url && s.url !== current.url && !failed.includes(s.url));
+  // a foreign dub, a burnt-in Arabic subtitle or a trailer is never the next choice while a proper copy is left
+  const wrong = (s: StreamInfo) => {
+    const txt = `${s.name} ${s.title} ${s.filename || ''}`;
+    return hasUnwantedAudio(s) || isForeignHardSub(txt) || isExtra(txt);
+  };
+  const ok = open.some((s) => !wrong(s)) ? open.filter((s) => !wrong(s)) : open;
   const sameAudio = (s: StreamInfo) => s.audioLangs.join() === current.audioLangs.join();
   const pickFrom = (pool: StreamInfo[]) =>
     pool.find((s) => s.quality === current.quality && sameAudio(s))

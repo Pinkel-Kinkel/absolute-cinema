@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { getMeta, getRatings, searchTitles, seasonEpisodes } from '../api/meta';
+import { cleanCjkText, hasCjk, isHebrewPosterUrl, resolveDetailTitles, sanitizePeopleNames, selectDisplayLogo } from '../api/tmdb';
 import { markWatched, rate, rememberItem, setSeriesAudio, toggleMyList, useStore } from '../store';
 import { formatRuntime, genreLabel, useLang, useT } from '../i18n';
 import { releaseLabel } from '../lib/release';
@@ -225,21 +226,48 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const cur = spin || meta;
   const sInfo = !spin && activeSeason != null ? seasonInfo?.[activeSeason] : undefined;
   const sMeta = !spin && activeSeason != null ? meta.seasonMetas?.[activeSeason] : undefined;
-  const sName = !spin && seasonArt.name && seasonArt.name !== meta.name ? seasonArt.name : null;
-  const sSub = !spin && !sName ? seasonArt.subtitle || null : null;
-  const sOrig = sName && lang === 'he' && sInfo?.en && sInfo.en !== sName ? sInfo.en : null;
+  const {
+    title: displayTitle,
+    seasonName: sName,
+    seasonSub: sSub,
+    origLine,
+    searchTitle,
+  } = resolveDetailTitles({
+    readableName,
+    curName: cur.name,
+    curOriginalName: cur.originalName,
+    seasonArtName: seasonArt.name,
+    seasonArtSubtitle: seasonArt.subtitle,
+    seasonEnName: sInfo?.en,
+    isSpin: !!spin,
+    lang,
+  });
   const curImdb = cur.imdbId || (/^tt\d+$/.test(cur.id) ? cur.id : undefined);
-  const poster = seasonArt.poster || cur.poster || (curImdb ? `https://images.metahub.space/poster/medium/${curImdb}/img` : undefined);
+  const singleSeason = type === 'series' && !spin && activeSeason === 1 && (cur.seasons || []).filter((s) => s > 0).length <= 1;
+  const preferSeriesHePoster = lang === 'he' && singleSeason && isHebrewPosterUrl(cur.poster) && !isHebrewPosterUrl(seasonArt.poster);
+  const poster = (preferSeriesHePoster ? cur.poster : seasonArt.poster || cur.poster)
+    || (curImdb ? `https://images.metahub.space/poster/medium/${curImdb}/img` : undefined);
   // Selected season always uses a sharp landscape backdrop (TMDB backdrop or episode still, never a blurred poster)
   const backdrop = (activeSeason !== undefined
     ? (seasonArt.background || cur.background)
     : (seasonArt.background || cur.background || cur.poster))
     || (curImdb ? `https://images.metahub.space/background/large/${curImdb}/img` : undefined);
   const bgFromPoster = activeSeason === undefined && !!backdrop && !!poster && backdrop === poster;
-  // in Hebrew, logos that are not TMDB's Hebrew ones (metahub only has English logos) give way to the Hebrew name
-  const englishLogo = (u?: string) => !!u && !/tmdb\.org/.test(u);
-  const displayLogo = seasonArt.logo && !(lang === 'he' && /[֐-׿]/.test(cur.name) && englishLogo(seasonArt.logo)) ? seasonArt.logo : undefined;
-  const description = spin ? spin.description : (sName ? seasonText(sInfo, lang) || sMeta?.overview || meta.description : sMeta?.overview || seasonText(sInfo, lang) || meta.description);
+  // In Hebrew mode only a verified TMDB Hebrew logo is allowed; never show an English metahub/TVmaze logo over a Hebrew page
+  const displayLogo = selectDisplayLogo({ lang, hasTmdbKey: !!tmdbKey, metaLogo: seasonArt.logo });
+  const fallbackLogo = selectDisplayLogo({
+    lang,
+    hasTmdbKey: !!tmdbKey,
+    metaLogo: cur.logo && cur.logo !== displayLogo ? cur.logo : undefined,
+  });
+  const descCandidates = spin
+    ? [spin.description]
+    : sName
+      ? [seasonText(sInfo, lang), sMeta?.overview, meta.description]
+      : [sMeta?.overview, seasonText(sInfo, lang), meta.description];
+  const description = descCandidates.find((d) => d && !hasCjk(d)) || null;
+  const directors = sanitizePeopleNames(cur.director?.length ? cur.director : meta.director, lang);
+  const castNames = sanitizePeopleNames(cur.cast?.length ? cur.cast : meta.cast, lang);
   const year = (!spin && (sInfo?.year || sMeta?.year)) || cur.year;
   const isAnime = !!meta.anime;
   const hasTrailer = spin
@@ -301,24 +329,18 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 <Img
                   className="detail-logo"
                   src={displayLogo}
-                  fallbacks={[cur.logo !== displayLogo && !(lang === 'he' && englishLogo(cur.logo)) ? cur.logo : undefined]}
+                  fallbacks={[fallbackLogo]}
                   mediaType={type}
-                  alt={seasonArt.name || cur.name}
-                  fallback={<h1 className="detail-name" dir="auto">{seasonArt.name || readableName}</h1>}
+                  alt={displayTitle}
+                  fallback={<h1 className="detail-name" dir="auto">{displayTitle}</h1>}
                 />
               ) : (
-                <h1 className="detail-name" dir="auto">{seasonArt.name || readableName}</h1>
+                <h1 className="detail-name" dir="auto">{displayTitle}</h1>
               )}
-              {sName ? (
-                sOrig ? <div className="detail-orig" dir="auto">{sOrig}</div> : null
-              ) : (
-                <>
-                  {sSub ? <div className="detail-orig" dir="auto">{sSub}</div> : null}
-                  {cur.originalName && cur.originalName !== cur.name ? <div className="detail-orig" dir="auto">{cur.originalName}</div> : null}
-                </>
-              )}
+              {sSub ? <div className="detail-orig" dir="auto">{sSub}</div> : null}
+              {origLine ? <div className="detail-orig" dir="auto">{origLine}</div> : null}
             </div>
-            <RatingBadges r={spin ? spinRatings : ratings} match={match} matchLabel={t('match')} imdbId={cur.imdbId} title={cur.originalName || cur.name} type={type} />
+            <RatingBadges r={spin ? spinRatings : ratings} match={match} matchLabel={t('match')} imdbId={cur.imdbId} title={searchTitle} type={type} />
             <div className="detail-meta">
               {year ? <span>{year}</span> : null}
               {cur.certification ? <span className="cert">{cur.certification}</span> : null}
@@ -357,10 +379,10 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               ) : null}
               {type === 'movie' && fr && fr.collection.length >= 2 ? <FilmSeries fr={fr} current={meta.imdbId || id} className="fs-inline" /> : null}
             </div>
-            {(meta.director?.length || meta.cast?.length) ? (
+            {(directors.length || castNames.length) ? (
               <div className="people">
-                {meta.director?.length ? <div><b>{t('director')}:</b> <PeopleLinks names={meta.director.slice(0, 3)} /></div> : null}
-                {meta.cast?.length ? <div><b>{t('cast')}:</b> <PeopleLinks names={meta.cast.slice(0, 6)} /></div> : null}
+                {directors.length ? <div><b>{t('director')}:</b> <PeopleLinks names={directors.slice(0, 3)} /></div> : null}
+                {castNames.length ? <div><b>{t('cast')}:</b> <PeopleLinks names={castNames.slice(0, 6)} /></div> : null}
               </div>
             ) : null}
           </motion.div>
@@ -447,7 +469,10 @@ function SpinoffCard({ sp, resolved }: { sp: DetectedSpinoff; resolved?: Item | 
   const lang = useLang();
   const relItem = sp.related ? fToItem(sp.related, lang) : null;
   const item = resolved || relItem;
-  const displayName = item?.name || sp.name;
+  const rawName = item?.name || sp.name;
+  const displayName = !hasCjk(rawName)
+    ? rawName
+    : ((!hasCjk(sp.related?.en) && sp.related?.en) || (!hasCjk(sp.name) && sp.name) || cleanCjkText(rawName, lang) || rawName);
   const searchHref = '#/search?q=' + encodeURIComponent(sp.name);
   const primaryHref = item ? '#' + titleHref(item.type, item.id) : searchHref;
   const poster = item?.poster;
@@ -625,8 +650,8 @@ function Episodes({
                     {pct > 0.02 && !p?.finished ? <div className="card-progress"><span style={{ width: `${pct * 100}%` }} /></div> : null}
                   </button>
                   <div className="ep-side" style={{ minWidth: 0 }}>
-                    <div className="ep-title" dir="auto">{ep.title || `${t('episode')} ${ep.episode}`}</div>
-                    {ep.overview ? <div className="ep-over" dir="auto">{ep.overview}</div> : null}
+                    <div className="ep-title" dir="auto">{(ep.title && !hasCjk(ep.title) ? ep.title : cleanCjkText(ep.title, lang)) || `${t('episode')} ${ep.episode}`}</div>
+                    {ep.overview && !hasCjk(ep.overview) ? <div className="ep-over" dir="auto">{ep.overview}</div> : null}
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }} className="hide-sm">
                     {ep.released ? <span className="ep-date">{new Date(ep.released).toLocaleDateString(lang === 'he' ? 'he-IL' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' })}</span> : null}
@@ -696,10 +721,12 @@ function FilmSeries({ fr, current, className }: { fr: Franchise; current: string
             {fr.collection.map((f) => {
               const here = f.imdb === current;
               const next = fr.next?.imdb === f.imdb;
+              const rawFName = fItemName(f, lang);
+              const fName = !hasCjk(rawFName) ? rawFName : ((!hasCjk(f.en) && f.en) || cleanCjkText(rawFName, lang) || rawFName);
               return (
                 <a key={f.imdb} className={`fs-item ${here ? 'here' : ''}`} href={here ? undefined : '#' + titleHref('movie', f.imdb)} onClick={() => setOpen(false)}>
                   <Img src={`https://images.metahub.space/poster/small/${f.imdb}/img`} alt="" loading="lazy" fallback="" />
-                  <span className="fs-name" dir="auto">{fItemName(f, lang)}</span>
+                  <span className="fs-name" dir="auto">{fName}</span>
                   {here ? <span className="fs-tag"><IconCheck width={12} height={12} />{t('thisFilm')}</span> : next ? <span className="fs-tag next">{t('nextFilm')}</span> : <small>{f.year}</small>}
                 </a>
               );
