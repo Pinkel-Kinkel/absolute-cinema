@@ -46,6 +46,8 @@ export function SubtitleMenu(props: {
   searching?: boolean;
   autoTranslate?: AutoTranslateMenuProps;
   offset: number;
+  /** Offsets of the timing families detected for this subtitle (0 = as shown); more than one → offer a switch. */
+  timingOptions?: number[];
   setOffset: (fn: (o: number) => number) => void;
   size: number;
   setSize: (v: number) => void;
@@ -181,6 +183,14 @@ export function SubtitleMenu(props: {
                 <b>+0.25</b><small>{t('later')}</small>
               </button>
             </div>
+            {(props.timingOptions?.length || 0) > 1 ? (
+              <button className="btn btn-glass btn-sm" style={{ width: '100%', margin: '10px 0 4px' }} onClick={() => {
+                const opts = props.timingOptions!;
+                const i = opts.findIndex((o) => Math.abs(o - props.offset) < 0.3);
+                const next = opts[(i + 1) % opts.length];
+                props.setOffset(() => next);
+              }}>{t('subOtherTiming')} ({props.offset > 0 ? '+' : ''}{props.offset.toFixed(1)}s)</button>
+            ) : null}
             <div className="sm-foot">
               <span className="muted">G / H</span>
               {props.offset !== 0 ? <button className="person-link" onClick={() => props.setOffset(() => 0)}>{t('subReset')}</button> : null}

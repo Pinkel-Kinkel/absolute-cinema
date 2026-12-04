@@ -72,11 +72,14 @@ export function Hero({
   const [failedLogos, setFailedLogos] = useState<Record<string, true>>({});
   const [failedPosters, setFailedPosters] = useState<Record<string, true>>({});
   const list = useMemo(() => {
+    // the banner never features something that has not come out yet
+    const today = new Date().toISOString().slice(0, 10);
+    const out = (x: Item) => !x.released || x.released <= today;
     if (catalogs !== undefined) {
       if (!catalogs) return [];
-      return interleaveSpotlight(catalogs, SPOTLIGHT_PER_CATALOG, maxItems ?? SPOTLIGHT_MAX_ITEMS);
+      return interleaveSpotlight(catalogs.map((c) => c.filter(out)), SPOTLIGHT_PER_CATALOG, maxItems ?? SPOTLIGHT_MAX_ITEMS);
     }
-    return (items || []).filter((x) => x.background).slice(0, maxItems ?? MAX_FEATURED);
+    return (items || []).filter((x) => x.background && out(x)).slice(0, maxItems ?? MAX_FEATURED);
   }, [items, catalogs, maxItems]);
 
   useEffect(() => { setI(0); }, [items, catalogs]);

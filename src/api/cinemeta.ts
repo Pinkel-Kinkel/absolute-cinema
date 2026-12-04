@@ -32,6 +32,7 @@ export function fromCinemeta(m: any, type: Kind): Item {
     background: upgrade(m.background, 'background'),
     logo: m.logo,
     year: (m.releaseInfo || m.year || '').toString().slice(0, 4) || undefined,
+    released: m.released ? String(m.released).slice(0, 10) : undefined,
     description: m.description,
     genres,
     imdbRating: m.imdbRating ? parseFloat(m.imdbRating) : undefined,

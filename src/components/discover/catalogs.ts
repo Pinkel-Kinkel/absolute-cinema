@@ -208,6 +208,11 @@ export function catalogsForType(
   lang: Lang,
 ): DiscoverCatalog[] {
   const fromAddons = addonCatalogs[type] || [];
+  // Cinemeta (Stremio's default addon) floods the list with its generic popular/new/featured lists,
+  // which surface obscure titles; once another addon offers catalogs for this type, hide Cinemeta's.
+  const isCinemeta = (c: DiscoverCatalog) => /cinemeta/i.test(`${c.addonUrl || ''} ${c.sourceLabel || ''}`);
+  const own = fromAddons.filter((c) => !isCinemeta(c));
+  if (own.length > 0) return own;
   if (fromAddons.length > 0) return fromAddons;
   return builtinCatalogsFor(type, lang);
 }
@@ -476,6 +481,7 @@ function fromAddonMeta(m: any, cat: DiscoverCatalog): DiscoverItem {
     background,
     logo: fixTmdbImg(m.logo),
     year: parseYear(m.releaseInfo || m.year),
+    released: m.released ? String(m.released).slice(0, 10) : undefined,
     description: m.description,
     genres,
     imdbRating: parseRating(m.imdbRating),

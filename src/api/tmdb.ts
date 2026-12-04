@@ -475,6 +475,7 @@ export function fromTmdb(r: any, type: Kind): Item {
     poster: img(r.poster_path, 'w342'),
     background: img(r.backdrop_path, 'w1280'),
     year: date.slice(0, 4) || undefined,
+    released: date.slice(0, 10) || undefined,
     description: r.overview || undefined,
     genres: [...new Set(genres as string[])],
     tmdbRating: r.vote_average ? Math.round(r.vote_average * 10) / 10 : undefined,

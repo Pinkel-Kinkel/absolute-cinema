@@ -937,6 +937,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   }, [menu]);
 
   const [fs, setFs] = useState(false);
+  const [timingOptions, setTimingOptions] = useState<number[]>([0]);
   // Phones and TVs fill the whole screen by default (any screen shape); a double tap / the button shows the whole picture.
   const [fill, setFill] = useState(() => isPhoneDevice() || document.documentElement.classList.contains('tv'));
   const [flash, setFlash] = useState<'play' | 'pause' | null>(null);
@@ -968,7 +969,18 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     for (const tr of pool) {
       try { const c = await load(tr); if (c.length) cands.push({ cues: c, release: tr.score }); } catch { /* skip */ }
     }
-    return pickTimingShift(cues, cands);
+    const best = pickTimingShift(cues, cands);
+    // Every timing family found, relative to what will be on screen, for the 'other timing' button.
+    const applied = best ? best.offset : 0;
+    const fams = [0];
+    for (const c of cands) {
+      const a = align(cues, c.cues);
+      if (!a || a.confidence < 0.3 || a.matched < 25 || a.ratio !== 1) continue;
+      const rel = Math.round((a.offset - applied) * 100) / 100;
+      if (!fams.some((f) => Math.abs(f - rel) < 0.6)) fams.push(rel);
+    }
+    setTimingOptions(fams);
+    return best;
   };
   const scoredOnlineSubs = useMemo(
     () => (subTracks
@@ -3705,6 +3717,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                   }) : null}
 
                   <SubtitleMenu
+                    timingOptions={timingOptions}
                     tracks={allSubTracks}
                     selected={subSel}
                     choose={chooseSub}

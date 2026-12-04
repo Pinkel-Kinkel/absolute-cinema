@@ -26,6 +26,8 @@ export interface Item {
   country?: string;
   anime?: boolean;
   popularity?: number;
+  /** first release / first air date (YYYY-MM-DD) when the source gives one */
+  released?: string;
   heArticle?: string | null; // Hebrew Wikipedia article (no-key Hebrew mode)
 }
 
