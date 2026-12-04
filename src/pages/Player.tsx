@@ -2959,7 +2959,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       if (audioSyncKey.current !== key) return;
       const r = bestSpeechShift(samples, cuesRef.current, 25, timingOptionsRef.current.length > 1 ? timingOptionsRef.current : []);
       const es = samples.map((x) => x.e).sort((a, b) => a - b);
-      console.info('[audio-sync] samples ' + JSON.stringify(samples.map((x) => [+x.t.toFixed(2), +x.e.toFixed(5)])));
+      (window as any).__acAudioSamples = samples;
       console.info('[audio-sync] heard', samples.length, 'samples, energy median', es[es.length >> 1]?.toFixed(4), 'p90', es[Math.floor(es.length * 0.9)]?.toFixed(4), '->', JSON.stringify(r), JSON.stringify(lastSpeechDebug));
       if (!r || Math.abs(r.offset) < 0.3) return;
       setCues((c) => applyAlignment(c, { offset: r.offset, ratio: 1, matched: 0, confidence: 1 }));
