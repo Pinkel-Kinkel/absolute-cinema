@@ -83,16 +83,16 @@ function hasNestedArray(v: unknown, inArray = false): boolean {
 
 test('classifyStorageKey separates every user-data key from caches and device-local keys', () => {
   const mustSync = [
-    'marquee-state',
-    'marquee-watched-ranges',
-    'marquee-series-audio',
-    'marquee-sub-pos',
-    'marquee-vol',
-    'marquee-discover-v1',
-    'marquee-sync-tt0133093',
-    'marquee-sync-tt0944947:1:1',
-    'marquee-stremio-sync-meta',
-    'marquee-stremio-synced-likes',
+    'ac-state',
+    'ac-watched-ranges',
+    'ac-series-audio',
+    'ac-sub-pos',
+    'ac-vol',
+    'ac-discover-v1',
+    'ac-sync-tt0133093',
+    'ac-sync-tt0944947:1:1',
+    'ac-stremio-sync-meta',
+    'ac-stremio-synced-likes',
   ];
   for (const k of mustSync) {
     assert.equal(classifyStorageKey(k), 'sync', `expected ${k} to sync`);
@@ -100,27 +100,27 @@ test('classifyStorageKey separates every user-data key from caches and device-lo
   }
 
   const mustStayLocal = [
-    'marquee-core-he-cache',
-    'marquee-core-he-posters',
-    'marquee-core-franchise',
-    'marquee-core-seasons',
-    'marquee-core-ratings-cache',
-    'marquee-core-tmdb-imdb',
-    'marquee-core-state',
-    'marquee-index',
-    'marquee-recent-searches',
-    'marquee-bad-streams',
-    'marquee-stremio-remote-addons',
-    'marquee-stremio-welcome-dismissed',
-    'marquee-last-build',
-    'marquee-tv',
-    'marquee-torrent-progress',
-    'marquee-torrent-sources',
-    'marquee-recent-torrents',
-    'marquee-account-device-id',
-    'marquee-account-paired',
-    'marquee-account-ledger-v1',
-    'marquee-account-prompt-dismissed',
+    'ac-core-he-cache',
+    'ac-core-he-posters',
+    'ac-core-franchise',
+    'ac-core-seasons',
+    'ac-core-ratings-cache',
+    'ac-core-tmdb-imdb',
+    'ac-core-state',
+    'ac-index',
+    'ac-recent-searches',
+    'ac-bad-streams',
+    'ac-stremio-remote-addons',
+    'ac-stremio-welcome-dismissed',
+    'ac-last-build',
+    'ac-tv',
+    'ac-torrent-progress',
+    'ac-torrent-sources',
+    'ac-recent-torrents',
+    'ac-account-device-id',
+    'ac-account-paired',
+    'ac-account-ledger-v1',
+    'ac-account-prompt-dismissed',
     'he-cache',
     'ratings-cache',
     'firebase:authUser:abc',
@@ -439,7 +439,7 @@ test('pairing code helpers validate format, 10-minute expiry, and hosted QR URL'
 
   assert.equal(
     buildPairUrl('abc234'),
-    'https://pinkel-kinkel.github.io/marquee/#/pair?code=ABC234',
+    'https://pinkel-kinkel.github.io/absolute-cinema/#/pair?code=ABC234',
   );
 });
 
@@ -451,10 +451,10 @@ test('encodeQrMatrix produces a valid ISO/IEC 18004 QR matrix for the pairing UR
   assert.equal(ec.length, 10);
   assert.ok(ec.some((b) => b !== 0));
 
-  const url = buildPairUrl('K7M4XP'); // 58 bytes -> Version 4-M (33x33)
+  const url = buildPairUrl('K7M4XP'); // longer URL after the rename -> Version 5-M (37x37)
   const grid = encodeQrMatrix(url);
-  assert.equal(grid.length, 33);
-  assert.ok(grid.every((row) => row.length === 33));
+  assert.equal(grid.length, 37);
+  assert.ok(grid.every((row) => row.length === 37));
 
   // Verify 7x7 finder patterns at top-left, top-right, bottom-left
   const checkFinder = (top: number, left: number) => {
@@ -466,13 +466,13 @@ test('encodeQrMatrix produces a valid ISO/IEC 18004 QR matrix for the pairing UR
     }
   };
   checkFinder(0, 0);
-  checkFinder(0, 26);
-  checkFinder(26, 0);
+  checkFinder(0, 30);
+  checkFinder(30, 0);
 
-  // Dark module at (4*4 + 9 = 25, 8)
-  assert.equal(grid[25][8], true);
+  // Dark module at (4*5 + 9 = 29, 8)
+  assert.equal(grid[29][8], true);
   // Timing pattern alternation along row 6 / col 6
-  for (let i = 8; i < 25; i++) {
+  for (let i = 8; i < 29; i++) {
     assert.equal(grid[6][i], i % 2 === 0);
     assert.equal(grid[i][6], i % 2 === 0);
   }

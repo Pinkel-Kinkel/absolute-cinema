@@ -1,5 +1,5 @@
 {
-  "name": "marquee",
+  "name": "absolute-cinema",
   "private": true,
   "version": "1.0.0",
   "type": "module",
@@ -47,8 +47,8 @@
     "uint8-util": "2.2.5"
   },
   "build": {
-    "appId": "com.marquee.cinema",
-    "productName": "Marquee",
+    "appId": "app.cinema.desktop",
+    "productName": "Absolute Cinema",
     "directories": {
       "output": "release"
     },
@@ -58,23 +58,23 @@
       "src/core/**",
       "src/data/freeFilms.json",
       "electron/**",
-      "tools/marquee.ico",
+      "tools/absolute-cinema.ico",
       "!data/**",
       "!data"
     ],
     "asarUnpack": [
-      "tools/marquee.ico"
+      "tools/absolute-cinema.ico"
     ],
     "win": {
       "target": "nsis",
-      "icon": "tools/marquee.ico"
+      "icon": "tools/absolute-cinema.ico"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Marquee"
+      "shortcutName": "Absolute Cinema"
     }
   }
 }

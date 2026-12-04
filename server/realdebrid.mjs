@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 
 const RD_ORIGIN = 'https://api.real-debrid.com';
 const RD_API = `${RD_ORIGIN}/rest/1.0`;
-const UA = 'Marquee/1.0 (personal media app)';
+const UA = 'AbsoluteCinema/1.0 (personal media app)';
 const LINK_TTL = 60 * 60 * 1000; // 1 hour
 const INSTANT_TTL = 5 * 60 * 1000; // 5 minutes
 const POLL_TIMEOUT_MS = 25000;

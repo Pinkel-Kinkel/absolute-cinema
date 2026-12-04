@@ -112,9 +112,9 @@ export interface AccountSyncStatus {
 }
 
 const DEBOUNCE_MS = 1500;
-const LEDGER_KEY = 'marquee-account-ledger-v1';
-const VOL_KEY = 'marquee-vol';
-const SYNC_PREFIX = 'marquee-sync-';
+const LEDGER_KEY = 'ac-account-ledger-v1';
+const VOL_KEY = 'ac-vol';
+const SYNC_PREFIX = 'ac-sync-';
 
 interface LocalLedger {
   settingsFieldTimes: Record<string, number>;
@@ -305,7 +305,7 @@ function scanPlayerLocalKeys() {
     }
   } catch { /* ignore */ }
 
-  // Per-video subtitle offsets (marquee-sync-<videoId>)
+  // Per-video subtitle offsets (ac-sync-<videoId>)
   try {
     const curRaw = readLocalSubSyncRaw();
     let syncChanged = false;
@@ -1308,7 +1308,7 @@ function processRemoteSnapshot(
     }
   }
 
-  // 11) Volume (marquee-vol)
+  // 11) Volume (ac-vol)
   {
     const remDoc = docsMap.get('volume');
     if (considerDoc('volume', remDoc)) {
@@ -1332,7 +1332,7 @@ function processRemoteSnapshot(
     }
   }
 
-  // 12) Discover selection (marquee-discover-v1)
+  // 12) Discover selection (ac-discover-v1)
   {
     const remDoc = docsMap.get('discover');
     if (considerDoc('discover', remDoc)) {
@@ -1359,7 +1359,7 @@ function processRemoteSnapshot(
     }
   }
 
-  // 13) Per-video subtitle sync offsets (marquee-sync-*)
+  // 13) Per-video subtitle sync offsets (ac-sync-*)
   {
     const remDoc = docsMap.get('subSync');
     if (considerDoc('subSync', remDoc)) {

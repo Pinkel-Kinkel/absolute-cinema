@@ -13,7 +13,7 @@ import { bestMatches, similarity } from '../lib/fuzzy';
 import { navigate } from '../router';
 import { FOCUS_SEARCH_EVENT } from '../components/MobileTabs';
 
-const RECENT_KEY = 'marquee-recent-searches';
+const RECENT_KEY = 'ac-recent-searches';
 
 export function Search({ initial, autoFocus = false }: { initial: string; autoFocus?: boolean }) {
   const t = useT();

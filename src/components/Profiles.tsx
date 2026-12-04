@@ -7,8 +7,8 @@ import { IconCheck, IconPlus, IconTrash, IconX } from './Icons';
 import { navigate } from '../router';
 import './profileGate.css';
 
-export const PROFILE_CHOSEN_KEY = 'marquee-profile-chosen';
-export const ASK_PROFILE_LAUNCH_KEY = 'marquee-ask-profile-launch';
+export const PROFILE_CHOSEN_KEY = 'ac-profile-chosen';
+export const ASK_PROFILE_LAUNCH_KEY = 'ac-ask-profile-launch';
 
 const AVATAR_SWATCHES = ['#ff4d5a', '#ff6b26', '#f2a93b', '#27ae60', '#2f80ed', '#9b51e0', '#56ccf2', '#eb5757'];
 

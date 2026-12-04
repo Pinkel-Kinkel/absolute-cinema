@@ -905,7 +905,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [playing, setPlaying] = useState(false);
   const [waiting, setWaiting] = useState(true);
   const [dur, setDur] = useState(0);
-  const [volume, setVolume] = useState(() => Number(localStorage.getItem('marquee-vol') || 1));
+  const [volume, setVolume] = useState(() => Number(localStorage.getItem('ac-vol') || 1));
   const [muted, setMuted] = useState(false);
   const [rate, setRate] = useState(1);
   const rateRef = useRef(1);
@@ -962,9 +962,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   // this copy (see pickTimingShift); used for chosen subtitles and for the auto-translation source.
   const familyAlign = async (cues: Cue[], excludeId: string, load: (t: SubtitleTrack) => Promise<Cue[]>): Promise<Alignment | null> => {
     // The PC knows the true timing (it reads the copy's built-in subtitle) and stores the shift for
-    // this film + copy + subtitle file in the account (marquee-sync-* keys sync), so the phone/TV,
+    // this film + copy + subtitle file in the account (ac-sync-* keys sync), so the phone/TV,
     // which cannot read built-in subtitles, reuse it instead of guessing between timing families.
-    const shareKey = 'marquee-sync-' + `${videoId}|${currentReleaseId || ''}|${excludeId}`.replace(/[^A-Za-z0-9_|-]/g, '_');
+    const shareKey = 'ac-sync-' + `${videoId}|${currentReleaseId || ''}|${excludeId}`.replace(/[^A-Za-z0-9_|-]/g, '_');
     const shared = Number((() => { try { return localStorage.getItem(shareKey); } catch { return null; } })());
     const hasEmbedded = (allSubTracksRef.current || []).some((x) => x.embedded && !isSignsSub(x) && (x.lang === 'eng' || x.lang === 'heb'));
     if (!hasEmbedded && Number.isFinite(shared) && shared !== 0) {
@@ -3132,7 +3132,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const el = video.current;
     if (!el) return;
     el.volume = volume; el.muted = muted;
-    localStorage.setItem('marquee-vol', String(volume));
+    localStorage.setItem('ac-vol', String(volume));
   }, [volume, muted]);
   useEffect(() => { if (video.current) video.current.playbackRate = rate; }, [rate]);
 

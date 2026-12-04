@@ -1,6 +1,6 @@
 // Keeps the app's own files on the device so it opens instantly (and offline shows the last version).
 // Data (titles, subtitles, video) always comes from the network.
-const CACHE = 'marquee-shell-v1';
+const CACHE = 'ac-shell-v1';
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './index.html', './manifest.webmanifest', './icon-192.png'])).then(() => self.skipWaiting()));

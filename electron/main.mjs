@@ -1,4 +1,4 @@
-// Marquee Windows desktop wrapper (Electron 33).
+// Absolute Cinema Windows desktop wrapper (Electron 33).
 // Runs the existing Node server in-process (or reuses one already answering /api/ping) and opens
 // a secure, dark-themed BrowserWindow with AudioVideoTracks enabled for multi-audio playback.
 import http from 'node:http';
@@ -29,10 +29,10 @@ function getDataDir() {
 
 function resolveIconPath() {
   if (app.isPackaged) {
-    const unpacked = path.join(ROOT.replace(/app\.asar$/i, 'app.asar.unpacked'), 'tools', 'marquee.ico');
+    const unpacked = path.join(ROOT.replace(/app\.asar$/i, 'app.asar.unpacked'), 'tools', 'absolute-cinema.ico');
     if (fs.existsSync(unpacked)) return unpacked;
   }
-  const local = path.join(ROOT, 'tools', 'marquee.ico');
+  const local = path.join(ROOT, 'tools', 'absolute-cinema.ico');
   return fs.existsSync(local) ? local : undefined;
 }
 
@@ -100,12 +100,12 @@ function saveWindowState(filePath, state) {
   } catch { /* ignore */ }
 }
 
-async function isMarqueeRunning(port) {
+async function isAppRunning(port) {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/ping`, { signal: AbortSignal.timeout(1500) });
     if (!r.ok) return false;
     const j = await r.json();
-    return j?.app === 'marquee';
+    return j?.app === 'absolute-cinema';
   } catch {
     return false;
   }
@@ -122,7 +122,7 @@ function listenOn(server, port) {
 }
 
 async function ensureServer(dataDir) {
-  if (await isMarqueeRunning(DEFAULT_PORT)) {
+  if (await isAppRunning(DEFAULT_PORT)) {
     return { url: `http://127.0.0.1:${DEFAULT_PORT}`, server: null };
   }
 
@@ -133,7 +133,7 @@ async function ensureServer(dataDir) {
   }
 
   fs.mkdirSync(dataDir, { recursive: true });
-  process.env.MARQUEE_DATA = dataDir;
+  process.env.AC_DATA = dataDir;
   const { handler } = await import('../server/server.mjs');
   const server = http.createServer(handler);
 
@@ -142,7 +142,7 @@ async function ensureServer(dataDir) {
     return { url: `http://127.0.0.1:${port}`, server };
   } catch (err) {
     if (err?.code === 'EADDRINUSE') {
-      if (await isMarqueeRunning(DEFAULT_PORT)) {
+      if (await isAppRunning(DEFAULT_PORT)) {
         return { url: `http://127.0.0.1:${DEFAULT_PORT}`, server: null };
       }
       const port = await listenOn(server, 0);
@@ -173,7 +173,7 @@ function createWindow(url, dataDir) {
       nodeIntegration: false,
       sandbox: true,
       preload: path.join(__dirname, 'preload.cjs'),
-      additionalArguments: [`--marquee-version=${app.getVersion()}`],
+      additionalArguments: [`--ac-version=${app.getVersion()}`],
     },
   });
 
@@ -182,7 +182,7 @@ function createWindow(url, dataDir) {
   // (or "reopen" from the jump list) relaunches the app itself, not Electron's empty welcome window.
   if (process.platform === 'win32' && !app.isPackaged) {
     win.setAppDetails({
-      appId: 'com.marquee.cinema',
+      appId: 'app.cinema.desktop',
       relaunchCommand: `"${process.execPath}" "${ROOT}"`,
       relaunchDisplayName: readBrandTitle(dataDir),
       appIconPath: resolveIconPath() || '',
@@ -265,7 +265,7 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  if (process.platform === 'win32') app.setAppUserModelId('com.marquee.cinema');
+  if (process.platform === 'win32') app.setAppUserModelId('app.cinema.desktop');
 
   app.on('second-instance', () => {
     if (!mainWindow) return;

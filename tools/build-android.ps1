@@ -1,4 +1,4 @@
-﻿# Builds Marquee.apk (Android phones and Android TV) onto the Desktop.
+﻿# Builds Absolute Cinema.apk (Android phones and Android TV) onto the Desktop.
 # The first run downloads Java 17 (Adoptium) and the Android SDK (Google) into your user folder (android-tools)
 # (about 3 GB, no admin needed) and accepts the Android SDK licences on your behalf.
 $ErrorActionPreference = 'Stop'
@@ -42,7 +42,7 @@ npx cap sync android
 Set-Location "$app\android"
 .\gradlew.bat assembleDebug
 $apk = "$app\android\app\build\outputs\apk\debug\app-debug.apk"
-Copy-Item $apk "$([Environment]::GetFolderPath('Desktop'))\Marquee.apk" -Force
+Copy-Item $apk "$([Environment]::GetFolderPath('Desktop'))\Absolute Cinema.apk" -Force
 Write-Host ''
-Write-Host 'Done: Marquee.apk is on the Desktop.' -ForegroundColor Green
+Write-Host 'Done: Absolute Cinema.apk is on the Desktop.' -ForegroundColor Green
 Read-Host 'Press Enter to close'

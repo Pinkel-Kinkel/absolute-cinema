@@ -9,7 +9,7 @@ function updateManifestPlugin(): Plugin {
   let outDir = path.resolve(rootDir, 'dist');
 
   return {
-    name: 'marquee-update-manifest',
+    name: 'ac-update-manifest',
     apply: 'build',
     configResolved(cfg) {
       rootDir = cfg.root;

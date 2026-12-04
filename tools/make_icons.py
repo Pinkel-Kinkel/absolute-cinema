@@ -584,7 +584,7 @@ def main():
         (sz, get_icon(sz, shape='rounded', show_sprockets=(sz >= 24)))
         for sz in ico_sizes
     ]
-    write_file(os.path.join(ROOT, 'tools', 'marquee.ico'), encode_ico(ico_entries))
+    write_file(os.path.join(ROOT, 'tools', 'absolute-cinema.ico'), encode_ico(ico_entries))
 
     # 2. Android launcher icons (standard, round, adaptive foreground inside 66% safe zone)
     res = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'res')

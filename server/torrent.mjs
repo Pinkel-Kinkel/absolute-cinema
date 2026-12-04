@@ -11,7 +11,7 @@ import parseTorrent from 'parse-torrent';
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
 const FILMS = JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'data', 'freeFilms.json'), 'utf8'));
 const LIBRARY = new Map(FILMS.map((f) => [f.ia, f]));
-const STORE = path.join(os.tmpdir(), 'marquee-torrents');
+const STORE = path.join(os.tmpdir(), 'ac-torrents');
 const IDLE_MS = 10 * 60 * 1000;
 const VIDEO = /\.(mp4|m4v|webm|mkv|mov|avi|ts|m2ts)$/i;
 const MIME = { mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska', mov: 'video/quicktime', avi: 'video/x-msvideo', ts: 'video/mp2t', m2ts: 'video/mp2t' };
@@ -37,7 +37,7 @@ async function sourceFor(id) {
   const film = LIBRARY.get(id);
   if (film) {
     const src = film.torrent || `https://archive.org/download/${encodeURIComponent(id)}/${encodeURIComponent(id)}_archive.torrent`;
-    const r = await fetch(src, { headers: { 'User-Agent': 'Marquee/1.0' } });
+    const r = await fetch(src, { headers: { 'User-Agent': 'AbsoluteCinema/1.0' } });
     if (!r.ok) throw new Error('torrent file ' + r.status);
     return parseTorrent(new Uint8Array(await r.arrayBuffer()));
   }

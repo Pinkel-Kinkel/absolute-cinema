@@ -16,7 +16,7 @@ Absolute Cinema רצה גם כאפליקציית שולחן עבודה עצמא�
   `powershell -ExecutionPolicy Bypass -File tools/make-shortcut.ps1`
 - **בניית מתקין ל-Windows** (יוצר קובץ התקנה NSIS בתיקיית `release/` עם אפשרות בחירת תיקייה וקיצורי דרך לשולחן העבודה ולתפריט ההתחלה):
   `npm run dist:win`
-- **שמירת נתונים**: בהרצה מהפרויקט הנתונים נשארים בתיקיית `data/` שבפרויקט; בגרסה המותקנת הם נשמרים ב-`%APPDATA%\Marquee\data`.
+- **שמירת נתונים**: בהרצה מהפרויקט הנתונים נשארים בתיקיית `data/` שבפרויקט; בגרסה המותקנת הם נשמרים ב-`%APPDATA%\Absolute Cinema\data`.
 - **קיצורי מקלדת בחלון**: `F11` מסך מלא, `Ctrl+R` רענון (`F12` כלי פיתוח בהרצת פיתוח בלבד).
 - **ffmpeg**: נשאר מופעל אוטומטית מה-`PATH` (או דרך משתנה הסביבה `FFMPEG_PATH`) להמרת שמע AC3/DTS/MKV.
 
@@ -37,9 +37,9 @@ Absolute Cinema רצה גם כאפליקציית שולחן עבודה עצמא�
 - החלפת שפת שמע בתוך אותו קובץ עובדת בזרמי HLS. בקבצים רגילים, באנימה, ההחלפה בין יפנית לאנגלית עוברת למקור אחר באותה איכות.
 
 ## עדכונים
-האפליקציה מתעדכנת אוטומטית בכל דחיפה לענף `main` במאגר `Pinkel-Kinkel/marquee` (או בהפעלה ידנית דרך GitHub Actions):
+האפליקציה מתעדכנת אוטומטית בכל דחיפה לענף `main` במאגר `Pinkel-Kinkel/absolute-cinema` (או בהפעלה ידנית דרך GitHub Actions):
 
-1. **בנייה ופרסום אוטומטיים (`.github/workflows/pages.yml`)**: כל `push` ל-`main` מריץ `npm test` ו-`npx vite build`, יוצר את `dist/version.json` ו-`dist/files.json` (כולל חתימות SHA-256 לכל קובץ) ומפרסם ל-GitHub Pages בכתובת `https://pinkel-kinkel.github.io/marquee/` — ללא סודות וללא מפתחות חתימה ב-CI.
+1. **בנייה ופרסום אוטומטיים (`.github/workflows/pages.yml`)**: כל `push` ל-`main` מריץ `npm test` ו-`npx vite build`, יוצר את `dist/version.json` ו-`dist/files.json` (כולל חתימות SHA-256 לכל קובץ) ומפרסם ל-GitHub Pages בכתובת `https://pinkel-kinkel.github.io/absolute-cinema/` — ללא סודות וללא מפתחות חתימה ב-CI.
 2. **מחשב (PC)**: עם הפעלת השרת (`server/server.mjs`), מודול `server/update.mjs` בודק את `version.json` מול הגרסה המקומית. אם פורסמה בנייה חדשה יותר, הוא מוריד את הקבצים מ-`files.json` בלבד (ורק מאותו מקור), מאמת את חתימות ה-SHA-256 בתוך `dist.new/`, מחליף אטומית ל-`dist/`, ומעדכן את `/api/updated` כך שחלונות פתוחים מתרעננים פעם אחת ומציגים את ההודעה **"עודכן לגרסה חדשה"**.
 3. **טלפון ו-Android TV**: האפליקציה מוגדרת לטעון ישירות את הממשק מ-GitHub Pages (`server.url` ב-`capacitor.config.json`), כך שכל עדכון ב-`main` מופיע בפתיחה הבאה בלי להתקין APK מחדש (התקנת APK נדרשת רק בעדכון קוד נייטיב). אם אין חיבור לרשת, האפליקציה נופלת לממשק המוטמע ב-APK וחוזרת אוטומטית לממשק המקוון כשהחיבור חוזר.
 

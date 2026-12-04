@@ -30,7 +30,7 @@ export function onPartyMessage(fn: (m: PartyMsg, from: string) => void) { handle
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const newCode = () => Array.from({ length: 6 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
-const peerId = (code: string) => 'marquee-party-' + code.toUpperCase();
+const peerId = (code: string) => 'ac-party-' + code.toUpperCase();
 
 function peopleNow() { return [myName, ...conns.map((c) => names.get(c) || '…')]; }
 

@@ -7,9 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ALLOWED_ORIGIN = 'https://pinkel-kinkel.github.io';
-const ALLOWED_PREFIX = '/marquee/';
+const ALLOWED_PREFIX = '/absolute-cinema/';
 const BASE_URL = ALLOWED_ORIGIN + ALLOWED_PREFIX;
-const UA = 'Marquee-Updater/1.0';
+const UA = 'AbsoluteCinema-Updater/1.0';
 const MAX_FILES = 500;
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const CONCURRENCY = 6;
@@ -159,7 +159,7 @@ export function restoreInterruptedSwap(rootDir = DEFAULT_ROOT, distDir = DEFAULT
 }
 
 export async function checkForUpdates({ rootDir = DEFAULT_ROOT, distDir = DEFAULT_DIST } = {}) {
-  if (process.env.MARQUEE_NO_UPDATE === '1') return false;
+  if (process.env.AC_NO_UPDATE === '1') return false;
   const distNew = path.join(rootDir, 'dist.new');
   try {
     const verRes = await safeFetch('version.json', 10000);
@@ -203,7 +203,7 @@ export async function checkForUpdates({ rootDir = DEFAULT_ROOT, distDir = DEFAUL
 
 export function startAutoUpdate(opts) {
   try { restoreInterruptedSwap(opts?.rootDir, opts?.distDir); } catch { /* serve whatever exists */ }
-  if (started || process.env.MARQUEE_NO_UPDATE === '1') return;
+  if (started || process.env.AC_NO_UPDATE === '1') return;
   started = true;
   void checkForUpdates(opts);
 }

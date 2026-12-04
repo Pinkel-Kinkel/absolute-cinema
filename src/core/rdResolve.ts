@@ -5,7 +5,7 @@
 export const RD_ORIGIN = 'https://api.real-debrid.com';
 export const RD_API = `${RD_ORIGIN}/rest/1.0`;
 export const LAZY_RD_PREFIX = 'rd://resolve?';
-export const RD_CACHE_KEY = 'marquee-core-rd-cache';
+export const RD_CACHE_KEY = 'ac-core-rd-cache';
 export const RD_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours for confirmed cached hashes
 export const RD_UNCACHED_TTL_MS = 15 * 60 * 1000; // 15 minutes for confirmed uncached hashes
 export const RD_LINK_TTL_MS = 60 * 60 * 1000; // 1 hour in-memory direct link cache

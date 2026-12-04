@@ -283,14 +283,14 @@ test('release-matched subtitle scoring re-picks matching release group, source, 
   assert.equal(hasCueDurationMismatch(mkCues(6000), 10800), true, 'cues ending far too early');
 });
 
-test('manual subtitle sync offset stays scoped to the exact release and keeps marquee-sync numeric', () => {
+test('manual subtitle sync offset stays scoped to the exact release and keeps ac-sync numeric', () => {
   const vid = 'tt0993846';
   const relA = streamReleaseId(mk('[RD⚡] Torrentio\n1080p', 'Wolf.2013.1080p.BluRay.x265-RBG.mp4', 'https://rd/a'));
   const relB = streamReleaseId(mk('[RD⚡] Torrentio\n1080p', 'Wolf.2013.1080p.BluRay.x264-SPARKS.mkv', 'https://rd/b'));
   assert.notEqual(relA, relB);
 
   const savedA = writeSyncOffset(null, vid, relA, 2.25);
-  assert.equal(savedA.value, '2.25', 'marquee-sync-<videoId> stays a plain numeric string for accountSync');
+  assert.equal(savedA.value, '2.25', 'ac-sync-<videoId> stays a plain numeric string for accountSync');
   assert.equal(readSyncOffset(savedA.value, relA, savedA.metaRaw, vid), 2.25, 'restored for same release');
   assert.equal(readSyncOffset(savedA.value, relB, savedA.metaRaw, vid), 0, 'reset to 0 for different release');
 

@@ -1,4 +1,4 @@
-// Starts the Marquee server detached with no console window, logging to data/server.log.
+// Starts the Absolute Cinema server detached with no console window, logging to data/server.log.
 // If it is already running, does nothing. Then (with --open) opens the app in the browser.
 import { spawn, exec } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,7 +13,7 @@ async function alive() {
   try {
     const r = await fetch(`${URL}/api/ping`, { signal: AbortSignal.timeout(1500) });
     const j = await r.json();
-    return j.app === 'marquee';
+    return j.app === 'absolute-cinema';
   } catch { return false; }
 }
 

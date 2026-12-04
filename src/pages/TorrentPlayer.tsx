@@ -10,7 +10,7 @@ interface TFile { i: number; name: string; path: string; size: number; video: bo
 interface Opened { id: string; name: string; size: number; files: TFile[] }
 interface Recent { id: string; name: string; magnet?: string; torrentB64?: string; at: number }
 
-const RECENT_KEY = 'marquee-recent-torrents';
+const RECENT_KEY = 'ac-recent-torrents';
 const fmt = (b: number) => (b > 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GB` : `${Math.round(b / 1024 ** 2)} MB`);
 const loadRecent = (): Recent[] => { try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); } catch { return []; } };
 

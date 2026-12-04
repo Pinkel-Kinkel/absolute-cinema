@@ -116,13 +116,13 @@ export interface PairPreview {
 
 // ---------- local storage helpers (device-only keys) ----------
 
-const DEVICE_ID_KEY = 'marquee-account-device-id';
-const PAIRED_KEY = 'marquee-account-paired';
-const SIGNED_IN_AT_KEY = 'marquee-account-signed-in-at';
-const PENDING_PAIR_KEY = 'marquee-account-pending-pair';
-const PENDING_REDIRECT_PAIR_KEY = 'marquee-account-redirect-pair';
-const REDIRECT_IN_FLIGHT_KEY = 'marquee-account-redirect-in-flight';
-const AUTO_PAIR_TRIED_PREFIX = 'marquee-account-auto-pair-tried:';
+const DEVICE_ID_KEY = 'ac-account-device-id';
+const PAIRED_KEY = 'ac-account-paired';
+const SIGNED_IN_AT_KEY = 'ac-account-signed-in-at';
+const PENDING_PAIR_KEY = 'ac-account-pending-pair';
+const PENDING_REDIRECT_PAIR_KEY = 'ac-account-redirect-pair';
+const REDIRECT_IN_FLIGHT_KEY = 'ac-account-redirect-in-flight';
+const AUTO_PAIR_TRIED_PREFIX = 'ac-account-auto-pair-tried:';
 
 export const NATIVE_PICKER_WAIT_MS = 8000;
 export const NATIVE_PICKER_MIN_CANCEL_MS = 700;

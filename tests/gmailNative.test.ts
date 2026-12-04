@@ -67,7 +67,7 @@ test('resolveSignInUiCapabilities: phone shows ONLY Gmail (no code), TV shows Gm
     codeIsSecondary: true,
   });
 
-  // 4) TV mode in browser (marquee-tv=1 / ?tv) -> Gmail primary, code small secondary
+  // 4) TV mode in browser (ac-tv=1 / ?tv) -> Gmail primary, code small secondary
   const tvBrowser = resolveSignInUiCapabilities({
     isTv: true,
     isCapacitorNative: false,
@@ -294,7 +294,7 @@ test('runtime platform probes work with mocked Capacitor native phone and TV glo
     assert.equal(isNativeFirebaseAuthAvailable(), false);
 
     // Mock Android Phone Capacitor APK with FirebaseAuthentication plugin
-    g.location = { search: '', hostname: 'pinkel-kinkel.github.io', href: 'https://pinkel-kinkel.github.io/marquee/' };
+    g.location = { search: '', hostname: 'pinkel-kinkel.github.io', href: 'https://pinkel-kinkel.github.io/absolute-cinema/' };
     g.localStorage = makeStorage();
     setNavUa('Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36');
     g.window = {
@@ -314,8 +314,8 @@ test('runtime platform probes work with mocked Capacitor native phone and TV glo
     assert.equal(phoneCap.useNativeGoogle, true);
     assert.equal(phoneCap.showCodeOption, false);
 
-    // Mock Android TV via marquee-tv=1 in localStorage
-    g.localStorage = makeStorage({ 'marquee-tv': '1' });
+    // Mock Android TV via ac-tv=1 in localStorage
+    g.localStorage = makeStorage({ 'ac-tv': '1' });
     const tvCap = getSignInUiCapabilities();
     assert.equal(tvCap.surface, 'tv');
     assert.equal(tvCap.canGoogle, true);

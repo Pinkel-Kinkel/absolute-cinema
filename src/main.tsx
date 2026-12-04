@@ -1,3 +1,4 @@
+import './migrateStorage';
 import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import '@fontsource-variable/heebo';
@@ -14,7 +15,7 @@ startTvNav();
 
 // Android fallback: if loaded from the bundled assets while offline, switch to the hosted UI once reachable
 const HOSTED_ORIGIN = 'https://pinkel-kinkel.github.io';
-const HOSTED_URL = `${HOSTED_ORIGIN}/marquee/`;
+const HOSTED_URL = `${HOSTED_ORIGIN}/absolute-cinema/`;
 const isCapacitorBundle =
   location.origin === 'https://localhost' ||
   (Boolean((window as any).Capacitor?.isNativePlatform?.()) && location.origin !== HOSTED_ORIGIN);

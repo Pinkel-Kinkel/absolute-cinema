@@ -1290,7 +1290,7 @@ export function createBackend(ctx: Ctx) {
         case '/api/stremio-library': return i.method === 'POST' ? stremioLibrary(i) : json({ error: 'method' }, 405);
         case '/api/translate-subs': return translateSubs(q, i);
         case '/api/state': return state(i);
-        case '/api/ping': return json({ ok: true, app: 'marquee' });
+        case '/api/ping': return json({ ok: true, app: 'absolute-cinema' });
         default: return null;
       }
     },

@@ -90,7 +90,7 @@ interface RawManifest extends Manifest {
   catalogs?: AddonCatalogDef[];
 }
 
-const STORAGE_KEY = 'marquee-discover-v1';
+const STORAGE_KEY = 'ac-discover-v1';
 const TMDB_API = 'https://api.themoviedb.org/3';
 
 export const MOVIE_DISCOVER_GENRES = [

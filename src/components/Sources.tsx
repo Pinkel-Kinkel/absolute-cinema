@@ -145,14 +145,14 @@ export function SourcesSheet({ open, onClose, type, videoId, title, anime, origi
 export const sheetFrom = () => (document.documentElement.dir === 'rtl' ? '-100%' : '100%');
 
 export function rememberPick(videoId: string, s: StreamInfo) {
-  try { sessionStorage.setItem('marquee-pick', JSON.stringify({ videoId, s })); } catch { /* ignore */ }
+  try { sessionStorage.setItem('ac-pick', JSON.stringify({ videoId, s })); } catch { /* ignore */ }
 }
 export function takePick(videoId: string): StreamInfo | null {
   try {
-    const raw = sessionStorage.getItem('marquee-pick');
+    const raw = sessionStorage.getItem('ac-pick');
     if (!raw) return null;
     const j = JSON.parse(raw);
-    sessionStorage.removeItem('marquee-pick');
+    sessionStorage.removeItem('ac-pick');
     return j.videoId === videoId ? j.s : null;
   } catch { return null; }
 }

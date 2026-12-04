@@ -33,7 +33,7 @@ export function freeFilmStreams(videoId: string): StreamInfo[] {
   const out: StreamInfo[] = [];
   // the engine runs on the computer's server (like Stremio's streaming server)
   if (runMode === 'server') {
-    const s = parseStream({ name: `Marquee BitTorrent\n${q}`, title: `${f.title} (${f.year})\n💾 ${gb(f.size)}\n${f.torrent ? 'Official torrent' : 'Internet Archive torrent'}`, url: new URL(`./api/torrent/stream/${encodeURIComponent(f.ia)}`, location.href).href }, 'Marquee BitTorrent', 'en', false);
+    const s = parseStream({ name: `Absolute Cinema BitTorrent\n${q}`, title: `${f.title} (${f.year})\n💾 ${gb(f.size)}\n${f.torrent ? 'Official torrent' : 'Internet Archive torrent'}`, url: new URL(`./api/torrent/stream/${encodeURIComponent(f.ia)}`, location.href).href }, 'Absolute Cinema BitTorrent', 'en', false);
     out.push({ ...s, torrentId: f.ia });
   }
   out.push(parseStream({ name: `Internet Archive\n${q}`, title: `${f.title} (${f.year})\n💾 ${gb(f.size)}`, url: `https://archive.org/download/${encodeURIComponent(f.ia)}/${encodeURIComponent(f.mp4)}` }, 'Internet Archive', 'en', false));

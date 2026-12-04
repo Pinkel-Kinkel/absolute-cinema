@@ -3,7 +3,7 @@
 const TV_UA = /\b(Android TV|GoogleTV|Google TV|AFT\w*|BRAVIA|SmartTV|SMART-TV|Tizen|WebOS|HbbTV|Chromecast)\b/i;
 
 export function isTV() {
-  try { if (localStorage.getItem('marquee-tv') === '1') return true; } catch { /* ignore */ }
+  try { if (localStorage.getItem('ac-tv') === '1') return true; } catch { /* ignore */ }
   return TV_UA.test(navigator.userAgent) || new URLSearchParams(location.search).has('tv');
 }
 

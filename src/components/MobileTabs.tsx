@@ -8,7 +8,7 @@ import { Avatar } from './Profiles';
 import { IconCalendar, IconGear, IconHome, IconSearch, IconX } from './Icons';
 
 export const PHONE_MAX_WIDTH = 760;
-export const FOCUS_SEARCH_EVENT = 'marquee-focus-search';
+export const FOCUS_SEARCH_EVENT = 'ac-focus-search';
 
 export const PHONE_CATEGORIES = [
   { href: '/movies', key: 'movies' },

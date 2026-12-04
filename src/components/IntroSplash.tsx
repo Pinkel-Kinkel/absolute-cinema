@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
 import './intro.css';
 
-export const INTRO_SEEN_KEY = 'marquee-intro-seen';
+export const INTRO_SEEN_KEY = 'ac-intro-seen';
 export const INTRO_EXIT_START_MS = 1800; // ~2.2s total with 400ms fade
 export const INTRO_FADE_MS = 400;
 export const INTRO_MAX_MS = 2500; // hard ceiling across all devices

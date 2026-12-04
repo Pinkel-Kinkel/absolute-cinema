@@ -12,7 +12,7 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-namespace MarqueeDesktop
+namespace AbsoluteCinemaDesktop
 {
     internal static class NativeMethods
     {
@@ -96,8 +96,8 @@ namespace MarqueeDesktop
         public const string PingUrl = "http://127.0.0.1:7171/api/ping";
         public static readonly Color BgColor = Color.FromArgb(7, 7, 11);
 
-        private const string MutexName = "Local\\MarqueeDesktopSingleInstance";
-        private const string ShowMessageName = "MarqueeDesktop_BringToFront_Message";
+        private const string MutexName = "Local\\AbsoluteCinemaSingleInstance";
+        private const string ShowMessageName = "AbsoluteCinema_BringToFront_Message";
 
         public static uint ShowWindowMessage;
         private static Process startedNodeProcess;
@@ -213,14 +213,18 @@ namespace MarqueeDesktop
         public static string GetAppDataDir()
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return Path.Combine(local, "Marquee");
+            string dir = Path.Combine(local, "Absolute Cinema");
+            // the app's WebView profile used to live under the old project name: move it once
+            string old = Path.Combine(local, "Marquee");
+            try { if (!Directory.Exists(dir) && Directory.Exists(old)) Directory.Move(old, dir); } catch (Exception) { }
+            return dir;
         }
 
         public static Icon LoadAppIcon(string projectRoot)
         {
             try
             {
-                string iconPath = Path.Combine(projectRoot, "tools", "marquee.ico");
+                string iconPath = Path.Combine(projectRoot, "tools", "absolute-cinema.ico");
                 if (File.Exists(iconPath))
                 {
                     return new Icon(iconPath);
@@ -337,7 +341,7 @@ namespace MarqueeDesktop
                         using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
                         {
                             string body = reader.ReadToEnd();
-                            return body != null && body.IndexOf("marquee", StringComparison.OrdinalIgnoreCase) >= 0;
+                            return body != null && body.IndexOf("absolute-cinema", StringComparison.OrdinalIgnoreCase) >= 0;
                         }
                     }
                 }
@@ -621,7 +625,7 @@ namespace MarqueeDesktop
         public MainForm(Icon appIcon)
         {
             this.windowIniPath = Path.Combine(Program.GetAppDataDir(), "window.ini");
-            this.devMode = string.Equals(Environment.GetEnvironmentVariable("MARQUEE_DEV"), "1", StringComparison.Ordinal);
+            this.devMode = string.Equals(Environment.GetEnvironmentVariable("AC_DEV"), "1", StringComparison.Ordinal);
 
             this.Text = "Absolute Cinema";
             this.BackColor = Program.BgColor;

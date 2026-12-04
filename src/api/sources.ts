@@ -81,7 +81,7 @@ const nativeRdTransport: RdTransport = async (url, opts) => {
   const r = await CapacitorHttp.request({
     url,
     method: opts.method,
-    headers: { 'User-Agent': 'Marquee/1.0', ...opts.headers },
+    headers: { 'User-Agent': 'AbsoluteCinema/1.0', ...opts.headers },
     data: opts.body,
     responseType: 'text',
     disableRedirects: true,

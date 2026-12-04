@@ -55,7 +55,7 @@ export interface TranslateCuesOptions {
 
 // ---------- IndexedDB cache (phone / TV / web) ----------
 
-const IDB_NAME = 'marquee-sub-translations';
+const IDB_NAME = 'ac-sub-translations';
 const IDB_STORE = 'tracks';
 const IDB_MAX_ENTRIES = 60;
 const memoryFallbackCache = new Map<string, CachedTranslation>();

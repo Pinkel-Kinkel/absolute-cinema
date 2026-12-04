@@ -32,7 +32,7 @@ export function DataGroup() {
   const handleClearCache = () => {
     try {
       Object.keys(localStorage)
-        .filter((k) => k.startsWith('marquee-core-') || k === 'marquee-index')
+        .filter((k) => k.startsWith('ac-core-') || k === 'ac-index')
         .forEach((k) => localStorage.removeItem(k));
     } catch { /* ignore */ }
     toast(t('done'));

@@ -3,7 +3,7 @@
 export interface TorrentSource { magnet?: string; torrentB64?: string }
 export interface TorrentProgress { id: string; file: number; name: string; position: number; duration: number; at: number; source?: TorrentSource }
 
-const KEY = 'marquee-torrent-progress';
+const KEY = 'ac-torrent-progress';
 
 export function allProgress(): TorrentProgress[] {
   try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { return []; }
@@ -26,7 +26,7 @@ export function removeProgress(id: string, file: number) {
 }
 
 // the link / file each torrent came from, so it can be opened again later (the engine forgets after a restart)
-const SRC_KEY = 'marquee-torrent-sources';
+const SRC_KEY = 'ac-torrent-sources';
 export function rememberSource(id: string, s: TorrentSource) {
   try {
     const m = JSON.parse(localStorage.getItem(SRC_KEY) || '{}');

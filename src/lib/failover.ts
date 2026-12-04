@@ -255,15 +255,15 @@ export function streamKey(s: Pick<StreamInfo, 'infoHash' | 'filename' | 'sizeByt
   return 'u:' + (h >>> 0).toString(36);
 }
 
-const KEY = 'marquee-bad-streams';
+const KEY = 'ac-bad-streams';
 type BadMap = Record<string, { keys: string[]; at: number }>;
 
 function load(): BadMap {
   try {
     // dad22a4 also marked copies that were only slow to start; forget those marks once
-    if (localStorage.getItem('marquee-bad-streams-reset') !== '1') {
+    if (localStorage.getItem('ac-bad-streams-reset') !== '1') {
       localStorage.removeItem(KEY);
-      localStorage.setItem('marquee-bad-streams-reset', '1');
+      localStorage.setItem('ac-bad-streams-reset', '1');
     }
     return JSON.parse(localStorage.getItem(KEY) || '{}') || {};
   } catch { return {}; }
@@ -283,7 +283,7 @@ export function markBad(titleId: string, s: Pick<StreamInfo, 'infoHash' | 'filen
   try { localStorage.setItem(KEY, JSON.stringify(all)); } catch { /* full */ }
 }
 
-const GOOD_KEY = 'marquee-good-streams';
+const GOOD_KEY = 'ac-good-streams';
 /** The copy that actually played for this title (60 s+), tried first next time. */
 export function markGood(titleId: string, s: Pick<StreamInfo, 'infoHash' | 'filename' | 'sizeBytes' | 'url' | 'title'>) {
   try {
@@ -874,10 +874,10 @@ export function hasCueDurationMismatch(cues: Pick<Cue, 's' | 'e'>[], videoDurati
 }
 
 export function syncStorageKey(videoId: string): string {
-  return 'marquee-sync-' + videoId;
+  return 'ac-sync-' + videoId;
 }
 
-export const SYNC_RELEASE_META_KEY = 'marquee-subsync-rel';
+export const SYNC_RELEASE_META_KEY = 'ac-subsync-rel';
 
 interface StoredSyncEntry {
   release?: string;
@@ -887,8 +887,8 @@ interface StoredSyncEntry {
 }
 
 /**
- * Reads the user's saved manual subtitle sync offset from 'marquee-sync-<videoId>' paired with
- * per-release metadata ('marquee-subsync-rel'). Keeps the offset ONLY for the exact same release;
+ * Reads the user's saved manual subtitle sync offset from 'ac-sync-<videoId>' paired with
+ * per-release metadata ('ac-subsync-rel'). Keeps the offset ONLY for the exact same release;
  * returns 0 for any different or unverified release. Also tolerates JSON stored directly in raw.
  */
 export function readSyncOffset(
@@ -937,8 +937,8 @@ export function readSyncOffset(
 }
 
 /**
- * Produces both the plain numeric value for 'marquee-sync-<videoId>' (compatible with accountSync)
- * and the updated per-release metadata JSON for 'marquee-subsync-rel'.
+ * Produces both the plain numeric value for 'ac-sync-<videoId>' (compatible with accountSync)
+ * and the updated per-release metadata JSON for 'ac-subsync-rel'.
  */
 export function writeSyncOffset(
   prevMetaRaw: string | null | undefined,

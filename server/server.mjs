@@ -1,4 +1,4 @@
-// Marquee on the computer: serves the built app and answers /api/* with the shared core
+// Absolute Cinema on the computer: serves the built app and answers /api/* with the shared core
 // (src/core/backend.ts), the same code the Android app runs inside itself.
 import http from 'node:http';
 import fs from 'node:fs';
@@ -7,12 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { ffmpegRoute } from './ffmpeg.mjs';
 import { rdRoute } from './realdebrid.mjs';
 import { startAutoUpdate, updateRoute } from './update.mjs';
+import { downloadsRoute } from './downloads.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
-const DATA = process.env.MARQUEE_DATA || process.env.DATA_DIR || path.join(ROOT, 'data');
+const DATA = process.env.AC_DATA || process.env.DATA_DIR || path.join(ROOT, 'data');
 const PORT = Number(process.env.PORT || 7171);
-const UA = 'Marquee/1.0 (personal media app)';
+const UA = 'AbsoluteCinema/1.0 (personal media app)';
 
 // Node 22+ imports .ts directly; Electron 33 (Node 20) falls back to pre-transpiled electron/core/backend.mjs.
 async function loadCreateBackend() {
@@ -107,6 +108,7 @@ export async function handler(req, res) {
   if (ffmpegRoute(req, res, u)) return; // /api/probe, /api/remux, /api/ffmpeg, /api/subextract
   if (rdRoute(req, res, u, { getRdKey, readBody })) return; // /api/rd/*
   if (updateRoute(req, res, u)) return; // /api/updated
+  if (downloadsRoute(req, res, u, { dataDir: DATA, readBody })) return; // /api/downloads/*
   // the BitTorrent streaming engine (free-films library only); loaded the first time it is used
   if (u.pathname === '/api/torrent/add' && req.method === 'POST') {
     const engine = await import('./torrent.mjs');
@@ -136,5 +138,5 @@ export async function handler(req, res) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  http.createServer(handler).listen(PORT, '127.0.0.1', () => console.log(`Marquee running on http://localhost:${PORT}`));
+  http.createServer(handler).listen(PORT, '127.0.0.1', () => console.log(`Absolute Cinema running on http://localhost:${PORT}`));
 }

@@ -104,8 +104,8 @@ test('ProfilePicker reuses store profiles, supports ask-every-launch, session me
   assert.match(src, /export function shouldShowProfileGate\b/);
 
   // Session choice memory + ask every launch setting
-  assert.match(src, /PROFILE_CHOSEN_KEY = 'marquee-profile-chosen'/);
-  assert.match(src, /ASK_PROFILE_LAUNCH_KEY = 'marquee-ask-profile-launch'/);
+  assert.match(src, /PROFILE_CHOSEN_KEY = 'ac-profile-chosen'/);
+  assert.match(src, /ASK_PROFILE_LAUNCH_KEY = 'ac-ask-profile-launch'/);
   assert.match(src, /t\('whoIsWatching'\)/);
   assert.match(src, /t\('addProfile'\)/);
   assert.match(src, /t\('manageProfiles'\)/);

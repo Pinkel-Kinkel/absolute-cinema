@@ -1,4 +1,4 @@
-// Marquee proxy for the iPhone web app (a Cloudflare Worker, free plan).
+// Absolute Cinema proxy for the iPhone web app (a Cloudflare Worker, free plan).
 // iPhone's Safari blocks requests to sites that don't allow them (CORS); the Android app and the
 // computer don't need this. It only forwards GET/POST to http(s) URLs and adds CORS headers.
 //
@@ -17,7 +17,7 @@ export default {
     let u;
     try { u = new URL(target); } catch { return new Response('bad url', { status: 400, headers: cors }); }
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return new Response('bad url', { status: 400, headers: cors });
-    const headers = { 'User-Agent': 'Marquee/1.0' };
+    const headers = { 'User-Agent': 'AbsoluteCinema/1.0' };
     for (const [k, v] of req.headers) if (k.startsWith('x-fwd-')) headers[k.slice(6)] = v;
     const r = await fetch(u.toString(), { method: req.method, headers, body: req.method === 'POST' ? await req.text() : undefined, redirect: 'follow' });
     const out = new Headers(cors);

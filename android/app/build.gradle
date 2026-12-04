@@ -1,7 +1,7 @@
 apply plugin: 'com.android.application'
 
 android {
-    namespace "app.marquee.player"
+    namespace "app.cinema.player"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
         applicationId "app.cinema.player"

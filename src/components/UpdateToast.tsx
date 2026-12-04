@@ -3,8 +3,8 @@ import { runMode } from '../api/backendClient';
 import { getState } from '../store';
 import { toast } from './ui';
 
-const LAST_BUILD_KEY = 'marquee-last-build';
-const RELOADED_BUILD_KEY = 'marquee-reloaded-build';
+const LAST_BUILD_KEY = 'ac-last-build';
+const RELOADED_BUILD_KEY = 'ac-reloaded-build';
 
 interface VersionInfo {
   version?: string;

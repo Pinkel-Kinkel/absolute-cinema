@@ -14,7 +14,7 @@ import { BrowserSignInWait, GoogleLogo, PairingCodeBox } from './AccountSection'
 import { IconX } from './Icons';
 import { toast } from './ui';
 
-const PROMPT_DISMISSED_KEY = 'marquee-account-prompt-dismissed';
+const PROMPT_DISMISSED_KEY = 'ac-account-prompt-dismissed';
 
 /**
  * First-run account sign-in prompt on Android phone & Android TV.

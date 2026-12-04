@@ -54,7 +54,7 @@ let serverLoaded = false;
 
 function load(): AppState {
   try {
-    const raw = localStorage.getItem('marquee-state');
+    const raw = localStorage.getItem('ac-state');
     if (raw) return merge(JSON.parse(raw));
   } catch { /* ignore */ }
   return structuredClone(defaults);
@@ -102,7 +102,7 @@ let localDirty = false;
 let localIdleId = 0;
 function writeLocal() {
   localDirty = false;
-  try { localStorage.setItem('marquee-state', JSON.stringify(state)); } catch { /* full */ }
+  try { localStorage.setItem('ac-state', JSON.stringify(state)); } catch { /* full */ }
 }
 function flush() {
   if (localDirty) writeLocal();
@@ -288,7 +288,7 @@ export function isWatchFinished(args: {
 
 // Per-video played ranges merged across sessions so multi-session watches still finish accurately
 // without counting seek-only peeks.
-const RANGES_KEY = 'marquee-watched-ranges';
+const RANGES_KEY = 'ac-watched-ranges';
 let watchedRangesMap: Record<string, Array<[number, number]>> = (() => {
   try { return JSON.parse(localStorage.getItem(RANGES_KEY) || '{}') || {}; } catch { return {}; }
 })();
@@ -412,7 +412,7 @@ export function removeLogEntry(entry: WatchLogEntry) {
 
 // ---------- "did you mean" index: this browser only, not part of the saved state ----------
 let searchIndex: IndexEntry[] = (() => {
-  try { return JSON.parse(localStorage.getItem('marquee-index') || '[]'); } catch { return []; }
+  try { return JSON.parse(localStorage.getItem('ac-index') || '[]'); } catch { return []; }
 })();
 let indexTimer: ReturnType<typeof setTimeout> | undefined;
 export function getSearchIndex() { return searchIndex; }
@@ -432,12 +432,12 @@ export function addToSearchIndex(items: Item[]) {
   searchIndex = arr.slice(Math.max(0, arr.length - 8000));
   clearTimeout(indexTimer);
   indexTimer = setTimeout(() => {
-    try { localStorage.setItem('marquee-index', JSON.stringify(searchIndex)); } catch { /* full */ }
+    try { localStorage.setItem('ac-index', JSON.stringify(searchIndex)); } catch { /* full */ }
   }, 2000);
 }
 
 // ---------- per-series choices (audio, and anime subtitles for each audio) ----------
-const SERIES_AUDIO_KEY = 'marquee-series-audio';
+const SERIES_AUDIO_KEY = 'ac-series-audio';
 let seriesAudioMap: Record<string, string> = (() => {
   try { return JSON.parse(localStorage.getItem(SERIES_AUDIO_KEY) || '{}') || {}; } catch { return {}; }
 })();
@@ -481,7 +481,7 @@ export function seriesAudio(seriesId: string): AudioLang {
 }
 
 // ---------- global subtitle vertical position (% from bottom, 2..30, default 8) ----------
-const SUB_POS_KEY = 'marquee-sub-pos';
+const SUB_POS_KEY = 'ac-sub-pos';
 let subPos: number = (() => {
   try {
     const raw = localStorage.getItem(SUB_POS_KEY);

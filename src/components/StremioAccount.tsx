@@ -13,7 +13,7 @@ import {
 import { Img, toast } from './ui';
 import './stremio-account.css';
 
-const WELCOME_DISMISSED_KEY = 'marquee-stremio-welcome-dismissed';
+const WELCOME_DISMISSED_KEY = 'ac-stremio-welcome-dismissed';
 
 function StremioIcon() {
   return (

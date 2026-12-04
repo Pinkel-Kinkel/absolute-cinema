@@ -185,7 +185,7 @@ function itemSnapshot(item: Item): Item {
   return { id, type, name, originalName, poster, background, year, genres, imdbRating, imdbId, tmdbId, cast: cast?.slice(0, 6), director, country, anime, logo, heArticle };
 }
 
-function remoteItemToMarqueeItem(raw: StremioLibraryItem, existing?: Item): Item {
+function remoteItemToAppItem(raw: StremioLibraryItem, existing?: Item): Item {
   const id = raw._id;
   const kind: Kind = raw.type === 'series' ? 'series' : 'movie';
   const remotePoster = typeof raw.poster === 'string' && /^https?:\/\//.test(raw.poster)
@@ -248,7 +248,7 @@ export interface MergeLibraryResult {
 }
 
 /**
- * Merges Stremio datastoreGet library items into local Marquee state.
+ * Merges Stremio datastoreGet library items into local Absolute Cinema state.
  * Conflict resolution: newer _mtime wins for My List membership and watch progress.
  */
 export function mergeStremioLibrary(input: MergeLibraryInput, remoteRaw: any[]): MergeLibraryResult {
@@ -304,7 +304,7 @@ export function mergeStremioLibrary(input: MergeLibraryInput, remoteRaw: any[]):
     const existingItem = items[existingListKey || existingHistKey || id]
       || (existingListKey ? myListMap.get(existingListKey) : undefined)
       || (existingHistKey ? history[existingHistKey]?.item : undefined);
-    const mergedItem = remoteItemToMarqueeItem(rem, existingItem);
+    const mergedItem = remoteItemToAppItem(rem, existingItem);
     const storeKey = existingListKey || existingHistKey || id;
     items[storeKey] = mergedItem;
 
@@ -441,7 +441,7 @@ export function mergeStremioLibrary(input: MergeLibraryInput, remoteRaw: any[]):
   };
 }
 
-/** Builds a Stremio datastorePut libraryItem payload from local Marquee state. */
+/** Builds a Stremio datastorePut libraryItem payload from local Absolute Cinema state. */
 export function buildStremioLibraryItem(args: {
   item: Item;
   inMyList: boolean;
@@ -541,9 +541,9 @@ export function mergeStremioLikes(
 }
 
 // ---------- local sync metadata persistence ----------
-const SYNC_META_KEY = 'marquee-stremio-sync-meta';
-const SYNC_LIKES_KEY = 'marquee-stremio-synced-likes';
-const REMOTE_ADDONS_KEY = 'marquee-stremio-remote-addons';
+const SYNC_META_KEY = 'ac-stremio-sync-meta';
+const SYNC_LIKES_KEY = 'ac-stremio-synced-likes';
+const REMOTE_ADDONS_KEY = 'ac-stremio-remote-addons';
 
 function readJsonStorage<T>(key: string, fallback: T): T {
   if (typeof localStorage === 'undefined') return fallback;

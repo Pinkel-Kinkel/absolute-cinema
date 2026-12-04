@@ -33,7 +33,7 @@ async function nativeFetch(url: string, init: { method?: string; headers?: Recor
   const r = await CapacitorHttp.request({
     url,
     method: init.method || 'GET',
-    headers: { 'User-Agent': 'Marquee/1.0', ...(init.headers || {}) },
+    headers: { 'User-Agent': 'AbsoluteCinema/1.0', ...(init.headers || {}) },
     data: init.body,
     responseType: 'arraybuffer',
     connectTimeout: ms,
@@ -66,8 +66,8 @@ let local: ReturnType<typeof createBackend> | null = null;
 function localBackend() {
   return (local ??= createBackend({
     fetch: native ? nativeFetch : proxyFetch,
-    load: async (name) => { try { return JSON.parse(localStorage.getItem('marquee-core-' + name) || 'null'); } catch { return null; } },
-    save: (name, value) => { try { localStorage.setItem('marquee-core-' + name, JSON.stringify(value)); } catch { /* storage full: cache only */ } },
+    load: async (name) => { try { return JSON.parse(localStorage.getItem('ac-core-' + name) || 'null'); } catch { return null; } },
+    save: (name, value) => { try { localStorage.setItem('ac-core-' + name, JSON.stringify(value)); } catch { /* storage full: cache only */ } },
   }));
 }
 

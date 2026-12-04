@@ -47,7 +47,7 @@ export function qualityGateDecision<T extends Source>(sources: T[], title = '', 
 }
 
 export interface QualityGateCache { blocked: boolean; reason: QualityGateReason | null; checkedAt: number }
-const PREFIX = 'marquee-quality-gate:';
+const PREFIX = 'ac-quality-gate:';
 const TTL = 24 * 60 * 60 * 1000;
 export function cacheQualityGate(type: string, videoId: string, decision: Pick<QualityGateCache, 'blocked' | 'reason'>) {
   try { localStorage.setItem(PREFIX + type + ':' + videoId, JSON.stringify({ blocked: decision.blocked, reason: decision.reason, checkedAt: Date.now() })); } catch { /* storage unavailable */ }

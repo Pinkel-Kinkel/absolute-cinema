@@ -108,7 +108,7 @@ export interface Settings {
   subColor: 'white' | 'yellow';
   subBackground: number; // 0 .. 0.9 opacity behind subtitle lines
   reduceMotion: boolean;
-  appName: string; // shown in the top bar and the tab title ('' = Marquee)
+  appName: string; // shown in the top bar and the tab title ('' = Absolute Cinema)
   appLogo: string; // data: URL of an uploaded image ('' = the ▶ mark)
   appNameColor: 'gradient' | 'white' | 'accent' | 'gold';
   appNameFont: 'sans' | 'serif' | 'mono';

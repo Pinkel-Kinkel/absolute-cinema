@@ -28,26 +28,26 @@ export interface StorageKeySpec {
 /** Complete classification of every localStorage key used across src/. */
 export const STORAGE_KEY_REGISTRY: readonly StorageKeySpec[] = [
   // Synced user data
-  { key: 'marquee-state', category: 'sync', docKey: 'settings+collections', reason: 'Main AppState (settings, addons, keys, RD key, profiles, list, history, diary, ratings, items, seriesPrefs)' },
-  { key: 'marquee-watched-ranges', category: 'sync', docKey: 'watchedRanges', reason: 'Multi-session played intervals per video' },
-  { key: 'marquee-series-audio', category: 'sync', docKey: 'seriesPrefs', reason: 'Per-series chosen audio language' },
-  { key: 'marquee-sub-pos', category: 'sync', docKey: 'subPos', reason: 'Global subtitle vertical position' },
-  { key: 'marquee-vol', category: 'sync', docKey: 'volume', reason: 'Player volume preference' },
-  { key: 'marquee-discover-v1', category: 'sync', docKey: 'discover', reason: 'Discover catalog/type/genre/year selection' },
-  { key: 'marquee-stremio-sync-meta', category: 'sync', docKey: 'stremioMeta', reason: 'Stremio two-way sync item timestamps' },
-  { key: 'marquee-stremio-synced-likes', category: 'sync', docKey: 'stremioMeta', reason: 'Stremio synced likes baseline' },
+  { key: 'ac-state', category: 'sync', docKey: 'settings+collections', reason: 'Main AppState (settings, addons, keys, RD key, profiles, list, history, diary, ratings, items, seriesPrefs)' },
+  { key: 'ac-watched-ranges', category: 'sync', docKey: 'watchedRanges', reason: 'Multi-session played intervals per video' },
+  { key: 'ac-series-audio', category: 'sync', docKey: 'seriesPrefs', reason: 'Per-series chosen audio language' },
+  { key: 'ac-sub-pos', category: 'sync', docKey: 'subPos', reason: 'Global subtitle vertical position' },
+  { key: 'ac-vol', category: 'sync', docKey: 'volume', reason: 'Player volume preference' },
+  { key: 'ac-discover-v1', category: 'sync', docKey: 'discover', reason: 'Discover catalog/type/genre/year selection' },
+  { key: 'ac-stremio-sync-meta', category: 'sync', docKey: 'stremioMeta', reason: 'Stremio two-way sync item timestamps' },
+  { key: 'ac-stremio-synced-likes', category: 'sync', docKey: 'stremioMeta', reason: 'Stremio synced likes baseline' },
 
   // Local caches & device-only state (never synced)
-  { key: 'marquee-index', category: 'local', reason: 'Fuzzy search index cache (rebuilt locally)' },
-  { key: 'marquee-recent-searches', category: 'local', reason: 'Recent search queries (device-local)' },
-  { key: 'marquee-bad-streams', category: 'local', reason: 'Device-specific failed stream demotions' },
-  { key: 'marquee-stremio-remote-addons', category: 'local', reason: 'Cached raw Stremio manifests (refetched automatically)' },
-  { key: 'marquee-stremio-welcome-dismissed', category: 'local', reason: 'Device-local Stremio welcome dismissal' },
-  { key: 'marquee-last-build', category: 'local', reason: 'Device bundle update toast tracker' },
-  { key: 'marquee-tv', category: 'local', reason: 'Device-specific TV navigation override' },
-  { key: 'marquee-torrent-progress', category: 'local', reason: 'PC-only WebTorrent resume state' },
-  { key: 'marquee-torrent-sources', category: 'local', reason: 'PC-only WebTorrent magnet/file cache' },
-  { key: 'marquee-recent-torrents', category: 'local', reason: 'PC-only WebTorrent recent items' },
+  { key: 'ac-index', category: 'local', reason: 'Fuzzy search index cache (rebuilt locally)' },
+  { key: 'ac-recent-searches', category: 'local', reason: 'Recent search queries (device-local)' },
+  { key: 'ac-bad-streams', category: 'local', reason: 'Device-specific failed stream demotions' },
+  { key: 'ac-stremio-remote-addons', category: 'local', reason: 'Cached raw Stremio manifests (refetched automatically)' },
+  { key: 'ac-stremio-welcome-dismissed', category: 'local', reason: 'Device-local Stremio welcome dismissal' },
+  { key: 'ac-last-build', category: 'local', reason: 'Device bundle update toast tracker' },
+  { key: 'ac-tv', category: 'local', reason: 'Device-specific TV navigation override' },
+  { key: 'ac-torrent-progress', category: 'local', reason: 'PC-only WebTorrent resume state' },
+  { key: 'ac-torrent-sources', category: 'local', reason: 'PC-only WebTorrent magnet/file cache' },
+  { key: 'ac-recent-torrents', category: 'local', reason: 'PC-only WebTorrent recent items' },
 ];
 
 const EXACT_SYNC_KEYS = new Set(
@@ -65,11 +65,11 @@ export function classifyStorageKey(key: string): StorageKeyCategory {
   if (!key || typeof key !== 'string') return 'local';
   if (EXACT_SYNC_KEYS.has(key)) return 'sync';
   if (EXACT_LOCAL_KEYS.has(key)) return 'local';
-  if (key.startsWith('marquee-sync-')) return 'sync';
+  if (key.startsWith('ac-sync-')) return 'sync';
   // Explicit local/cache prefixes: backend core caches, firebase/account bookkeeping, caches
   if (
-    key.startsWith('marquee-core-') ||
-    key.startsWith('marquee-account-') ||
+    key.startsWith('ac-core-') ||
+    key.startsWith('ac-account-') ||
     key.startsWith('firebase:') ||
     key.endsWith('-cache') ||
     key === 'he-cache' ||
@@ -627,7 +627,7 @@ export function mergeItemsMap(
   return out;
 }
 
-/** Per-series merge unifying store `seriesPrefs` and `marquee-series-audio`. */
+/** Per-series merge unifying store `seriesPrefs` and `ac-series-audio`. */
 export function mergeSeriesPrefsLedger(
   local: SeriesPrefsLedger | null,
   remote: SeriesPrefsLedger | null,
@@ -872,7 +872,7 @@ export function extractProfileFromAppState(state: AppState, profileId: string): 
 export const PAIR_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const PAIR_CODE_LENGTH = 6;
 export const PAIR_TTL_MS = 10 * 60 * 1000; // 10 minutes
-export const HOSTED_WEB_APP_URL = 'https://pinkel-kinkel.github.io/marquee/';
+export const HOSTED_WEB_APP_URL = 'https://pinkel-kinkel.github.io/absolute-cinema/';
 
 export function generatePairCode(randomByte?: () => number): string {
   const len = PAIR_CODE_ALPHABET.length;
