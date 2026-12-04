@@ -489,16 +489,30 @@ export function fromTmdb(r: any, type: Kind): Item {
 
 export type TmdbList = 'trending' | 'popular' | 'top' | 'new' | 'genre' | 'anime';
 
+// Indian regional cinema: TMDB ranks many of these near the top on a few hundred local votes.
+// Only the ones that became hits abroad (2000+ votes, e.g. RRR) stay in the general rows.
+const REGIONAL_LANGS = new Set(['hi', 'ta', 'te', 'ml', 'kn', 'mr', 'bn', 'pa', 'gu', 'or', 'as', 'ur']);
+export function isNicheRegional(r: { original_language?: string; vote_count?: number }): boolean {
+  return !!r.original_language && REGIONAL_LANGS.has(r.original_language) && Number(r.vote_count || 0) < 2000;
+}
+
 export async function tmdbList(key: string, lang: Lang, type: Kind, list: TmdbList, opts: { genre?: string; page?: number } = {}): Promise<Item[]> {
   const language = tmdbLang(lang);
   const t = tv(type);
   const page = opts.page || 1;
   let j: any;
   if (list === 'trending') j = await req(`/trending/${t}/week`, key, { language, page });
-  else if (list === 'popular') j = await req(`/${t}/popular`, key, { language, page });
+  // TMDB's raw 'popular' / 'now playing' lists are flooded with regional releases that have a few
+  // dozen votes; ask for titles enough people have actually rated instead.
+  else if (list === 'popular') j = await req(`/discover/${t}`, key, { language, page, sort_by: 'popularity.desc', 'vote_count.gte': type === 'movie' ? 300 : 150 });
   // "best of all time" needs many votes: a film rated 9 by a few dozen people is not among them
   else if (list === 'top') j = await req(`/discover/${t}`, key, { language, page, sort_by: 'vote_average.desc', 'vote_count.gte': type === 'movie' ? 3000 : 800 });
-  else if (list === 'new') j = await req(type === 'movie' ? '/movie/now_playing' : '/tv/on_the_air', key, { language, page });
+  else if (list === 'new') {
+    const day = (d: number) => new Date(Date.now() - d * 86400000).toISOString().slice(0, 10);
+    j = await req(`/discover/${t}`, key, type === 'movie'
+      ? { language, page, sort_by: 'popularity.desc', 'primary_release_date.gte': day(150), 'primary_release_date.lte': day(0), 'vote_count.gte': 60 }
+      : { language, page, sort_by: 'popularity.desc', 'first_air_date.gte': day(240), 'first_air_date.lte': day(0), 'vote_count.gte': 25 });
+  }
   else if (list === 'anime') {
     j = await req(`/discover/${t}`, key, {
       language, page, with_genres: 16, with_original_language: 'ja', sort_by: 'popularity.desc',
@@ -510,7 +524,9 @@ export async function tmdbList(key: string, lang: Lang, type: Kind, list: TmdbLi
       language, page, with_genres: g, sort_by: 'popularity.desc', 'vote_count.gte': 300,
     });
   }
-  const items = (j.results || []).filter((r: any) => r.poster_path).map((r: any) => fromTmdb(r, type));
+  const items = (j.results || [])
+    .filter((r: any) => r.poster_path && !isNicheRegional(r))
+    .map((r: any) => fromTmdb(r, type));
   if (lang === 'he' && items.some((it: Item) => hasCjk(it.name))) {
     const enItems = await tmdbList(key, 'en', type, list, opts).catch(() => [] as Item[]);
     const enById = new Map(enItems.map((it) => [it.tmdbId, it]));
