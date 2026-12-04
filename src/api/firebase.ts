@@ -1502,14 +1502,56 @@ function bindPairPageHide(bind: boolean) {
   }
 }
 
+function completePairing(accountUid: string, anonUid: string, rawDoc: Record<string, unknown>) {
+  const rawProfile = rawDoc.profile as Record<string, any> | undefined;
+  const profile: AccountProfile | undefined = rawProfile?.email
+    ? {
+        email: String(rawProfile.email),
+        displayName: rawProfile.displayName ? String(rawProfile.displayName) : undefined,
+        photoURL: rawProfile.photoURL ? String(rawProfile.photoURL) : undefined,
+      }
+    : undefined;
+  writeJson(PAIRED_KEY, {
+    accountUid,
+    anonUid,
+    profile,
+    pairedAt: Date.now(),
+  } satisfies StoredPairLink);
+  attachUserDocListener(accountUid, anonUid, true, profile || null);
+}
+
+/**
+ * A code saved by an earlier page load. Android often reloads the app's page while the user is in
+ * Chrome approving it, so before discarding it check whether it was approved meanwhile (then finish
+ * signing in) or is still waiting (then keep polling until it is approved or expires).
+ */
 async function cleanupAbandonedPendingPair(anonUid: string) {
   const stored = readJson<StoredPendingPair>(PENDING_PAIR_KEY);
   if (!stored || !stored.code || stored.anonUid !== anonUid) return;
   if (stored.code === activePendingPairCode) return;
-  removeKey(PENDING_PAIR_KEY);
-  try {
-    await deleteDoc(doc(getFirebaseDb(), 'pairs', stored.code));
-  } catch { /* already gone or offline */ }
+  const ref = doc(getFirebaseDb(), 'pairs', stored.code);
+  const finish = async () => {
+    removeKey(PENDING_PAIR_KEY);
+    try { await deleteDoc(ref); } catch { /* already gone or offline */ }
+  };
+  for (let i = 0; i < 200; i++) {
+    let d: Record<string, unknown> | null = null;
+    try {
+      const snap = await getDoc(ref);
+      d = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    } catch { /* offline: try again */ }
+    if (readJson<StoredPendingPair>(PENDING_PAIR_KEY)?.code !== stored.code) return;
+    if (d && d.status === 'paired' && typeof d.uid === 'string' && d.uid) {
+      logSignInStep('approved while the app was away, signing in');
+      completePairing(d.uid, anonUid, d);
+      await finish();
+      return;
+    }
+    if (!d && i > 0) { await finish(); return; }
+    if (d && isPairExpired(Number(d.createdAt || 0), Number(d.expiresAt || 0))) { await finish(); return; }
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  await finish();
 }
 
 const pairingManager = createPairingManager({
@@ -1523,7 +1565,7 @@ const pairingManager = createPairingManager({
       user = cred.user;
     }
     logSignInStep('anonymous ok');
-    await cleanupAbandonedPendingPair(user.uid);
+    void cleanupAbandonedPendingPair(user.uid);
     return user.uid;
   },
   getDeviceMeta: detectDeviceMeta,
@@ -1564,23 +1606,8 @@ const pairingManager = createPairingManager({
       bindPairPageHide(false);
     }
   },
-  onBeforePaired: (_code, accountUid, anonUid, rawDoc) => {
-    const rawProfile = rawDoc.profile as Record<string, any> | undefined;
-    const profile: AccountProfile | undefined = rawProfile?.email
-      ? {
-          email: String(rawProfile.email),
-          displayName: rawProfile.displayName ? String(rawProfile.displayName) : undefined,
-          photoURL: rawProfile.photoURL ? String(rawProfile.photoURL) : undefined,
-        }
-      : undefined;
-    writeJson(PAIRED_KEY, {
-      accountUid,
-      anonUid,
-      profile,
-      pairedAt: Date.now(),
-    } satisfies StoredPairLink);
-    attachUserDocListener(accountUid, anonUid, true, profile || null);
-  },
+  onBeforePaired: (_code, accountUid, anonUid, rawDoc) => completePairing(accountUid, anonUid, rawDoc),
+
 });
 
 /** Cancels any active or in-flight pairing session and deletes its `pairs/{code}` document. */
