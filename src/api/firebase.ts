@@ -424,24 +424,31 @@ export function detectDeviceMeta(): { name: string; type: DevicePlatform } {
 
 // ---------- lazy native Capacitor Google Auth bridge ----------
 
-let cachedNativeAuthPlugin: Promise<NativeFirebaseAuthLike | null> | null = null;
+/** A Capacitor plugin must never be the value a promise resolves to (see loadNativeFirebaseAuth). */
+type PluginBox = { plugin: NativeFirebaseAuthLike };
+const unbox = (got: NativeFirebaseAuthLike | PluginBox | null): NativeFirebaseAuthLike | null =>
+  got && Object.prototype.hasOwnProperty.call(got, 'plugin') ? (got as PluginBox).plugin : (got as NativeFirebaseAuthLike | null);
+let cachedNativeAuthPlugin: Promise<PluginBox | null> | null = null;
 
-async function loadNativeFirebaseAuth(): Promise<NativeFirebaseAuthLike | null> {
+async function loadNativeFirebaseAuth(): Promise<PluginBox | null> {
   if (!isNativeFirebaseAuthAvailable()) return null;
   if (!cachedNativeAuthPlugin) {
     cachedNativeAuthPlugin = import('@capacitor-firebase/authentication')
       .then((mod) => {
         const plugin = mod?.FirebaseAuthentication as NativeFirebaseAuthLike | undefined;
+        // Wrapped: a Capacitor plugin is a Proxy that answers every property, including `then`, so
+        // resolving a promise with it calls the native 'then' method ("not implemented on android")
+        // and the promise never settles. That is why the Google picker never opened.
         if (plugin && typeof plugin.signInWithGoogle === 'function' && typeof plugin.signOut === 'function') {
-          return plugin;
+          return { plugin };
         }
         return null;
       })
       .catch(() => null);
   }
-  const plugin = await cachedNativeAuthPlugin;
-  if (!plugin) cachedNativeAuthPlugin = null;
-  return plugin;
+  const box = await cachedNativeAuthPlugin;
+  if (!box) cachedNativeAuthPlugin = null;
+  return box;
 }
 
 /** Decides whether a failed/timed-out native sign-in attempt should automatically switch to the browser flow. */
@@ -584,7 +591,7 @@ function stepTimeout<T>(p: Promise<T>, step: string, ms: number): Promise<T> {
 }
 
 export async function executeNativeGoogleSignIn<TUser>(deps: {
-  loadPlugin: () => Promise<NativeFirebaseAuthLike | null>;
+  loadPlugin: () => Promise<NativeFirebaseAuthLike | PluginBox | null>;
   createCredential: (idToken: string) => OAuthCredential;
   signInWithCred: (cred: OAuthCredential) => Promise<{ user: TUser }>;
   onBeforeWebSignIn?: () => void;
@@ -595,7 +602,7 @@ export async function executeNativeGoogleSignIn<TUser>(deps: {
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (id: unknown) => void;
 }): Promise<TUser> {
-  const plugin = await deps.loadPlugin();
+  const plugin = unbox(await deps.loadPlugin());
   if (!plugin) {
     throw Object.assign(new Error('Native Google sign-in plugin is unavailable'), {
       code: 'auth/native-plugin-unavailable',
@@ -713,11 +720,11 @@ export async function runNativeOrBrowserSignIn<TProfile, TBrowser>(deps: {
 
 export async function executeNativeSignOut(
   nativeAvailable: boolean,
-  loadPlugin: () => Promise<NativeFirebaseAuthLike | null>,
+  loadPlugin: () => Promise<NativeFirebaseAuthLike | PluginBox | null>,
 ): Promise<void> {
   if (!nativeAvailable) return;
   try {
-    const plugin = await loadPlugin();
+    const plugin = unbox(await loadPlugin());
     await plugin?.signOut();
   } catch { /* ignore if native plugin missing or fails */ }
 }
@@ -743,13 +750,18 @@ export function getFirebaseAuth(): Auth {
 export function getFirebaseDb(): Firestore {
   if (fbDb) return fbDb;
   const app = getFirebaseApp();
+  // The WebChannel stream errors inside the Android app's WebView ('Listen stream transport errored'),
+  // so live updates (a pairing approval, changes from the PC) never arrive; long polling works there.
+  const transport = isCapacitorNative() || isEmbeddedAndroidWebView() ? { experimentalForceLongPolling: true } : {};
   try {
     fbDb = initializeFirestore(app, {
+      ...transport,
       localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
     });
   } catch {
     try {
       fbDb = initializeFirestore(app, {
+        ...transport,
         localCache: persistentLocalCache({ tabManager: persistentSingleTabManager({}) }),
       });
     } catch {
@@ -1382,10 +1394,10 @@ export async function signInWithGoogleOrBrowser(callbacks: {
   signInSteps = [];
   logSignInStep(`start native=${isCapacitorNative()} plugin=${isNativeFirebaseAuthAvailable()}`);
   if (isCapacitorNative()) {
-    // The native Google picker never appeared on the user's phone (no error, no window), so the
-    // phone/TV app goes straight to the browser flow, which uses the same Google sign-in as the PC.
+    // Native Google picker first (fixed: the plugin was resolved through a promise and hung); the
+    // browser flow takes over when the picker does not appear within NATIVE_PICKER_WAIT_MS.
     return runNativeOrBrowserSignIn({
-      nativeAvailable: false,
+      nativeAvailable: isNativeFirebaseAuthAvailable(),
       attemptNative: (onPickerShown) => signInWithGoogle({ onPickerShown }),
       startBrowser: () => startBrowserGoogleSignIn({ onPaired: callbacks.onPaired }),
     });
