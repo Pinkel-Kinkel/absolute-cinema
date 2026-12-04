@@ -961,6 +961,16 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   // With no hash-matched subtitle, let the loaded candidates vote on the timing family that fits
   // this copy (see pickTimingShift); used for chosen subtitles and for the auto-translation source.
   const familyAlign = async (cues: Cue[], excludeId: string, load: (t: SubtitleTrack) => Promise<Cue[]>): Promise<Alignment | null> => {
+    // The PC knows the true timing (it reads the copy's built-in subtitle) and stores the shift for
+    // this film + copy + subtitle file in the account (marquee-sync-* keys sync), so the phone/TV,
+    // which cannot read built-in subtitles, reuse it instead of guessing between timing families.
+    const shareKey = 'marquee-sync-' + `${videoId}|${currentReleaseId || ''}|${excludeId}`.replace(/[^A-Za-z0-9_|-]/g, '_');
+    const shared = Number((() => { try { return localStorage.getItem(shareKey); } catch { return null; } })());
+    const hasEmbedded = (allSubTracksRef.current || []).some((x) => x.embedded && !isSignsSub(x) && (x.lang === 'eng' || x.lang === 'heb'));
+    if (!hasEmbedded && Number.isFinite(shared) && shared !== 0) {
+      setTimingOptions([0]);
+      return Math.abs(shared) < 0.01 ? null : { offset: shared, ratio: 1, matched: 999, confidence: 1 };
+    }
     const pool = scoreSubtitlesForRelease(
       (allSubTracksRef.current || []).filter((x) => !x.embedded && !isSignsSub(x) && x.id !== excludeId
         && !failedSubsRef.current.has(x.id) && (x.lang === 'eng' || x.lang === 'heb')),
@@ -981,10 +991,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       }
       if (got.length >= 25) cands.push({ cues: got, release: 1000 });
     }
+    const authoritative = cands.some((c) => c.release >= 1000);
     for (const tr of pool) {
       try { const c = await load(tr); if (c.length) cands.push({ cues: c, release: tr.score }); } catch { /* skip */ }
     }
     const best = pickTimingShift(cues, cands);
+    if (authoritative && (!best || best.ratio === 1)) {
+      // 0.001 stands for 'no shift' (a zero offset is not stored or synced)
+      try { localStorage.setItem(shareKey, String(best ? best.offset : 0.001)); } catch { /* storage unavailable */ }
+    }
     // Every timing family found, relative to what will be on screen, for the 'other timing' button.
     const applied = best ? best.offset : 0;
     const fams = [0];
@@ -1772,7 +1787,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     }
     capturePlayedRanges();
     // remembered for next time too: re-entering the title must not go back to a copy that failed
-    if (reason === 'error' || startedAt.current === 0) markBad(id, current);
+    // only a copy that really failed; a slow start (a 4K transcode warming up) is not proof
+    if (reason === 'error') markBad(id, current);
     const failed = failedUrlsRef.current.includes(current.url)
       ? failedUrlsRef.current
       : [...failedUrlsRef.current, current.url];

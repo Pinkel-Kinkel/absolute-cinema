@@ -259,7 +259,14 @@ const KEY = 'marquee-bad-streams';
 type BadMap = Record<string, { keys: string[]; at: number }>;
 
 function load(): BadMap {
-  try { return JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { return {}; }
+  try {
+    // dad22a4 also marked copies that were only slow to start; forget those marks once
+    if (localStorage.getItem('marquee-bad-streams-reset') !== '1') {
+      localStorage.removeItem(KEY);
+      localStorage.setItem('marquee-bad-streams-reset', '1');
+    }
+    return JSON.parse(localStorage.getItem(KEY) || '{}') || {};
+  } catch { return {}; }
 }
 
 export function badStreams(titleId: string): string[] {
