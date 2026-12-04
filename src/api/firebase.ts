@@ -1264,6 +1264,7 @@ export async function startBrowserGoogleSignIn(callbacks: {
   cleanupBrowserSignInRuntime();
   setBrowserSignInState({ status: 'starting', code: null, url: null, expiresAt: 0 });
   browserFlowActive = true;
+  logSignInStep('browser flow: creating code');
 
   try {
     const session = await pairingManager.start(
@@ -1319,10 +1320,12 @@ export async function startBrowserGoogleSignIn(callbacks: {
       url: session.url,
       expiresAt: session.expiresAt,
     });
+    logSignInStep(`code ${session.code} ready, opening Chrome`);
 
     stopExternalBrowserFallback = openUrlInSystemBrowser(session.url);
     return session;
   } catch (err: any) {
+    logSignInStep(`browser flow failed: ${errText(err)}`);
     cleanupBrowserSignInRuntime();
     if (err?.code === 'PAIR_CANCELLED') {
       setBrowserSignInState(IDLE_BROWSER_SIGNIN);
@@ -1357,9 +1360,27 @@ export async function cancelBrowserGoogleSignIn(): Promise<void> {
  * - Embedded Android WebView: switches directly to the system browser pairing flow.
  * - Desktop/web browser: runs standard Google popup sign-in.
  */
+// ---------- on-screen sign-in trace (the phone app has no console we can read) ----------
+let signInSteps: string[] = [];
+const signInStepListeners = new Set<() => void>();
+export function logSignInStep(step: string) {
+  const t = new Date();
+  signInSteps = [...signInSteps.slice(-11), `${t.toLocaleTimeString('en-GB')} ${step}`];
+  signInStepListeners.forEach((fn) => fn());
+}
+export function useSignInSteps(): string[] {
+  return useSyncExternalStore(
+    (fn) => { signInStepListeners.add(fn); return () => { signInStepListeners.delete(fn); }; },
+    () => signInSteps,
+  );
+}
+const errText = (e: any) => String(e?.code || e?.message || e || 'error').slice(0, 90);
+
 export async function signInWithGoogleOrBrowser(callbacks: {
   onPaired?: (accountUid: string) => void;
 } = {}): Promise<SignInOrBrowserResult> {
+  signInSteps = [];
+  logSignInStep(`start native=${isCapacitorNative()} plugin=${isNativeFirebaseAuthAvailable()}`);
   if (isCapacitorNative()) {
     // The native Google picker never appeared on the user's phone (no error, no window), so the
     // phone/TV app goes straight to the browser flow, which uses the same Google sign-in as the PC.
@@ -1485,9 +1506,11 @@ const pairingManager = createPairingManager({
     let user = auth.currentUser;
     if (!user || !user.isAnonymous) {
       if (user && !user.isAnonymous) throw new Error('Already signed in');
-      const cred = await signInAnonymously(auth);
+      logSignInStep('anonymous sign-in…');
+      const cred = await stepTimeout(signInAnonymously(auth), 'anonymous', 20000);
       user = cred.user;
     }
+    logSignInStep('anonymous ok');
     await cleanupAbandonedPendingPair(user.uid);
     return user.uid;
   },

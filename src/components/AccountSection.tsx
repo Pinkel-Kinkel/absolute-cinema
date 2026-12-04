@@ -10,6 +10,7 @@ import {
   signInWithGoogle,
   signInWithGoogleOrBrowser,
   useBrowserSignIn,
+  useSignInSteps,
   reopenBrowserGoogleSignIn,
   cancelBrowserGoogleSignIn,
   signOutAccount,
@@ -553,7 +554,15 @@ export function AccountSection() {
 export function BrowserSignInWait() {
   const t = useT();
   const st = useBrowserSignIn();
-  if (st.status !== 'waiting' && st.status !== 'starting') return null;
+  const steps = useSignInSteps();
+  const [build, setBuild] = useState('');
+  useEffect(() => {
+    fetch('./version.json', { cache: 'no-store' }).then((r) => r.json()).then((v) => setBuild(String(v?.commit || '').slice(0, 7))).catch(() => {});
+  }, []);
+  const trace = steps.length ? (
+    <pre dir="ltr" style={{ fontSize: 11, opacity: 0.75, whiteSpace: 'pre-wrap', margin: '10px 0 0' }}>{[`build ${build}`, ...steps].join(' · ')}</pre>
+  ) : null;
+  if (st.status !== 'waiting' && st.status !== 'starting') return trace;
   return (
     <div className="key-state" style={{ marginTop: 12 }}>
       <p style={{ margin: '0 0 10px' }}>{t('accountBrowserWaiting')}</p>
@@ -568,6 +577,7 @@ export function BrowserSignInWait() {
         <button type="button" className="btn btn-glass btn-sm" onClick={() => reopenBrowserGoogleSignIn()}>{t('accountBrowserReopen')}</button>
         <button type="button" className="btn btn-glass btn-sm" onClick={() => { void cancelBrowserGoogleSignIn(); }}>{t('accountCancel')}</button>
       </div>
+      {trace}
     </div>
   );
 }
