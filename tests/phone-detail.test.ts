@@ -52,11 +52,12 @@ test('Detail.tsx implements Netflix-like phone layout while preserving desktop/T
   assert.match(phoneBranch, /toggleMyList\(meta\)/);
   assert.match(phoneBranch, /className="dp-rate-pop"/);
   assert.match(phoneBranch, /openTrailer/);
-  assert.match(phoneBranch, /variant="full-width"/);
-  assert.match(phoneBranch, /videoId: target.videoId/);
-  assert.match(phoneBranch, /activePhoneTab === 'trailers'/);
+  // user decisions: download is an icon (no full-width button), the trailer stays an action button,
+  // films/spin-offs sit in the season row instead of a separate watch-order tab
+  assert.doesNotMatch(phoneBranch, /variant="full-width"/);
+  assert.match(phoneBranch, /<DownloadButton action/);
   assert.match(phoneBranch, /checkReleaseAlertsNow/);
-  assert.doesNotMatch(src, /hasOrder: false/);
+  assert.match(src, /hasOrder: false/);
   assert.match(src, /className="dp-season-row"/);
   assert.match(src, /variant="season"/);
   assert.doesNotMatch(phoneBranch, /onClick={shareTitle}/); // share removed from the phone action row (user)

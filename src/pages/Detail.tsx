@@ -393,8 +393,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     hasSimilar: hasSimilarSection,
     hasCollection: hasCollectionSection,
     // spin-offs and films of a series live in their own 'watch order' tab, not under every season
-    hasOrder: buildWatchOrder({ meta, franchise: fr, seasons: seasonInfo, lang }).length > 1,
-    hasTrailers: hasTrailer,
+    hasOrder: false, // films and spin-offs sit in the season row, in release order (user)
+    hasTrailers: false, // the trailer is an action button (user)
   });
   const activePhoneTab = phoneTabIds.includes(phoneTab) ? phoneTab : phoneTabIds[0];
   const resumeProgress = getResumeProgress(type, target, history, spinHistory, !!spin);
@@ -597,9 +597,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
             ) : null}
           </div>
 
-          {target ? <DownloadButton key={target.videoId} variant="full-width" disabled={!!upcoming}
-            label={type === 'series' ? `${t('downloadEpisode')} ${episodeCode || ''}` : t('download')}
-            request={{ type, id: target.showId, videoId: target.videoId, title: cur.name + (episodeCode ? ` - ${episodeCode}` : ''), poster: cur.poster, originalLang: cur.originalLanguage, anime: cur.anime }} /> : null}
+
           {nextEpisode ? <div className="dp-next-episode"><strong dir="auto">{episodeCode} “{nextEpisode.title}”</strong>
             {nextEpisode.overview && !hasCjk(nextEpisode.overview) ? <PhoneDesc text={nextEpisode.overview} /> : null}
           </div> : null}
@@ -634,6 +632,13 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 <span className="dp-action-icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg></span>
                 <span className="dp-action-label">{t('reminder')}</span>
               </button> : null}
+              {hasTrailer ? (
+                <button type="button" className="dp-action" onClick={openTrailer}>
+                  <span className="dp-action-icon"><IconFilm /></span>
+                  <span className="dp-action-label">{t('trailer')}</span>
+                </button>
+              ) : null}
+              {type === 'movie' && <DownloadButton action disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster }} />}
             </div>
 
             <AnimatePresence>
@@ -1169,10 +1174,9 @@ function Episodes({
   if (phoneMode) {
     return (
       <div className="dp-episodes-wrap" ref={sectionRef}>
+        {/* season pills in release order (films/spin-offs between the seasons), then the season's info and download */}
+        {seasonTabsEl}
         <div className="dp-season-row">
-          <select aria-label={t('season')} value={season ?? ''} onChange={e => { setSeason(Number(e.target.value)); openSpin(null); }}>
-            {seasons.map(n => <option key={n} value={n}>{n === 0 ? t('specials') : `${t('season')} ${n}`}</option>)}
-          </select>
           {phoneOverview ? <details key={season} className="dp-season-info"><summary aria-label={t('seasonOverview')}>ⓘ</summary><p dir="auto">{phoneOverview}</p></details> : null}
           <DownloadButton variant="season" disabled={!eps?.some(ep => !ep.released || ep.released.slice(0, 10) <= today)} request={{ type: 'series', id: meta.id, videoId: '', title: meta.name }}
             seasonRequests={(eps || []).filter(ep => !ep.released || ep.released.slice(0, 10) <= today).map(ep => ({ type: 'series', id: meta.id, videoId: ep.id, title: `${meta.name} - ${ep.season}x${ep.episode}`, poster: meta.poster, originalLang: meta.originalLanguage, anime: meta.anime }))} />
