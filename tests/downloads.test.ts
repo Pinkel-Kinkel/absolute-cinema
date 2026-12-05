@@ -56,3 +56,10 @@ test('offline VTT keeps timing through hour boundaries and excludes invalid cues
 test('ordinary web environments do not expose native download actions', () => {
   assert.equal(supportsDownloads(), false);
 });
+
+test('offline downloads prefer an H.264 copy over a smaller HEVC one', async () => {
+  const { selectDownloadSource } = await import('../src/lib/downloads.ts');
+  const hevc = { url: 'https://x/a.mkv', name: 'Torrentio', title: 'Film.2001.1080p.BluRay.x265-GRP', quality: 1080, codec: 'HEVC', sizeBytes: 1.2e9 } as any;
+  const avc = { url: 'https://x/b.mp4', name: 'Torrentio', title: 'Film.2001.1080p.BluRay.x264-GRP', quality: 1080, codec: 'H.264', sizeBytes: 2.4e9 } as any;
+  assert.equal(selectDownloadSource([hevc, avc], 'Film')?.url, avc.url);
+});

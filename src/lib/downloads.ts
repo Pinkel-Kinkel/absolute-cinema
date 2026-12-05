@@ -2,7 +2,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import type { Cue, Kind, StreamInfo } from '../types';
 import { isLazyRdUrl } from '../core/rdResolve.ts';
 import { qualityGateReason } from './qualityGate.ts';
-import { isDebridPlaceholderUrl, isKnownNotCachedRd, rankStreams } from './streams.ts';
+import { isDebridPlaceholderUrl, isKnownNotCachedRd, isLikelyHardVideo, rankStreams } from './streams.ts';
 
 export interface DownloadMeta {
   type: Kind; id: string; videoId: string; title: string; poster?: string;
@@ -52,8 +52,10 @@ export function isDownloadableSource(s: StreamInfo): boolean {
 
 export function selectDownloadSource(streams: StreamInfo[], title = ''): StreamInfo | undefined {
   const ranked = rankStreams(streams.filter((s) => isDownloadableSource(s) && !qualityGateReason(s, title, streams)));
-  const preferred = ranked.filter((s) => s.quality === 1080 || s.quality === 720);
-  // Small HD files are practical offline; preserve the normal source rank on ties/unknown size.
+  const hd = ranked.filter((s) => s.quality === 1080 || s.quality === 720);
+  // H.264 plays on every phone/TV offline (HEVC/AV1/10-bit often shows sound only); then the smallest file.
+  const easy = hd.filter((s) => !isLikelyHardVideo(s));
+  const preferred = easy.length ? easy : hd;
   if (preferred.length) return preferred.sort((a, b) => (a.sizeBytes || Infinity) - (b.sizeBytes || Infinity))[0];
   return ranked.find((s) => s.quality > 0 && s.quality < 1080) || ranked[0];
 }
