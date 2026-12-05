@@ -56,7 +56,7 @@ import { toast } from '../components/ui';
 import { api, runMode } from '../api/backendClient';
 import { getFranchise, fItemName, type FItem } from '../api/franchise';
 import { useAutoTranslate } from '../lib/autoTranslate';
-import { isTV } from '../lib/tvnav';
+import { fitTvScreen, isTV } from '../lib/tvnav';
 
 type Menu = null | 'subs' | 'quality' | 'speed' | 'party' | 'engine' | 'episodes';
 
@@ -943,6 +943,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   useEffect(() => () => clearTimeout(osdTimer.current), []);
 
   // a tap anywhere outside an open panel closes it (its own button still toggles it)
+  // TV: the page zoom is off while the player is open (see fitTvScreen), back on when it closes
+  useEffect(() => {
+    if (!document.documentElement.classList.contains('tv')) return;
+    const raf = requestAnimationFrame(fitTvScreen);
+    return () => { cancelAnimationFrame(raf); requestAnimationFrame(fitTvScreen); };
+  }, []);
   useEffect(() => {
     if (!menu) return;
     const close = (e: PointerEvent) => {
@@ -1343,6 +1349,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     anime,
     quality: targetQuality.current,
     hasFfmpeg,
+    tv: document.documentElement.classList.contains('tv'),
     releaseDate: meta?.releaseDate,
     title: [meta?.name, meta?.originalName, meta?.searchName].filter(Boolean).join(' '),
   });
@@ -2002,6 +2009,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         el.play().catch(() => {});
       };
       // Phone/TV (new APK): play through the app's relay so the sound can be read for subtitle sync.
+      // TV: play the file directly. Routing the sound through the relay and WebAudio puts it ~1 s
+      // behind the picture and costs the frames a TV CPU needs (subtitles sync by their files only).
+      if (document.documentElement.classList.contains('tv')) { go(sourceUrl, false); return; }
       void relayUrl(sourceUrl).then((u) => { if (!cancelled) go(u || sourceUrl, !!u); });
     };
 
@@ -3046,7 +3056,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const key = JSON.stringify([soundTrack.id, current?.url, autoTrEnabled, autoTrTarget, subRetry, autoTrSourceNonce]);
     if (audioSyncKey.current === key) return;
     const viaServer = runMode === 'server' && ffmpegOkRef.current && !!current?.url && /^https?:\/\//.test(current.url);
-    if (!viaServer && !canHear(el)) {
+    if (!viaServer && (document.documentElement.classList.contains('tv') || !canHear(el))) {
       setSubSyncPending(false);
       if (autoTrEnabled) setAutoTrSoundReady(true);
       return;

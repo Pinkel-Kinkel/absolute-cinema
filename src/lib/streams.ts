@@ -180,6 +180,8 @@ export interface Prefer {
   /** the title's own name, so a film called 'The Interview' isn't taken for an extra */
   title?: string;
   now?: number;
+  /** a TV's web view decodes in software more than a native player: easy 1080p H.264 first */
+  tv?: boolean;
 }
 
 /** Released less than ~60 days ago (or not yet): any copy without a WEB / Blu-ray tag is probably filmed in a cinema. */
@@ -542,6 +544,11 @@ export function streamScore(s: StreamInfo, prefer: Prefer = {}) {
   if (s.codec === 'HEVC' || s.codec === 'AV1') score -= 400; // often not playable in a browser
   if (s.hdr === 'DV') score -= 300;
   else if (s.hdr === 'HDR' && !isHevcName) score -= 200;
+  if (prefer.tv) {
+    if (isHevcName || s.codec === 'HEVC' || s.codec === 'AV1' || isTenBitName || s.hdr) score -= 1500;
+    if (s.quality > 1080) score -= 1200;
+    if (/(remux|bdremux)/i.test(label)) score -= 800; // huge bitrate stalls a TV's Wi-Fi
+  }
   if (s.notWebReady) score -= 150;
   if (s.isHls) score += 60;
   if ((s as StreamInfo & { torrentId?: string }).torrentId) score += 3000; // built-in BitTorrent engine first

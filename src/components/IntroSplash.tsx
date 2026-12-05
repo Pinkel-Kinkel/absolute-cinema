@@ -20,6 +20,8 @@ export function shouldPlayIntro(hash = ''): boolean {
   const clean = hash.replace(/^#/, '').split('?')[0];
   const head = clean.split('/').filter(Boolean)[0] || '';
   if (head === 'pair' || head === 'watch' || head === 'torrent-play') return false;
+  // TV GPUs cannot draw the animated ident smoothly (2 fps): open straight into the app
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('tv')) return false;
   try {
     return sessionStorage.getItem(INTRO_SEEN_KEY) !== '1';
   } catch {

@@ -79,6 +79,8 @@ export async function testTmdbKey(key: string) {
 }
 
 export function img(path: string | null | undefined, size: string) {
+  // TV: full-size backdrops (4-8 MB each) are what make scrolling stutter there
+  if (size === 'original' && typeof document !== 'undefined' && document.documentElement.classList.contains('tv')) size = 'w1280';
   return path ? IMG + size + path : undefined;
 }
 

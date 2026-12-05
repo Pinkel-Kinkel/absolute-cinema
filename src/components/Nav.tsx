@@ -356,6 +356,7 @@ function NavSearch({ path }: { path: string }) {
           onKeyDown={onInputKeyDown}
           onMouseDown={() => { if (onSearch && val && document.activeElement !== input.current) change(''); }}
           onFocus={() => {
+            if (input.current?.readOnly) return; // TV remote passing over it (OK opens it)
             if (!onSearch) navigate('/search' + (val.trim() ? '?q=' + encodeURIComponent(val.trim()) : ''));
             if (val.trim().length >= 2) setOpen(true);
           }}
