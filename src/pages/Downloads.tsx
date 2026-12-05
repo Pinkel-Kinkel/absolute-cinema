@@ -1,0 +1,86 @@
+﻿import { useEffect, useState } from 'react';
+import { useT } from '../i18n';
+import { navigate } from '../router';
+import { supportsDownloads, startDownload, listDownloads, pauseDownload, deleteDownload, restartDownload, getDownloadPlayback, type DownloadItem } from '../lib/downloads';
+
+type Request = Parameters<typeof startDownload>[0];
+export function DownloadButton({ request, disabled = false }: { request: Request; disabled?: boolean }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  if (!supportsDownloads()) return null;
+  return <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8 }}>
+    <button type="button" className="btn btn-glass" disabled={disabled || busy} onClick={async () => {
+      setBusy(true); setError(false);
+      try { await startDownload(request); navigate('/downloads'); }
+      catch { setError(true); }
+      finally { setBusy(false); }
+    }}>{busy ? t('downloadPreparing') : t('download')}</button>
+    <a className="btn btn-glass" href="#/downloads" aria-label={t('downloads')}>↓</a>
+    {error && <span role="alert">{t('downloadFailed')}</span>}
+  </span>;
+}
+
+export function Downloads() {
+  const t = useT();
+  const [items, setItems] = useState<DownloadItem[]>([]);
+  const [error, setError] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [playback, setPlayback] = useState<{ url: string; name: string; tracks: { lang: string; url: string }[] } | null>(null);
+  const supported = supportsDownloads();
+  useEffect(() => {
+    if (!supported) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try { const next = await listDownloads(); if (live) { setItems(next); setError(false); } }
+      catch { if (live) setError(true); }
+      if (live) timer = setTimeout(poll, 2000);
+    };
+    void poll();
+    return () => { live = false; clearTimeout(timer); };
+  }, [supported]);
+  useEffect(() => () => { playback?.tracks.forEach(track => URL.revokeObjectURL(track.url)); }, [playback]);
+  const action = async (item: DownloadItem, operation: () => Promise<unknown>) => {
+    setBusy(item.id); setError(false);
+    try { await operation(); setItems(await listDownloads()); }
+    catch { setError(true); }
+    finally { setBusy(null); }
+  };
+  const size = (bytes: number) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(0, bytes / 1024 ** 2).toFixed(0)} MB`;
+  return <section style={{ maxWidth: 1000, margin: 'auto', padding: '32px 20px 100px' }}>
+    <h1>{t('downloads')}</h1>
+    {!supported ? <p>{t('downloadsUnsupported')}</p> : <>
+      <p>{t('downloadSubtitlesHint')}</p>
+      <p>{t('downloadPauseHint')}</p>
+      {error && <p role="alert">{t('downloadError')}</p>}
+      {playback && <div style={{ marginBlock: 24 }}>
+        <button className="btn btn-glass" onClick={() => setPlayback(null)}>{t('back')}</button>
+        <h2 dir="auto">{playback.name}</h2>
+        <video key={playback.url} src={playback.url} controls autoPlay playsInline crossOrigin="anonymous" style={{ width: '100%', maxHeight: '75vh', background: '#000' }} onError={() => setError(true)}>
+          {playback.tracks.map((track, i) => <track key={track.lang} kind="subtitles" src={track.url} srcLang={track.lang === 'heb' ? 'he' : 'en'} label={track.lang === 'heb' ? t('hebrew') : t('english')} default={i === 0} />)}
+        </video>
+      </div>}
+      {!items.length && <p>{t('downloadsEmpty')}</p>}
+      {items.map(item => <article key={item.id} style={{ display: 'flex', gap: 16, paddingBlock: 20, borderBottom: '1px solid #444' }}>
+        {item.posterUrl && <img src={item.posterUrl} alt="" style={{ width: 80, height: 120, objectFit: 'cover', borderRadius: 8 }} />}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <h2 dir="auto" style={{ fontSize: 20 }}>{item.meta.title}</h2>
+          <p>{item.status === 'completed' ? t('downloadReady') : item.status === 'paused' ? t('downloadPaused') : item.status === 'failed' ? t('downloadFailed') : t('download')} · <span dir="ltr">{size(item.downloadedBytes)}{item.totalBytes > 0 ? ` / ${size(item.totalBytes)}` : ''}</span></p>
+          {item.status === 'downloading' && <progress aria-label={t('download')} max={1} value={item.totalBytes > 0 ? item.progress : undefined} style={{ width: '100%' }} />}
+          {item.status === 'completed' && !item.subtitleLanguages.length && <p>{t('downloadNoSubtitles')}</p>}
+          {item.subtitleLanguages.length > 0 && <p>{t('subtitles')}: {item.subtitleLanguages.map(lang => lang === 'heb' ? t('hebrew') : t('english')).join(' · ')}</p>}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {item.status === 'completed' && <button className="btn btn-primary" disabled={busy !== null} onClick={() => void action(item, async () => {
+              const media = await getDownloadPlayback(item);
+              setPlayback({ url: media.url, name: item.meta.title, tracks: media.subtitles.map(sub => ({ lang: sub.lang, url: URL.createObjectURL(new Blob([sub.content], { type: 'text/vtt' })) })) });
+            })}>{t('play')}</button>}
+            {item.status === 'downloading' && <button className="btn btn-glass" disabled={busy !== null} onClick={() => void action(item, () => pauseDownload(item.id))}>{t('downloadPause')}</button>}
+            {(item.status === 'paused' || item.status === 'failed') && <button className="btn btn-glass" disabled={busy !== null} onClick={() => void action(item, () => restartDownload(item))}>{t('downloadRestart')}</button>}
+            <button className="btn btn-glass" disabled={busy !== null} onClick={() => void action(item, async () => { if (playback?.name === item.meta.title) setPlayback(null); await deleteDownload(item.id); })}>{item.status === 'completed' ? t('downloadDelete') : t('downloadCancel')}</button>
+          </div>
+        </div>
+      </article>)}
+    </>}
+  </section>;
+}

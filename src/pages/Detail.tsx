@@ -1,3 +1,4 @@
+import { DownloadButton } from './Downloads';
 import { readQualityGate } from '../lib/qualityGate';
 import '../components/qualityGate.css';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -49,14 +50,6 @@ const IconShare = () => (
     <path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
     <path d="m16 6-4-4-4 4" />
     <path d="M12 2v13" />
-  </svg>
-);
-
-const IconDownload = () => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-    <path d="M12 3v12" />
-    <path d="m7 10 5 5 5-5" />
-    <path d="M4 19h16" />
   </svg>
 );
 
@@ -346,7 +339,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     : sName
       ? [seasonText(sInfo, lang), sMeta?.overview, meta.description]
       : [sMeta?.overview, seasonText(sInfo, lang), meta.description];
-  const description = descCandidates.find((d) => d && !hasCjk(d)) || null;
+  const description = descCandidates.find((d) => d && !hasCjk(d) && (lang === 'he' || !/[\u0590-\u05FF]/.test(d))) || null;
   const directors = sanitizePeopleNames(cur.director?.length ? cur.director : meta.director, lang);
   const castNames = sanitizePeopleNames(cur.cast?.length ? cur.cast : meta.cast, lang);
   const year = (!spin && (sInfo?.year || sMeta?.year)) || cur.year;
@@ -589,11 +582,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 </button>
               ) : null}
 
-              {/* Download action placeholder — hidden until offline downloads (item 72) land */}
-              <button type="button" className="dp-action dp-action-download" hidden aria-hidden="true" tabIndex={-1}>
-                <span className="dp-action-icon"><IconDownload /></span>
-                <span className="dp-action-label">{t('download')}</span>
-              </button>
+              {type === 'movie' && <DownloadButton disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster }} />}
 
               <button type="button" className="dp-action" onClick={shareTitle}>
                 <span className="dp-action-icon"><IconShare /></span>
@@ -789,6 +778,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
             <div className="chips">{(meta.genres || []).slice(0, 5).map((g) => <span className="chip" key={g}>{genreLabel(g, lang)}</span>)}</div>
             {description ? <LocalDesc text={description} /> : null}
             <div className="detail-actions">
+              {type === 'movie' && <DownloadButton disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster }} />}
               {upcoming ? (
                 // not released yet: no torrents exist, so say when it comes out instead of a play button that finds nothing
                 <button className="btn btn-primary" disabled title={upcoming}>
@@ -1089,6 +1079,7 @@ function Episodes({
                       <IconCheck />
                     </button>
                   </div>
+                  <DownloadButton disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster }} />
                   {ep.overview && !hasCjk(ep.overview) ? <div className="dp-ep-over" dir="auto">{ep.overview}</div> : null}
                 </div>
               );
@@ -1143,6 +1134,7 @@ function Episodes({
                     <div className="ep-title" dir="auto">{(ep.title && !hasCjk(ep.title) ? ep.title : cleanCjkText(ep.title, lang)) || `${t('episode')} ${ep.episode}`}</div>
                     {ep.overview && !hasCjk(ep.overview) ? <div className="ep-over" dir="auto">{ep.overview}</div> : null}
                   </div>
+                  <DownloadButton disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster }} />
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }} className="hide-sm">
                     {ep.released ? <span className="ep-date">{new Date(ep.released).toLocaleDateString(lang === 'he' ? 'he-IL' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' })}</span> : null}
                     <button className={`ep-watched ${p?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}

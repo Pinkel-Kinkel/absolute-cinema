@@ -4,9 +4,16 @@ import type { AppState, Item } from '../types';
 
 type Profile = { w: Map<string, number>; signals: number; total: number; norm: number; tasteNorm: number; seen: Set<string>; disliked: Set<string>; languages: Map<string, number>; languageTotal: number };
 
+function genreKey(g: string) {
+  const key = g.trim().toLowerCase().replace(/[ -]/g, '');
+  const aliases: Record<string, string> = { sciencefiction: 'Sci-Fi', scifi: 'Sci-Fi', scifiandfantasy: 'Sci-Fi', 'scifi&fantasy': 'Sci-Fi', actionandadventure: 'Action', 'action&adventure': 'Action' };
+  return aliases[key] || g.trim().toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+}
+const coreFeature = (k: string) => k.startsWith('g:') || k.startsWith('y:') || k === 'anime';
+
 function features(it: Item): [string, number][] {
   const f: [string, number][] = [];
-  const genres = it.genres || [];
+  const genres = [...new Set((it.genres || []).map(genreKey))];
   for (const g of genres) f.push(['g:' + g, 1 / Math.sqrt(genres.length || 1)]);
   for (const d of (it.director || []).slice(0, 2)) f.push(['d:' + d, 1.4]);
   for (const c of (it.cast || []).slice(0, 4)) f.push(['c:' + c, 0.5]);
@@ -59,7 +66,7 @@ export function buildProfile(s: AppState): Profile {
     }
   }
   const norm = Math.sqrt([...w.values()].reduce((s, x) => s + x * x, 0));
-  const tasteNorm = Math.sqrt([...w.entries()].filter(([k]) => !k.startsWith('t:')).reduce((s, [, x]) => s + x * x, 0));
+  const tasteNorm = Math.sqrt([...w.entries()].filter(([k]) => coreFeature(k)).reduce((s, [, x]) => s + x * x, 0));
   const languages = new Map<string, number>();
   let languageTotal = 0;
   for (const it of watched.values()) {
@@ -80,22 +87,27 @@ export function affinity(p: Profile, it: Item) {
 
 /** Netflix-style match percentage, or null when there is too little to go on. */
 export function matchPercent(p: Profile, it: Item) {
-  if (p.signals < 2 || !p.total) return null;
+  if (p.signals < 2 || !p.total || p.disliked.has(keyOf(it))) return null;
   // Cosine similarity between the title and the taste profile: how alike they are, not how much was watched.
   // (Summing raw weights grew with every imported title, so after a big history everything read 99%.)
   // Movie-or-series says nothing about taste and was most of the similarity, and a title with no genres
   // can't be judged at all: it gets no percentage rather than an invented one.
   if (!it.genres?.length) return null;
-  const f = features(it).filter(([k]) => !k.startsWith('t:'));
+  const f = features(it).filter(([k]) => coreFeature(k));
   const itemNorm = Math.sqrt(f.reduce((s, [, fw]) => s + fw * fw, 0));
   if (!itemNorm || !p.tasteNorm) return null;
   let dot = 0;
   for (const [k, fw] of f) dot += (p.w.get(k) || 0) * fw;
   const cos = dot / (p.tasteNorm * itemNorm);
   const rating = (it.imdbRating || it.tmdbRating || 6.5) - 6.5;
-  const x = (cos - MATCH_CENTER) * MATCH_SPREAD + rating * 0.3;
+  // Missing credits must not lower the score when opening a richer Detail record.
+  const credits = features(it).filter(([k]) => k.startsWith('d:') || k.startsWith('c:'));
+  const creditBonus = Math.min(0.4, credits.reduce((s, [k, v]) => s + Math.max(0, p.w.get(k) || 0) * v, 0) / Math.max(1, p.norm));
+  const x = (cos - MATCH_CENTER) * MATCH_SPREAD + rating * 0.3 + creditBonus;
   const pct = Math.round(45 + 53 / (1 + Math.exp(-x)));
-  return Math.max(40, Math.min(98, pct));
+  const lang = languageOf(it);
+  const unfamiliar = lang && p.languageTotal > 0 && (p.languages.get(lang) || 0) / p.languageTotal < 0.03;
+  return Math.max(40, Math.min(unfamiliar ? 69 : 98, pct));
 }
 // where an average title lands (≈70%) and how quickly the score moves away from it; tuned on a real profile
 const MATCH_CENTER = 0.3;

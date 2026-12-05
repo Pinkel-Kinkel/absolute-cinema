@@ -30,10 +30,12 @@ import {
 
 export interface RowSource { kind: TmdbList; type: Kind; genre?: string }
 
-const registry = new Map<string, Item>();
-export function knownItems() { return [...registry.values()]; }
-function register(items: Item[]) {
-  for (const it of items) registry.set(it.id, it);
+const registry = new Map<Lang, Map<string, Item>>();
+export function knownItems() { return [...(registry.get(cfg().lang)?.values() || [])]; }
+function register(items: Item[], lang: Lang) {
+  let bucket = registry.get(lang);
+  if (!bucket) registry.set(lang, bucket = new Map());
+  for (const it of items) bucket.set(it.id, it);
   addToSearchIndex(items);
 }
 
@@ -91,7 +93,7 @@ export async function fetchRow(src: RowSource): Promise<Item[]> {
       items = await repairHeroArt(items);
     }
   }
-  register(items);
+  register(items, lang);
   return items;
 }
 
@@ -219,7 +221,7 @@ async function loadMeta(type: Kind, id: string): Promise<Meta> {
     }
   }
   if (!meta.similar?.length) meta.similar = await similarFromCatalog(meta).catch(() => []);
-  register([meta]);
+  register([meta], lang);
   return meta;
 }
 
@@ -330,7 +332,7 @@ export async function searchTitles(q: string): Promise<Item[]> {
     items = (await cinemetaSearch(q)).map((x) => ({ ...x, searchName: x.name }));
     if (lang === 'he') items = await localizeHebrew(items);
   }
-  register(items);
+  register(items, lang);
   return items;
 }
 
@@ -355,10 +357,23 @@ export async function localizeSaved(items: Item[], lang: Lang): Promise<Item[]> 
   const out: Item[] = [];
   const heTargets: Item[] = [];
   await Promise.all(items.map(async (it) => {
-    const k = lang + '|' + it.id;
+    const k = `${tmdbKey}|${lang}|${it.type}|${it.id}`;
     if (locCache.has(k)) return;
-    if (tmdbKey && it.tmdbId) {
-      try { locCache.set(k, await tmdbLocalize(tmdbKey, lang, it.type, it.tmdbId)); } catch { locCache.set(k, {}); }
+    const imdb = it.imdbId || (/^tt\d+$/.test(it.id) ? it.id : undefined);
+    if (tmdbKey && (it.tmdbId || imdb)) {
+      try {
+        const found = it.tmdbId ? it : await tmdbFindImdb(tmdbKey, lang, imdb!, it.type);
+        if (found?.tmdbId) {
+          locCache.set(k, await tmdbLocalize(tmdbKey, lang, found.type, found.tmdbId));
+          return;
+        }
+      } catch { /* retry next time; use Cinemeta/Wikidata below */ }
+    }
+    if (lang === 'en' && imdb) {
+      try {
+        const meta = await cinemetaMeta(it.type, imdb);
+        locCache.set(k, { name: meta.name, originalName: meta.originalName, poster: meta.poster, background: meta.background, logo: undefined });
+      } catch { if (it.originalName) locCache.set(k, { name: it.originalName }); }
     } else if (lang === 'he' && (it.imdbId || it.id.startsWith('tt'))) {
       heTargets.push(it);
     } else if (lang === 'en' && it.originalName) {
@@ -367,9 +382,9 @@ export async function localizeSaved(items: Item[], lang: Lang): Promise<Item[]> 
   }));
   if (heTargets.length) {
     const loc = await localizeHebrew(heTargets);
-    loc.forEach((x) => locCache.set('he|' + x.id, x.name !== heTargets.find((h) => h.id === x.id)?.name ? { name: x.name, originalName: x.originalName } : {}));
+    loc.forEach((x) => locCache.set(`${tmdbKey}|he|${x.type}|${x.id}`, x.name !== heTargets.find((h) => h.id === x.id)?.name ? { name: x.name, originalName: x.originalName } : {}));
   }
-  for (const it of items) out.push({ ...it, ...(locCache.get(lang + '|' + it.id) || {}) });
+  for (const it of items) out.push({ ...it, ...(locCache.get(`${tmdbKey}|${lang}|${it.type}|${it.id}`) || {}) });
   return out;
 }
 
@@ -435,7 +450,7 @@ export async function recommendationsFor(item: Item): Promise<Item[]> {
     }
     if (tmdbId) {
       const items = await tmdbRecommendations(tmdbKey, lang, type, tmdbId);
-      register(items);
+      register(items, lang);
       return items;
     }
   }

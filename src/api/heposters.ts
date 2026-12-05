@@ -59,7 +59,7 @@ export function usePoster(it: Item): string | undefined {
     hePoster(article).then((x) => live && setP(x));
     return () => { live = false; };
   }, [article]);
-  if (p) return p;
+  if (article && p) return p;
   if (it.poster) return it.poster;
   const imdb = it.imdbId || (/^tt\d+$/.test(it.id) ? it.id : undefined);
   return imdb ? `https://images.metahub.space/poster/medium/${imdb}/img` : undefined;
@@ -171,14 +171,15 @@ export function isImageFailed(url: string | undefined): boolean {
 export function markImageLoaded(originalUrl: string | undefined, loadedUrl: string | undefined) {
   if (!originalUrl || !loadedUrl || originalUrl === loadedUrl) return;
   if (workingFallbacks.size > 2000) workingFallbacks.delete(workingFallbacks.keys().next().value!);
-  workingFallbacks.set(originalUrl, loadedUrl);
+  workingFallbacks.set(getState().settings.lang + '|' + originalUrl, loadedUrl);
 }
 
 export function peekImageFallback(url: string | undefined): string | undefined {
   if (!url) return undefined;
-  const hit = workingFallbacks.get(url);
+  const key = getState().settings.lang + '|' + url;
+  const hit = workingFallbacks.get(key);
   if (hit && failedUrls.has(hit)) {
-    workingFallbacks.delete(url);
+    workingFallbacks.delete(key);
     return undefined;
   }
   return hit;

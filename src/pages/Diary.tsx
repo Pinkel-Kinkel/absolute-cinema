@@ -16,7 +16,7 @@ import {
 } from '../components/Icons';
 import { navigate, titleHref } from '../router';
 import { localizeSaved } from '../api/meta';
-import type { HistoryEntry, Kind, Rating, WatchLogEntry } from '../types';
+import type { Item, HistoryEntry, Kind, Rating, WatchLogEntry } from '../types';
 import { Img } from '../components/ui';
 import './diary.css';
 
@@ -147,7 +147,8 @@ export function Diary() {
   const [cursor, setCursor] = useState({ y: now.getFullYear(), m: now.getMonth() });
   const [sel, setSel] = useState<string | null>(null);
   const [dir, setDir] = useState(1);
-  const [names, setNames] = useState<Record<string, string>>({});
+  const [localized, setLocalized] = useState<{ lang: string; items: Record<string, Item> }>({ lang: '', items: {} });
+  const localizedItems = localized.lang === lang ? localized.items : {};
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
@@ -187,14 +188,14 @@ export function Diary() {
     ];
     localizeSaved(items as any, lang).then((list) => {
       if (!live) return;
-      const m: Record<string, string> = {};
-      list.forEach((x) => (m[x.id] = x.name));
-      setNames(m);
+      const m: Record<string, Item> = {};
+      list.forEach((x) => (m[x.id] = x));
+      setLocalized({ lang, items: m });
     });
     return () => {
       live = false;
     };
-  }, [log.length, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [log, history, storeItems, lang]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const first = new Date(cursor.y, cursor.m, 1);
   const startPad = first.getDay(); // weeks start on Sunday
@@ -367,8 +368,8 @@ export function Diary() {
     const firstEntry = g.entries[0];
     const h = history[g.itemId];
     const snap = h?.item || storeItems[g.itemId];
-    const title = names[g.itemId] || firstEntry.name;
-    const poster = snap?.poster || firstEntry.poster;
+    const title = localizedItems[g.itemId]?.name || firstEntry.name;
+    const poster = localizedItems[g.itemId]?.poster || snap?.poster || firstEntry.poster;
     const initial = (title || '?').trim()[0] || '?';
     const isMulti = g.entries.length > 1;
     const isSeries = g.type === 'series' || g.entries.some((e) => e.season !== undefined);
@@ -642,7 +643,7 @@ export function Diary() {
                   const isToday = c.date === today;
                   const isSel = c.date === sel;
                   const tip = count
-                    ? [...new Set(list.map((e) => names[e.itemId] || e.name))].slice(0, 3).join(' · ')
+                    ? [...new Set(list.map((e) => localizedItems[e.itemId]?.name || e.name))].slice(0, 3).join(' · ')
                     : undefined;
                   return (
                     <button

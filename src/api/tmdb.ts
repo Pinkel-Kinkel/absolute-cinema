@@ -84,8 +84,21 @@ export function img(path: string | null | undefined, size: string) {
 
 const HE_LANGS = new Set(['he', 'iw']);
 const hePosterUrls = new Set<string>();
-const heLogoUrls = new Set<string>();
-const enLogoUrls = new Set<string>();
+// Keep verified language tags across reloads; saved logos must not change language by losing provenance.
+function loadLogoUrls(lang: Lang): Set<string> {
+  try {
+    const urls = JSON.parse(localStorage.getItem('tmdb-logo-language-' + lang) || '[]');
+    return new Set(Array.isArray(urls) ? urls.filter((u) => typeof u === 'string').slice(-2000) : []);
+  } catch { return new Set(); }
+}
+const heLogoUrls = loadLogoUrls('he');
+const enLogoUrls = loadLogoUrls('en');
+function persistLogoLanguages() {
+  try {
+    localStorage.setItem('tmdb-logo-language-he', JSON.stringify([...heLogoUrls]));
+    localStorage.setItem('tmdb-logo-language-en', JSON.stringify([...enLogoUrls]));
+  } catch { /* storage unavailable: fetched logos still carry in-memory tags */ }
+}
 const HAS_HEB = /[\u0590-\u05FF]/;
 const HAS_LATIN = /[A-Za-z]/;
 const PURE_LATIN = /^[A-Za-z\u00C0-\u024F\u1E00-\u1EFF0-9\s.'’\-:,!&()]+$/;
@@ -427,17 +440,19 @@ function markHebrewPoster(url?: string) {
 }
 
 function markHebrewLogo(url?: string) {
-  if (!url) return;
+  if (!url || heLogoUrls.has(url)) return;
   if (heLogoUrls.size > 2000) heLogoUrls.delete(heLogoUrls.values().next().value!);
   enLogoUrls.delete(url);
   heLogoUrls.add(url);
+  persistLogoLanguages();
 }
 
 function markEnglishLogo(url?: string) {
-  if (!url) return;
+  if (!url || enLogoUrls.has(url)) return;
   if (enLogoUrls.size > 2000) enLogoUrls.delete(enLogoUrls.values().next().value!);
   heLogoUrls.delete(url);
   enLogoUrls.add(url);
+  persistLogoLanguages();
 }
 
 /** True when a URL points at TMDB's image host (directly or via the wsrv.nl proxy). */
@@ -476,17 +491,18 @@ export function selectDisplayLogo(opts: {
   itemLogo?: string;
   failed?: Record<string, true>;
 }): string | undefined {
-  const { lang, hasTmdbKey, metaLogo, itemLogo, failed } = opts;
+  const { lang, metaLogo, itemLogo, failed } = opts;
   const okTmdb = (u?: string) => (u && isTmdbImageUrl(u) && !failed?.[u] ? u : undefined);
   const m = okTmdb(metaLogo);
   const it = okTmdb(itemLogo);
   if (lang === 'he') {
-    if (m && (isHebrewLogoUrl(m) || (hasTmdbKey && !isEnglishLogoUrl(m)))) return m;
+    if (m && (isHebrewLogoUrl(m))) return m;
     if (it && isHebrewLogoUrl(it)) return it;
     return undefined;
   }
+  // Fresh English metadata is supplied by the language-keyed API; saved item logos require a verified tag.
   if (m && !isHebrewLogoUrl(m)) return m;
-  if (it && !isHebrewLogoUrl(it)) return it;
+  if (it && isEnglishLogoUrl(it)) return it;
   return undefined;
 }
 

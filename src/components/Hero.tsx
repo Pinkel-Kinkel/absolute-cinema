@@ -122,7 +122,7 @@ export function Hero({
     };
     window.addEventListener('hero-step', onStep);
     return () => window.removeEventListener('hero-step', onStep);
-  });
+  }, [list.length]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (window.scrollY > 200 || (e.target as HTMLElement)?.tagName === 'INPUT') return;
@@ -131,7 +131,7 @@ export function Hero({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [list.length, rtl]); // eslint-disable-line react-hooks/exhaustive-deps
   const idx = list.length ? (i < list.length ? i : 0) : 0;
   const cur = list[idx];
   const inList = useStore((s) => !!cur && s.myList.some((x) => x.id === cur.id));
@@ -391,14 +391,11 @@ export function Hero({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 1.1, ease: 'easeInOut' }}
+          transition={{ duration: 0.35, ease: 'easeInOut' }}
         >
-          <motion.img
+          <img
             src={it.background}
             alt=""
-            initial={{ scale: 1.12 }}
-            animate={{ scale: 1.0 }}
-            transition={{ duration: SLIDE_MS / 1000 + 2, ease: 'linear' }}
           />
         </motion.div>
       </AnimatePresence>

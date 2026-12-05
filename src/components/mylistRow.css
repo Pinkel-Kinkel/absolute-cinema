@@ -57,7 +57,6 @@
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
   border: 1px solid rgba(255, 255, 255, 0.08);
   transition: transform 0.28s var(--ease), box-shadow 0.28s var(--ease), border-color 0.25s;
-  will-change: transform;
 }
 
 @media (hover: hover) {

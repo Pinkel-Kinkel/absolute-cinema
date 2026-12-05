@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
 import { motion } from 'framer-motion';
 import type { Item, HistoryEntry } from '../types';
 import { navigate, titleHref, watchHref } from '../router';
@@ -108,12 +108,16 @@ function useHebrewCardArt(it: Item, active: boolean): TmdbHeCard | null {
   return fetched.key === reqKey ? fetched.art : null;
 }
 
+let profileCache: { history: unknown; ratings: unknown; myList: unknown; items: unknown; value: ReturnType<typeof buildProfile> } | undefined;
 export function useProfile() {
   const history = useStore((s) => s.history);
   const ratings = useStore((s) => s.ratings);
   const myList = useStore((s) => s.myList);
   const items = useStore((s) => s.items);
-  return useMemo(() => buildProfile({ history, ratings, myList, items } as any), [history, ratings, myList, items]);
+  if (!profileCache || profileCache.history !== history || profileCache.ratings !== ratings || profileCache.myList !== myList || profileCache.items !== items) {
+    profileCache = { history, ratings, myList, items, value: buildProfile({ history, ratings, myList, items } as any) };
+  }
+  return profileCache.value;
 }
 
 // one observer for all poster cards: off-screen cards don't spend OMDb's daily quota until scrolled near
@@ -171,13 +175,7 @@ export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; 
     const el = ref.current;
     if (!el) return;
     updateHoverPointer(instanceId, el, e.clientX, e.clientY);
-    if (isPreviewOpen) return;
-    const r = el.getBoundingClientRect();
-    const x = (e.clientX - r.left) / r.width;
-    const y = (e.clientY - r.top) / r.height;
-    el.style.transform = `rotateY(${(x - 0.5) * 10}deg) rotateX(${(0.5 - y) * 10}deg) scale(1.06)`;
-    el.style.setProperty('--mx', `${x * 100}%`);
-    el.style.setProperty('--my', `${y * 100}%`);
+
   };
   const onLeave = () => {
     const el = ref.current;
@@ -187,18 +185,15 @@ export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; 
 
   return (
     <>
-      <motion.a
+      <a
         href={'#' + titleHref(item.type, item.id)}
         className={`card${isPreviewOpen ? ' card-preview-open' : ''}`}
-        initial={{ opacity: 0, y: 18 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5, delay: Math.min(index, 10) * 0.04, ease: [0.22, 1, 0.36, 1] }}
         onPointerEnter={onEnter}
         onPointerMove={onMove}
         onPointerLeave={onLeave}
         onClick={() => closeHoverPreview()}
       >
-        <div className="card-inner" ref={ref} style={{ transition: 'transform 0.35s cubic-bezier(0.22,1,0.36,1), box-shadow 0.35s' }}>
+        <div className="card-inner" ref={ref}>
           <Img src={poster} alt={shownName} loading="lazy" fallback={<div className="card-fallback">{shownName}</div>} />
           <div className="card-shine" />
           {match && match >= 70 ? <span className="card-badge">{match}%</span> : null}
@@ -215,7 +210,7 @@ export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; 
         </div>
         <div className="card-label" dir="auto">{shownName}</div>
         {item.year ? <div className="card-year">{item.year}</div> : null}
-      </motion.a>
+      </a>
       <HoverPreviewPortal
         instanceId={instanceId}
         activeHover={activeHover}

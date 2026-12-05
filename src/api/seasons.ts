@@ -97,13 +97,13 @@ export function seasonSubtitle(name: string | null | undefined, showNames: (stri
 /** The season's own name, when it is a story of its own (not "Dexter, season 3" or "1st STAGE"). */
 export function seasonOwnName(s: SeasonInfo | undefined, lang: Lang, showNames: (string | undefined)[]): string | null {
   if (!s) return null;
-  const name = (lang === 'he' && s.he) || s.en || s.he;
+  const name = (lang === 'he' ? s.he || s.en : s.en) || '';
   return isOwnSeasonName(name, showNames) ? name.trim() : null;
 }
 
 export function seasonText(s: SeasonInfo | undefined, lang: Lang) {
   if (!s) return null;
-  return (lang === 'he' && s.heText) || s.enText || s.heText || null;
+  return (lang === 'he' ? s.heText || s.enText : s.enText) || null;
 }
 
 // ---------- Metahub URL parsing & episode title preference (pure, testable) ----------

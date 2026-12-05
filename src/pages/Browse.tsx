@@ -196,23 +196,23 @@ function ContinueRow({ tab }: { tab: Tab }) {
     .filter((h) => tabFilter(tab)(h.item))
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 20), [history, tab]);
-  const [names, setNames] = useState<Record<string, string>>({});
+  const [localized, setLocalized] = useState<{ lang: string; items: Record<string, Item> }>({ lang: '', items: {} });
   useEffect(() => {
     let live = true;
     localizeSaved(list.map((h) => h.item), lang).then((items) => {
       if (!live) return;
-      const m: Record<string, string> = {};
-      items.forEach((x) => (m[x.id] = x.name));
-      setNames(m);
+      const m: Record<string, Item> = {};
+      items.forEach((x) => (m[x.id] = x));
+      setLocalized({ lang, items: m });
     });
     return () => { live = false; };
-  }, [list.length, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [list, lang]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!list.length) return null;
   return (
     <RowShell title={t('continueWatching')} count={list.length}>
       <AnimatePresence>
         {list.map((h: HistoryEntry, i) => (
-          <ContinueCard key={h.item.id} entry={{ ...h, item: { ...h.item, name: names[h.item.id] || h.item.name } }} index={i} onRemove={() => removeFromContinue(h.item.id)} />
+          <ContinueCard key={h.item.id} entry={{ ...h, item: localized.lang === lang ? localized.items[h.item.id] || h.item : h.item }} index={i} onRemove={() => removeFromContinue(h.item.id)} />
         ))}
       </AnimatePresence>
     </RowShell>
@@ -257,6 +257,6 @@ function BecauseRow({ tab }: { tab: Tab }) {
 
 function SeedRow({ seed, lang, title, load }: { seed: Item; lang: 'he' | 'en'; title: string; load: () => Promise<Item[]> }) {
   const [name, setName] = useState(seed.name);
-  useEffect(() => { localizeSaved([seed], lang).then(([x]) => setName(x.name)); }, [seed.id, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { let live = true; localizeSaved([seed], lang).then(([x]) => { if (live) setName(x.name); }); return () => { live = false; }; }, [seed.id, lang]); // eslint-disable-line react-hooks/exhaustive-deps
   return <Row title={`${title} ${name}`} load={load} deps={[seed.id, lang]} />;
 }

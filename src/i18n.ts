@@ -2,6 +2,8 @@ import { useStore } from './store';
 import type { Lang } from './types';
 
 const he = {
+  downloads: 'הורדות', downloadsEmpty: 'אין עדיין הורדות במכשיר הזה', downloadsUnsupported: 'הורדות זמינות באפליקציית Android', downloadPreparing: 'מכין הורדה…', downloadFailed: 'ההורדה לא הצליחה. נסו שוב כשיש חיבור לאינטרנט.', downloadReady: 'מוכן לצפייה', downloadPaused: 'מושהה', downloadRestart: 'הורד מחדש', downloadPause: 'השהה', downloadDelete: 'מחק', downloadCancel: 'בטל הורדה', downloadPauseHint: 'השהיה מוחקת את החלק שהורד. ההורדה הבאה תתחיל מחדש.', downloadSubtitlesHint: 'נשמרות רק כתוביות התואמות למקור. ייתכן שלא יהיו כתוביות בכל שפה.', downloadNoSubtitles: 'לא נשמרו כתוביות תואמות', downloadError: 'לא ניתן להשלים את הפעולה. נסו שוב.',
+
   accountOpenInApp: 'פתח באפליקציית Absolute Cinema', subSyncing: 'מסנכרן כתוביות לפי השמע…', subSyncedByAudio: 'הכתוביות סונכרנו לפי השמע', subOtherTiming: 'הכתוביות לא מסונכרנות? נסה תזמון אחר', fillScreen: 'מלא את המסך', fitScreen: 'הצג את כל התמונה',
   accountBrowserDone: 'מחובר! אפשר לחזור לאפליקציה', accountBrowserWaiting: 'ממשיכים בדפדפן… בחר את חשבון ה-Gmail שלך ואז חזור לאפליקציה', accountBrowserReopen: 'פתח את Chrome', accountBrowserManual: 'אם Chrome לא נפתח: פתח את Chrome בעצמך והקלד את הכתובת הזו:',
   home: 'בית', movies: 'סרטים', series: 'סדרות', anime: 'אנימה', myList: 'הרשימה שלי', listWatched: 'נצפו', nativeUpdateText: 'עדכון קטן לאפליקציה זמין: ההתקנה מעדכנת במקום, בלי למחוק כלום', nativeUpdateBtn: 'עדכן', nativeUpdating: 'מוריד…', advancedKeys: 'מתקדם: מפתחות API משלך (לא חובה, הכול כבר מובנה)', listAllWatched: 'צפית בכל מה ששמרת. מה שנצפה עבר ל״נצפו״ למטה.', diary: 'יומן צפייה',
@@ -225,6 +227,8 @@ const he = {
 type Dict = typeof he;
 
 const en: Dict = {
+  downloads: 'Downloads', downloadsEmpty: 'No downloads on this device yet', downloadsUnsupported: 'Downloads are available in the Android app', downloadPreparing: 'Preparing download...', downloadFailed: 'Download failed. Try again when connected to the internet.', downloadReady: 'Ready to watch', downloadPaused: 'Paused', downloadRestart: 'Download again', downloadPause: 'Pause', downloadDelete: 'Delete', downloadCancel: 'Cancel download', downloadPauseHint: 'Pausing removes the partial file. Downloading again starts from the beginning.', downloadSubtitlesHint: 'Only subtitles matched to the source are saved. Some languages may be unavailable.', downloadNoSubtitles: 'No matching subtitles saved', downloadError: 'Could not complete this action. Please try again.',
+
   accountOpenInApp: 'Open in the Absolute Cinema app', subSyncing: 'Syncing subtitles to the sound…', subSyncedByAudio: 'Subtitles synced to the sound', subOtherTiming: 'Out of sync? Try another timing', fillScreen: 'Fill the screen', fitScreen: 'Show the whole picture',
   accountBrowserDone: 'Signed in! You can go back to the app', accountBrowserWaiting: 'Continue in your browser… pick your Gmail account, then come back to the app', accountBrowserReopen: 'Open Chrome', accountBrowserManual: 'If Chrome does not open: open Chrome yourself and type this address:',
   home: 'Home', movies: 'Movies', series: 'Series', anime: 'Anime', myList: 'My List', listWatched: 'Watched', nativeUpdateText: 'A small app update is ready: it installs in place and keeps everything', nativeUpdateBtn: 'Update', nativeUpdating: 'Downloading…', advancedKeys: 'Advanced: your own API keys (optional, everything is built in)', listAllWatched: 'You watched everything you saved. Watched titles moved to "Watched" below.', diary: 'Diary',

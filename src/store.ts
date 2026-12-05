@@ -114,16 +114,25 @@ export async function loadFromServer() {
 let dirty = false;
 let localDirty = false;
 let localIdleId = 0;
+let serializedState: AppState | undefined;
+let serializedBody = '';
+function serializeState() {
+  if (serializedState !== state) {
+    serializedBody = JSON.stringify(state);
+    serializedState = state;
+  }
+  return serializedBody;
+}
 function writeLocal() {
   localDirty = false;
-  try { localStorage.setItem('ac-state', JSON.stringify(state)); } catch { /* full */ }
+  try { localStorage.setItem('ac-state', serializeState()); } catch { /* full */ }
 }
 function flush() {
   if (localDirty) writeLocal();
   if (!serverLoaded || !dirty || !apiFn) return;
   dirty = false;
   clearTimeout(saveTimer);
-  const body = JSON.stringify(state);
+  const body = serializeState();
   apiFn('/api/state', { method: 'PUT', body, headers: { 'Content-Type': 'application/json' }, keepalive: body.length < 60000 }).catch(() => { dirty = true; });
 }
 if (typeof window !== 'undefined') window.addEventListener('pagehide', flush);
@@ -141,7 +150,7 @@ function persist() {
     else localIdleId = window.setTimeout(() => { localIdleId = 0; if (localDirty) writeLocal(); }, 50);
   }
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(flush, 600);
+  saveTimer = setTimeout(flush, 1500);
 }
 
 function emit(save = true) {
@@ -189,8 +198,8 @@ export function updateSettings(patch: Partial<Settings>) {
 }
 
 function snapshot(item: Item): Item {
-  const { id, type, name, poster, background, year, genres, imdbRating, imdbId, tmdbId, cast, director, country, anime, logo, heArticle } = item;
-  return { id, type, name, poster, background, year, genres, imdbRating, imdbId, tmdbId, cast: cast?.slice(0, 6), director, country, anime, logo, heArticle };
+  const { id, type, name, originalName, originalLanguage, poster, background, year, genres, imdbRating, imdbId, tmdbId, cast, director, country, anime, logo, heArticle } = item;
+  return { id, type, name, originalName, originalLanguage, poster, background, year, genres, imdbRating, imdbId, tmdbId, cast: cast?.slice(0, 6), director, country, anime, logo, heArticle };
 }
 
 export function rememberItem(item: Item) {

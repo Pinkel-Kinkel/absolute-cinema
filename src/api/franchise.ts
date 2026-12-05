@@ -9,10 +9,11 @@ export interface Franchise { collection: FItem[]; related: FItem[]; films?: FIte
 
 const cache = new Map<string, Promise<Franchise>>();
 export function getFranchise(imdb: string, type: Kind): Promise<Franchise> {
-  const k = type + imdb;
+  const { lang, tmdbKey } = getState().settings;
+  const k = `${lang}|${tmdbKey}|${type}|${imdb}`;
   if (!cache.has(k)) {
     const p = api(`/api/franchise?imdb=${imdb}&type=${type}`).then((r) => r.json()).then((j) => ({ collection: [], related: [], next: null, prev: null, ...j }))
-      .then((f: Franchise) => (type === 'movie' ? withTmdbCollection(f, imdb) : f));
+      .then((f: Franchise) => (type === 'movie' ? withTmdbCollection(f, imdb, tmdbKey, lang) : f));
     cache.set(k, p);
     p.then((f: any) => { if (f.error) setTimeout(() => cache.delete(k), 60000); }, () => cache.delete(k));
   }
@@ -20,8 +21,7 @@ export function getFranchise(imdb: string, type: Kind): Promise<Franchise> {
 }
 
 /** With a TMDB key, a movie's film series is its TMDB collection; Wikidata's answer stays only when TMDB has none. */
-async function withTmdbCollection(f: Franchise, imdb: string): Promise<Franchise> {
-  const { tmdbKey, lang } = getState().settings;
+async function withTmdbCollection(f: Franchise, imdb: string, tmdbKey: string, lang: Lang): Promise<Franchise> {
   if (!tmdbKey) return f;
   const parts = await tmdbCollectionByImdb(tmdbKey, lang, imdb).catch(() => []);
   if (parts.length < 2) return f;
@@ -33,7 +33,7 @@ async function withTmdbCollection(f: Franchise, imdb: string): Promise<Franchise
   return { ...f, collection, prev: i > 0 ? collection[i - 1] : null, next: i >= 0 ? collection[i + 1] || null : f.next };
 }
 
-export function fItemName(f: FItem, lang: Lang) { return (lang === 'he' && f.he) || f.en || f.he || f.imdb; }
+export function fItemName(f: FItem, lang: Lang) { return (lang === 'he' ? f.he || f.en : f.en) || f.imdb; }
 
 export function fToItem(f: FItem, lang: Lang): Item {
   return {

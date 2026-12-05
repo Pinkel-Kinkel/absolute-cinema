@@ -17,6 +17,8 @@ import { Nav } from './components/Nav';
 import { isCategoryChipsRoute, MobileCategoryChips, MobileTabs } from './components/MobileTabs';
 import { Toasts } from './components/ui';
 import { Browse } from './pages/Browse';
+import { supportsDownloads } from './lib/downloads';
+import { Downloads } from './pages/Downloads';
 import { Detail } from './pages/Detail';
 import { Player } from './pages/Player';
 import { Search } from './pages/Search';
@@ -137,6 +139,7 @@ export function App({ introActive = false }: { introActive?: boolean }) {
     case 'anime': page = <Browse tab="anime" />; break;
     case 'title': page = <Detail type={parts[1] as Kind} id={parts[2]} autoplay={query.get('play') === '1'} />; key = path + lang; break;
     case 'search': page = <Search initial={query.get('q') || ''} autoFocus={query.get('focus') === '1'} />; break;
+    case 'downloads': page = <Downloads />; break;
     case 'list': page = <MyList />; break;
     case 'diary': page = <Diary />; break;
     case 'settings': page = <Settings group={parts[1]} />; break;
@@ -152,6 +155,7 @@ export function App({ introActive = false }: { introActive?: boolean }) {
     <MotionConfig reducedMotion={reduce ? 'always' : 'user'}>
     <div className={`app${showPhoneChips ? ' has-phone-chips' : ''}`}>
       <Nav path={path} />
+      {supportsDownloads() && head !== 'downloads' && <a href="#/downloads" className="btn btn-glass" style={{ position: 'fixed', insetInlineEnd: 16, bottom: 84, zIndex: 90 }}>{t('downloads')}</a>}
       {showPhoneChips ? <MobileCategoryChips path={path} /> : null}
       {/* a plain fade-in per page: no exit stage, so a quick second navigation can never leave an empty screen */}
       <main key={key + ':' + heal} className="page-fade">
