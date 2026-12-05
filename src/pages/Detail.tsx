@@ -579,7 +579,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               <iframe
                 ref={inlineRef}
                 className="dp-media-trailer"
-                src={`https://www.youtube-nocookie.com/embed/${inlineKey}?autoplay=1&mute=1&controls=0&playsinline=1&loop=1&playlist=${inlineKey}&modestbranding=1&rel=0&iv_load_policy=3&enablejsapi=1`}
+                src={`https://www.youtube-nocookie.com/embed/${inlineKey}?autoplay=1&mute=1&controls=0&playsinline=1&loop=1&playlist=${inlineKey}&modestbranding=1&rel=0&iv_load_policy=3&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`}
                 allow="autoplay; encrypted-media"
                 title={t('trailer')}
                 style={{ opacity: inlinePlaying ? 1 : 0 }}
