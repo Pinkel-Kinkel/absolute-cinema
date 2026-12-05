@@ -182,7 +182,7 @@ export function startTvNav() {
       const target = document.querySelector<HTMLElement>('.detail-actions .btn-primary') || document.querySelector<HTMLElement>('.hero .btn-primary')
         || (tries >= 12 ? document.querySelector<HTMLElement>('.row-track .card') : null);
       if (target) { target.focus({ preventScroll: true }); return; }
-      if (++tries < 40) window.setTimeout(pick, 250);
+      if (++tries < 80) window.setTimeout(pick, 250);
     };
     window.setTimeout(pick, 300);
   };
