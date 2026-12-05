@@ -65,6 +65,12 @@ public class NativePlayerActivity extends AppCompatActivity {
     private JSONObject request;
     private File requestFile;
     private ResultReceiver progressReceiver;
+    // what the TV is really doing, reported back to the app (decoder, picture, dropped frames, stalls)
+    private String diagDecoder = "";
+    private String diagVideo = "";
+    private String diagAudio = "";
+    private long diagDropped = 0;
+    private int diagStalls = 0;
     private PlayerView playerView;
     private ExoPlayer player;
     private long positionMs;
@@ -232,7 +238,26 @@ public class NativePlayerActivity extends AppCompatActivity {
                 @Override
                 public void onVideoInputFormatChanged(EventTime eventTime, Format format,
                         DecoderReuseEvaluation decoderReuseEvaluation) {
+                    diagVideo = format.sampleMimeType + " " + format.codecs + " " + format.width + "x" + format.height
+                        + " " + format.frameRate + "fps " + (format.bitrate > 0 ? format.bitrate / 1000 + "kbps" : "");
                     matchDisplayFrameRate(format.frameRate);
+                }
+
+                @Override
+                public void onAudioInputFormatChanged(EventTime eventTime, Format format,
+                        DecoderReuseEvaluation decoderReuseEvaluation) {
+                    diagAudio = format.sampleMimeType + " " + format.channelCount + "ch " + format.sampleRate + "Hz";
+                }
+
+                @Override
+                public void onVideoDecoderInitialized(EventTime eventTime, String decoderName,
+                        long initializedTimestampMs, long initializationDurationMs) {
+                    diagDecoder = decoderName;
+                }
+
+                @Override
+                public void onDroppedVideoFrames(EventTime eventTime, int droppedFrames, long elapsedMs) {
+                    diagDropped += droppedFrames;
                 }
             });
             player.addListener(new Player.Listener() {
@@ -244,6 +269,7 @@ public class NativePlayerActivity extends AppCompatActivity {
 
                 @Override
                 public void onPlaybackStateChanged(int state) {
+                    if (state == Player.STATE_BUFFERING && player != null && player.getCurrentPosition() > 3000) diagStalls++;
                     if (state == Player.STATE_ENDED) {
                         ended = true;
                         finish();
@@ -417,7 +443,23 @@ public class NativePlayerActivity extends AppCompatActivity {
         Bundle data = new Bundle();
         data.putLong("positionMs", positionMs);
         data.putLong("durationMs", durationMs);
+        data.putString("diag", diagnostics());
         progressReceiver.send(0, data);
+    }
+
+    private String diagnostics() {
+        String display = "";
+        try {
+            Display d = getWindowManager().getDefaultDisplay();
+            if (d != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Display.Mode m = d.getMode();
+                display = m.getPhysicalWidth() + "x" + m.getPhysicalHeight() + "@" + m.getRefreshRate()
+                    + (displayModeChanged ? " (switched)" : "");
+            }
+        } catch (RuntimeException ignored) { /* unknown */ }
+        return "decoder=" + diagDecoder + "; video=" + diagVideo + "; audio=" + diagAudio
+            + "; display=" + display + "; dropped=" + diagDropped + "; stalls=" + diagStalls
+            + "; device=" + Build.MANUFACTURER + " " + Build.MODEL + " sdk" + Build.VERSION.SDK_INT;
     }
 
     @Override
@@ -429,7 +471,8 @@ public class NativePlayerActivity extends AppCompatActivity {
             Intent result = new Intent()
                 .putExtra("positionMs", positionMs)
                 .putExtra("durationMs", durationMs)
-                .putExtra("ended", ended);
+                .putExtra("ended", ended)
+                .putExtra("diag", diagnostics());
             if (error != null) result.putExtra("error", error);
             if (errorCode != null) result.putExtra("errorCode", errorCode);
             setResult(RESULT_OK, result);

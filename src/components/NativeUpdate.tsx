@@ -7,7 +7,7 @@ import { useT } from '../i18n';
 /** Raise this (and publish a new APK + public/native-version.json) only when the web app needs new native code. */
 export const MIN_NATIVE_VERSION = 5; // 5: black launch, no yellow TV focus frame (4: back gesture inside the app)
 /** TVs need the native player (6); phones keep working on 5 without an update. */
-export const MIN_NATIVE_VERSION_TV = 7;
+export const MIN_NATIVE_VERSION_TV = 8;
 
 interface NativeInfo { versionCode: number }
 const CinemaNative = registerPlugin<{

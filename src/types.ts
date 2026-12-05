@@ -90,6 +90,8 @@ export interface StremioAccountInfo {
 }
 
 export interface Settings {
+  /** the TV's last native playback report (decoder, picture, dropped frames): synced so it can be read from the PC */
+  tvPlaybackReport?: string;
   lang: Lang;
   tmdbKey: string;
   omdbKey: string;

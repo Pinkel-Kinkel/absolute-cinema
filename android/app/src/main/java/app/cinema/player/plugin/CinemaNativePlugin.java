@@ -168,6 +168,7 @@ public class CinemaNativePlugin extends Plugin {
                         JSObject progress = new JSObject();
                         progress.put("positionMs", data.getLong("positionMs", 0L));
                         progress.put("durationMs", data.getLong("durationMs", 0L));
+                        progress.put("diag", data.getString("diag", ""));
                         notifyListeners("nativeProgress", progress);
                     }
                 });
@@ -203,6 +204,7 @@ public class CinemaNativePlugin extends Plugin {
             details.put("positionMs", data.getLongExtra("positionMs", 0L));
             details.put("durationMs", data.getLongExtra("durationMs", 0L));
             details.put("code", code);
+            details.put("diag", data.getStringExtra("diag"));
             call.reject(message, code, details);
             return;
         }
@@ -210,6 +212,7 @@ public class CinemaNativePlugin extends Plugin {
         out.put("positionMs", data.getLongExtra("positionMs", 0L));
         out.put("durationMs", data.getLongExtra("durationMs", 0L));
         out.put("ended", data.getBooleanExtra("ended", false));
+        out.put("diag", data.getStringExtra("diag"));
         call.resolve(out);
     }
 

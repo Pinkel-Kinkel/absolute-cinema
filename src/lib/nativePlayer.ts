@@ -14,12 +14,12 @@ export interface NativePlayOptions {
   subtitleIndex?: number;
   mimeType?: string;
 }
-export interface NativePlayResult { positionMs: number; durationMs: number; ended: boolean }
+export interface NativePlayResult { positionMs: number; durationMs: number; ended: boolean; diag?: string }
 
 interface CinemaNativePlayer {
   getAppInfo(): Promise<{ versionCode?: number; isTv?: boolean }>;
   playVideo(o: NativePlayOptions): Promise<NativePlayResult>;
-  addListener(ev: 'nativeProgress', cb: (p: { positionMs: number; durationMs: number }) => void): Promise<PluginListenerHandle>;
+  addListener(ev: 'nativeProgress', cb: (p: { positionMs: number; durationMs: number; diag?: string }) => void): Promise<PluginListenerHandle>;
 }
 
 const CinemaNative = registerPlugin<CinemaNativePlayer>('CinemaNative');
@@ -57,9 +57,9 @@ export function cuesToVtt(cues: Cue[], offset = 0): string {
   return out.join('\n');
 }
 
-export async function playNative(o: NativePlayOptions, onProgress?: (positionSec: number, durationSec: number) => void): Promise<NativePlayResult> {
+export async function playNative(o: NativePlayOptions, onProgress?: (positionSec: number, durationSec: number, diag?: string) => void): Promise<NativePlayResult> {
   const sub = onProgress
-    ? await CinemaNative.addListener('nativeProgress', (p) => onProgress(p.positionMs / 1000, p.durationMs / 1000))
+    ? await CinemaNative.addListener('nativeProgress', (p) => onProgress(p.positionMs / 1000, p.durationMs / 1000, p.diag))
     : null;
   try {
     return await CinemaNative.playVideo(o);

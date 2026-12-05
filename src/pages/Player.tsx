@@ -3781,7 +3781,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const startSec = Math.max(startAt.current || 0, getRealTime() || 0);
     nativeLastPosRef.current = startSec;
     const list = displayedCues?.length ? [{ vtt: cuesToVtt(displayedCues, offset), label: subSel?.label || (autoTrEnabled ? 'auto' : ''), lang: subSel?.lang || autoTrTarget }] : [];
-    const record = (pos: number, dur: number) => {
+    // what the TV reports about its own playback, kept on the account (read from the PC when it stutters)
+    const report = (diag?: string) => {
+      if (diag) updateSettings({ tvPlaybackReport: `${new Date().toISOString()} ${meta.name} | ${diag}` });
+    };
+    const record = (pos: number, dur: number, diag?: string) => {
+      report(diag);
       if (pos > 0) nativeLastPosRef.current = pos;
       if (!dur || pos < 5) return;
       recordProgress({ item: meta, videoId, season: seasonNum, episode: epNum, epTitle: episode?.title, epThumb: episode?.thumbnail, position: pos, duration: dur, runtimeSec: metaRuntimeRef.current || dur });
@@ -3796,13 +3801,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       subtitleIndex: list.length ? 0 : -1,
       mimeType: current?.isHls ? 'application/x-mpegURL' : undefined,
     }, record).then((r) => {
-      record(r.positionMs / 1000, r.durationMs / 1000);
+      record(r.positionMs / 1000, r.durationMs / 1000, r.diag);
       if (r.ended && nextEp) navigate(watchHref(type, id, nextEp.id), true);
       else navigate(titleHref(type, id), true);
     }).catch((err: unknown) => {
       // the native player could not play it: carry on in the web player from the same point
       nativeFailedRef.current = true;
-      const data = (err as { data?: { positionMs?: number } })?.data;
+      const data = (err as { data?: { positionMs?: number; diag?: string } })?.data;
+      report(`FAILED ${(err as Error)?.message || ''} ${data?.diag || ''}`);
       const at = data?.positionMs ? data.positionMs / 1000 : nativeLastPosRef.current;
       try { localStorage.setItem('ac-native-error', String((err as Error)?.message || err)); } catch { /* ignore */ }
       setNativeMode('off');
