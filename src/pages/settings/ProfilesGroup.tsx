@@ -1,5 +1,9 @@
 import { useState } from 'react';
-import { activeProfile, switchProfile, useStore } from '../../store';
+import { activeProfile, switchProfile, updateProfile, useStore } from '../../store';
+import { isValidEmail, normEmail, setProfileEmail } from '../../api/family';
+import { useAccount } from '../../api/firebase';
+import { toast } from '../../components/ui';
+import type { ProfileMeta } from '../../types';
 import { useT } from '../../i18n';
 import { navigate } from '../../router';
 import {
@@ -44,6 +48,8 @@ export function ProfilesGroup() {
           </div>
         </div>
       </SettingsCard>
+
+      <FamilyCard />
 
       <SettingsCard title={t('cardSwitchProfile')}>
         {profiles.length > 1 ? (
@@ -105,5 +111,57 @@ export function ProfilesGroup() {
         />
       </SettingsCard>
     </>
+  );
+}
+
+/**
+ * Family: each profile can have its own Gmail. Signing in with it opens that profile inside this
+ * account: own history and list, shared keys (Real-Debrid, Gemini), add-ons and settings.
+ */
+function FamilyCard() {
+  const t = useT();
+  const profiles = useStore((s) => s.profiles);
+  const account = useAccount();
+  const isOwner = account.status === 'signedIn' && !!account.accountUid && account.accountUid === account.authUid;
+  if (!isOwner) return null;
+  return (
+    <SettingsCard title={t('familyTitle')} description={t('familyCardHint')}>
+      <div className="set-family-list">
+        {profiles.map((p) => <FamilyRow key={p.id} profile={p} ownerUid={account.accountUid!} ownerEmail={account.profile?.email || ''} />)}
+      </div>
+    </SettingsCard>
+  );
+}
+
+function FamilyRow({ profile, ownerUid, ownerEmail }: { profile: ProfileMeta; ownerUid: string; ownerEmail: string }) {
+  const t = useT();
+  const [email, setEmail] = useState(profile.email || '');
+  const [busy, setBusy] = useState(false);
+  const mail = email.trim() ? normEmail(email) : '';
+  const changed = mail !== (profile.email || '');
+  const valid = !mail || (isValidEmail(mail) && mail !== normEmail(ownerEmail));
+  const save = async () => {
+    if (!changed || !valid) return;
+    setBusy(true);
+    try {
+      await setProfileEmail(ownerUid, profile.id, profile.name, profile.email, mail);
+      updateProfile(profile.id, { email: mail || undefined });
+      toast(mail ? t('familyInviteSaved') : t('familyInviteRemoved'));
+    } catch {
+      toast(t('familyInviteFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="set-family-row">
+      <Avatar profile={profile} size={32} radius={8} />
+      <span className="set-family-name">{profile.name}</span>
+      <input className="input" type="email" dir="ltr" placeholder={t('familyEmailPlaceholder')} value={email}
+        onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void save()} />
+      <button type="button" className="btn btn-glass btn-sm" disabled={!changed || !valid || busy} onClick={() => void save()}>
+        {mail || !profile.email ? t('save') : t('remove')}
+      </button>
+    </div>
   );
 }

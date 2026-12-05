@@ -1889,3 +1889,8 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .nav { background: rgba(8, 8, 12, .92); }
 /* the top bar keeps its labels on one line */
 :root.tv .nav a, :root.tv .nav button { white-space: nowrap; }
+.set-family-list { display: flex; flex-direction: column; gap: 8px; padding: 4px 0; }
+.set-family-row { display: grid; grid-template-columns: auto 90px 1fr auto; align-items: center; gap: 10px; }
+.set-family-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-family-row .input { min-width: 0; height: 38px; }
+@media (max-width: 560px) { .set-family-row { grid-template-columns: auto 1fr auto; } .set-family-row .input { grid-column: 1 / -1; order: 3; } }
