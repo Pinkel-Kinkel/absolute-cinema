@@ -145,7 +145,9 @@ export function startTvNav() {
   // ignore it and keep innerWidth small, so fitTvScreen still zooms there.
   if (window.innerWidth < 1500) {
     const meta = document.querySelector('meta[name="viewport"]');
-    meta?.setAttribute('content', 'width=1600, viewport-fit=cover');
+    // a fixed scale too, or the web view keeps its 1:1 zoom and shows a corner of the page
+    const scale = (window.innerWidth / 1600).toFixed(4);
+    meta?.setAttribute('content', `width=1600, initial-scale=${scale}, minimum-scale=${scale}, maximum-scale=${scale}, user-scalable=no, viewport-fit=cover`);
   }
   fitTvScreen();
   window.setTimeout(fitTvScreen, 300);

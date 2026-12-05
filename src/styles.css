@@ -1924,3 +1924,5 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .card:focus .card-inner { transform: scale(1.06); box-shadow: 0 0 0 3px #fff; }
 :root.tv .card .card-inner { box-shadow: none; }
 :root.tv .row-title, :root.tv .row h2 { font-size: 20px; font-weight: 700; letter-spacing: 0; }
+:root.tv .hero { height: 64vh; }
+:root.tv .hero-title { font-size: 48px; line-height: 1.05; }
