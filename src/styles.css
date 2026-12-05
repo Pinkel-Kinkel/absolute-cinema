@@ -1926,3 +1926,19 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .row-title, :root.tv .row h2 { font-size: 20px; font-weight: 700; letter-spacing: 0; }
 :root.tv .hero { height: 64vh; }
 :root.tv .hero-title { font-size: 48px; line-height: 1.05; }
+/* TV rail v2: icons only, larger, inset from the screen edge (TVs crop the edges), one clean focus */
+:root.tv body { padding-inline-start: 132px; }
+.tv-rail { width: 132px; padding: 36px 0 28px; padding-inline-start: 28px; gap: 10px; background: linear-gradient(to left, #07070b 70%, rgba(7, 7, 11, 0)); border: 0; }
+[dir='ltr'] .tv-rail { background: linear-gradient(to right, #07070b 70%, rgba(7, 7, 11, 0)); }
+.tv-rail-logo { width: 40px; height: 40px; margin-bottom: 26px; }
+.tv-rail a { width: 68px; height: 68px; padding: 0; justify-content: center; border-radius: 20px; color: rgba(255, 255, 255, .5); }
+.tv-rail a span { display: none; }
+.tv-rail a svg { width: 34px; height: 34px; stroke-width: 1.75; }
+.tv-rail a.active { color: #fff; }
+.tv-rail a.active::before { content: none; }
+.tv-rail a.active::after { content: ''; position: absolute; margin-top: 52px; width: 5px; height: 5px; border-radius: 50%; background: #fff; }
+.tv-rail a { position: relative; }
+:root.tv .tv-rail a:focus { background: #fff; color: #000; }
+:root.tv .tv-rail a:focus::after { background: #000; }
+/* the label shows next to the focused icon only */
+:root.tv .tv-rail a:focus span { display: block; position: absolute; inset-inline-start: 84px; white-space: nowrap; padding: 6px 12px; border-radius: 10px; background: #fff; color: #000; font-size: 15px; font-weight: 700; }

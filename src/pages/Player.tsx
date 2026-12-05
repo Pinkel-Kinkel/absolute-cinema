@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { cacheQualityGate, isProbedClip, qualityGateDecision, qualityGateReason, type QualityGateReason } from '../lib/qualityGate';
 import '../components/qualityGate.css';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
@@ -48,7 +49,7 @@ import { PartyPanel, Reactions, IconPeople } from '../components/Party';
 import { EngineStats } from '../components/EngineStats';
 import { LoadingScreen } from '../components/LoadingScreen';
 import { enterImmersive, exitImmersive } from '../lib/immersive';
-import { bestSpeechShift, canHear, lastSpeechDebug, listenForSpeech, relayUrl } from '../lib/audioSync';
+import { bestSpeechShift, canHear, lastSpeechDebug, listenForSpeech, relayUrl, setHeard } from '../lib/audioSync';
 import { SubtitleMenu } from '../components/SubtitleMenu';
 import { getProgress, openTorrent, saveProgress, sourceOf } from '../lib/torrents';
 import { broadcast, onPartyMessage, partyName, useParty, getParty } from '../lib/party';
@@ -1163,10 +1164,16 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [nextOpen, setNextOpen] = useState(false);
   const [nextCountdown, setNextCountdown] = useState(30);
   const [firstFrame, setFirstFrame] = useState(false);
-  // PC: a title opens ready to watch: the loading screen stays (video paused) until the subtitles are
-  // synced to the sound, so the timing never shifts after you started watching. New title = hold again.
-  const holdRef = useRef(runMode === 'server' && !direct);
+  // A title opens ready to watch: the loading screen stays until the subtitles are synced to the sound,
+  // so the timing never shifts after you started watching. New title = hold again.
+  // PC: the server reads the sound from the file (video paused). Phone app: the film plays silently and
+  // faster behind the loading screen while the app listens, then starts over from the right point.
+  const silentListen = runMode !== 'server' && !direct && Capacitor.isNativePlatform() && !document.documentElement.classList.contains('tv');
+  const wantsHold = (runMode === 'server' || silentListen) && !direct;
+  const holdRef = useRef(wantsHold);
   const [holding, setHolding] = useState(holdRef.current);
+  const holdFromRef = useRef<number | null>(null);
+  const [syncDoneId, setSyncDoneId] = useState<string | null>(null);
   // TV with the native player: 'wait' = the web player only finds a working copy (paused), 'on' = playing natively
   const [nativeMode, setNativeMode] = useState<'off' | 'wait' | 'on'>('off');
   const nativeModeRef = useRef(nativeMode);
@@ -1176,19 +1183,28 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     holdRef.current = false;
     setHolding(false);
     const el = video.current;
-    if (el && el.paused) el.play().catch(() => {});
-  }, []);
+    if (!el) return;
+    if (silentListen) {
+      // back to the start point, normal speed, sound on
+      el.playbackRate = rateRef.current;
+      setHeard(el, true);
+      if (holdFromRef.current !== null) el.currentTime = holdFromRef.current;
+    }
+    if (el.paused) el.play().catch(() => {});
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (runMode !== 'server' || direct) return;
+    if (!wantsHold) return;
     holdRef.current = true;
+    holdFromRef.current = null;
+    setSyncDoneId(null);
     setHolding(true);
   }, [videoId]); // eslint-disable-line react-hooks/exhaustive-deps
-  // never stuck: at most 35 s after the picture is ready (or at once on an error)
+  // never stuck: at most a minute after the picture is ready (or at once on an error)
   useEffect(() => {
     if (!holding) return;
     if (fatal) { releaseHold(); return; }
     if (!firstFrame) return;
-    const id = window.setTimeout(releaseHold, 35000);
+    const id = window.setTimeout(releaseHold, 60000);
     return () => window.clearTimeout(id);
   }, [holding, firstFrame, fatal, releaseHold]);
   const [loadP, setLoadP] = useState(0.25);
@@ -2695,6 +2711,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       allowEmbedded: subTracks !== null,
     });
     const cur = subSelRef.current;
+    // Once watching, a "better" file in the same language would mean re-syncing mid-film: keep the one shown.
+    if (cur && picked && startedAt.current && !holdRef.current && cur.lang === picked.lang && !failedSubsRef.current.has(cur.id)) return;
     // Never abort/refetch the exact same subtitle track when score metadata refreshes.
     if (cur && picked && cur.id === picked.id && cur.url === picked.url) return;
     // Keep already-working online subtitles in the same language UNLESS a materially better release-matched or hash-synced track arrived.
@@ -3078,7 +3096,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const el = video.current;
     if (!el || !soundReady || !soundTrack || !soundCues?.length || (!autoTrEnabled && cuesTrackIdRef.current !== soundTrack.id)) return;
     if (soundTrack.embedded || soundTrack.synced || soundCues.length < 20) {
-      releaseHold();
+      setSyncDoneId(soundTrack.id);
       setSubSyncPending(false);
       if (autoTrEnabled) setAutoTrSoundReady(true);
       return;
@@ -3087,7 +3105,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (audioSyncKey.current === key) return;
     const viaServer = runMode === 'server' && ffmpegOkRef.current && !!current?.url && /^https?:\/\//.test(current.url);
     if (!viaServer && (document.documentElement.classList.contains('tv') || !canHear(el))) {
-      releaseHold();
+      setSyncDoneId(soundTrack.id);
       setSubSyncPending(false);
       if (autoTrEnabled) setAutoTrSoundReady(true);
       return;
@@ -3137,7 +3155,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         toast(t('subSyncedByAudio'));
       }
       setSubSyncPending(false);
-      releaseHold();
+      setSyncDoneId(soundTrack.id);
       if (autoTrEnabled) setAutoTrSoundReady(true);
       request.abort();
       stopListening?.();
@@ -3163,12 +3181,17 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       stopListening = listenForSpeech(el, 120, (samples) => { window.clearTimeout(giveUp); void finish(samples); });
     }
   }, [soundTrack, soundReady, playing, current?.url, autoTrEnabled, autoTrTarget, subRetry, autoTrSourceNonce, t]); // eslint-disable-line react-hooks/exhaustive-deps
-  // no subtitles chosen once the lookup is done (subtitles off, or none found): nothing to wait for
+  // start once every subtitle source answered and the chosen track is synced (or none is chosen)
   useEffect(() => {
-    if (!holding || !current?.url || onlineSubsDoneUrl !== current.url || subSel || autoTrEnabled || subSyncPending) return;
+    if (!holding || !current?.url || onlineSubsDoneUrl !== current.url) return;
+    if (soundTrack) {
+      if (syncDoneId !== soundTrack.id || subSyncPending) return;
+      const id = window.setTimeout(releaseHold, 400);
+      return () => window.clearTimeout(id);
+    }
     const id = window.setTimeout(releaseHold, 2500);
     return () => window.clearTimeout(id);
-  }, [holding, current?.url, onlineSubsDoneUrl, subSel, autoTrEnabled, subSyncPending, releaseHold]);
+  }, [holding, current?.url, onlineSubsDoneUrl, soundTrack, syncDoneId, subSyncPending, releaseHold]);
 
   const autoTr = useAutoTranslate({
     enabled: autoTrEnabled && autoTrSoundReady && !!autoTrSourceCues?.length,
@@ -3240,7 +3263,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   // ---------- progress ----------
   const save = useCallback(() => {
     const el = video.current;
-    if (!el || !meta || sourcePending.current !== null) return;
+    if (!el || !meta || sourcePending.current !== null || holdRef.current) return;
     capturePlayedRanges();
     const pos = getRealTime();
     const effDur = getEffDuration();
@@ -3817,6 +3840,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           setDebridPreparing(false);
           setWaiting(false);
           setFirstFrame(true);
+          if (holdRef.current && silentListen && canHear(e.currentTarget)) {
+            // listen behind the loading screen: no sound on the speakers, faster than real time
+            const v = e.currentTarget;
+            if (holdFromRef.current === null) holdFromRef.current = v.currentTime;
+            setHeard(v, false);
+            v.playbackRate = 2.5;
+            return;
+          }
           if (holdRef.current || nativeModeRef.current !== 'off') { e.currentTarget.pause(); return; }
           startedAt.current = startedAt.current || Date.now();
         }}

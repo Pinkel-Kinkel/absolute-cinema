@@ -7,10 +7,10 @@ import type { Cue } from '../types';
 
 export interface EnergySample { t: number; e: number }
 
-const sources = new WeakMap<HTMLMediaElement, { ctx: AudioContext; analyser: AnalyserNode }>();
+const sources = new WeakMap<HTMLMediaElement, { ctx: AudioContext; analyser: AnalyserNode; gain: GainNode }>();
 
 /** Taps the element's sound once (the audio keeps playing through the graph). */
-function tap(el: HTMLMediaElement): { ctx: AudioContext; analyser: AnalyserNode } | null {
+function tap(el: HTMLMediaElement): { ctx: AudioContext; analyser: AnalyserNode; gain: GainNode } | null {
   const had = sources.get(el);
   if (had) return had;
   try {
@@ -20,14 +20,26 @@ function tap(el: HTMLMediaElement): { ctx: AudioContext; analyser: AnalyserNode 
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 2048;
     analyser.smoothingTimeConstant = 0.3;
-    src.connect(ctx.destination);
+    // the speakers get the sound through a gain, so it can be listened to silently (see setHeard)
+    const gain = ctx.createGain();
+    src.connect(gain);
+    gain.connect(ctx.destination);
     src.connect(analyser);
-    const out = { ctx, analyser };
+    const out = { ctx, analyser, gain };
     sources.set(el, out);
     return out;
   } catch {
     return null;
   }
+}
+
+/** Sound on the speakers on / off while the analyser keeps hearing it (phone: sync behind the loading screen). */
+export function setHeard(el: HTMLMediaElement, heard: boolean): boolean {
+  const node = tap(el);
+  if (!node) return false;
+  node.gain.gain.value = heard ? 1 : 0;
+  if (node.ctx.state === 'suspended') void node.ctx.resume();
+  return true;
 }
 
 /**
@@ -38,9 +50,10 @@ function tap(el: HTMLMediaElement): { ctx: AudioContext; analyser: AnalyserNode 
 export let lastSpeechDebug: Record<string, number> | null = null;
 
 export function bestSpeechShift(samples: EnergySample[], cues: Cue[], maxShift = 25, candidates: number[] = []): { offset: number; strength: number } | null {
-  if (samples.length < 600) return null; // ~60 s of sound
+  if (samples.length < 300) return null;
   const sorted = [...samples].sort((x, y) => x.t - y.t);
   const t0 = sorted[0].t, t1 = sorted[sorted.length - 1].t;
+  if (t1 - t0 < 55) return null; // ~60 s of the film's sound (heard faster while it loads)
   const step = 0.1;
   const n = Math.ceil((t1 - t0) / step) + 1;
   // log loudness on a 0.1 s grid: inside the spoken lines it is clearly higher than between them
