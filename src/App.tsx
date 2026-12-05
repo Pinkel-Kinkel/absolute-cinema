@@ -155,7 +155,6 @@ export function App({ introActive = false }: { introActive?: boolean }) {
     <MotionConfig reducedMotion={reduce ? 'always' : 'user'}>
     <div className={`app${showPhoneChips ? ' has-phone-chips' : ''}`}>
       <Nav path={path} />
-      {supportsDownloads() && head !== 'downloads' && <a href="#/downloads" className="btn btn-glass" style={{ position: 'fixed', insetInlineEnd: 16, bottom: 84, zIndex: 90 }}>{t('downloads')}</a>}
       {showPhoneChips ? <MobileCategoryChips path={path} /> : null}
       {/* a plain fade-in per page: no exit stage, so a quick second navigation can never leave an empty screen */}
       <main key={key + ':' + heal} className="page-fade">

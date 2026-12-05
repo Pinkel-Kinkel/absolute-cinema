@@ -493,22 +493,23 @@
 /* Phone sheet layout */
 @media (max-width: 760px) {
   :root:not(.tv) .notif-scrim {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 75;
-    background: rgba(0, 0, 0, 0.62);
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
+    display: none;
   }
 
   :root:not(.tv) .notif-board {
     position: fixed;
-    top: calc(64px + var(--safe-top, 0px));
-    inset-inline: 12px;
+    inset: 0;
+    z-index: 300;
     width: auto;
-    max-height: calc(100dvh - 150px - var(--safe-top, 0px) - var(--safe-bottom, 0px));
-    border-radius: 18px;
+    max-height: none;
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+    background: var(--bg, #0b0b10);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    padding-top: var(--safe-top, 0px);
+    padding-bottom: var(--safe-bottom, 0px);
   }
 }
 

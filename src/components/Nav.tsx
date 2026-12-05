@@ -3,6 +3,8 @@ import { motion } from 'framer-motion';
 import { useLang, useT } from '../i18n';
 import { ProfileMenu } from './Profiles';
 import { NotificationsBell } from './NotificationsBoard';
+import { IconDownload } from '../pages/Downloads';
+import { supportsDownloads } from '../lib/downloads';
 import { getSearchIndex, useStore } from '../store';
 import type { Item, Settings } from '../types';
 import { IconBack, IconBookmark, IconCalendar, IconFilm, IconGear, IconHome, IconSearch, IconSpark, IconTv, IconX } from './Icons';
@@ -432,6 +434,7 @@ export function Nav({ path }: { path: string }) {
         ))}
       </div>
       <NavSearch path={path} />
+      {supportsDownloads() ? <a href="#/downloads" className="icon-btn nav-downloads" aria-label={t('downloads')} title={t('downloads')}><IconDownload /></a> : null}
       <NotificationsBell />
       <a href="#/settings" className="icon-btn hide-sm" aria-label={t('settings')} title={t('settings')}><IconGear /></a>
       <ProfileMenu />

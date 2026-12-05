@@ -4,21 +4,25 @@ import { navigate } from '../router';
 import { supportsDownloads, startDownload, listDownloads, pauseDownload, deleteDownload, restartDownload, getDownloadPlayback, type DownloadItem } from '../lib/downloads';
 
 type Request = Parameters<typeof startDownload>[0];
+/** Download arrow, drawn like the app's other line icons. */
+export function IconDownload() {
+  return <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" /></svg>;
+}
+
+/** One action button like the title page's others; it starts the download and opens Downloads. */
 export function DownloadButton({ request, disabled = false }: { request: Request; disabled?: boolean }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   if (!supportsDownloads()) return null;
-  return <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8 }}>
-    <button type="button" className="btn btn-glass" disabled={disabled || busy} onClick={async () => {
+  return (
+    <button type="button" className="btn btn-glass" disabled={disabled || busy} title={error ? t('downloadFailed') : undefined} onClick={async () => {
       setBusy(true); setError(false);
       try { await startDownload(request); navigate('/downloads'); }
       catch { setError(true); }
       finally { setBusy(false); }
-    }}>{busy ? t('downloadPreparing') : t('download')}</button>
-    <a className="btn btn-glass" href="#/downloads" aria-label={t('downloads')}>↓</a>
-    {error && <span role="alert">{t('downloadFailed')}</span>}
-  </span>;
+    }}><IconDownload />{busy ? t('downloadPreparing') : error ? t('downloadFailed') : t('download')}</button>
+  );
 }
 
 export function Downloads() {
