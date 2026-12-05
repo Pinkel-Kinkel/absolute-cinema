@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { toast } from './components/ui';
 import { NativeUpdateBanner } from './components/NativeUpdate';
 import { MotionConfig } from 'framer-motion';
@@ -21,16 +21,18 @@ import { Browse } from './pages/Browse';
 import { supportsDownloads } from './lib/downloads';
 import { Downloads } from './pages/Downloads';
 import { Detail } from './pages/Detail';
-import { Player } from './pages/Player';
 import { Search } from './pages/Search';
-import { Diary } from './pages/Diary';
 import { MyList } from './pages/MyList';
-import { Settings } from './pages/Settings';
-import { Pair } from './pages/Pair';
 import { AccountPrompt } from './components/AccountPrompt';
-import { Person } from './pages/Person';
-import { TorrentPlayerPage } from './pages/TorrentPlayer';
 import type { Kind } from './types';
+
+// Heavy screens load the first time they are opened, so the app starts faster (TVs above all)
+const Player = lazy(() => import('./pages/Player').then((m) => ({ default: m.Player })));
+const Diary = lazy(() => import('./pages/Diary').then((m) => ({ default: m.Diary })));
+const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
+const Pair = lazy(() => import('./pages/Pair').then((m) => ({ default: m.Pair })));
+const Person = lazy(() => import('./pages/Person').then((m) => ({ default: m.Person })));
+const TorrentPlayerPage = lazy(() => import('./pages/TorrentPlayer').then((m) => ({ default: m.TorrentPlayerPage })));
 import { warmSearchIndex } from './warm';
 
 export function App({ introActive = false }: { introActive?: boolean }) {
@@ -50,6 +52,8 @@ export function App({ introActive = false }: { introActive?: boolean }) {
   }, [lang]);
 
   useEffect(() => { const id = setTimeout(warmSearchIndex, 5000); return () => clearTimeout(id); }, [lang]);
+  // the player's code is fetched quietly once the home screen is up, so opening a film stays instant
+  useEffect(() => { const id = setTimeout(() => { void import('./pages/Player'); }, 6000); return () => clearTimeout(id); }, []);
   // Real-Debrid refusing every torrent (error 35): say so once, playback carries on with the app's engine
   useEffect(() => {
     const on = () => toast(t('rdBlocked'), undefined, 9000);
@@ -125,7 +129,9 @@ export function App({ introActive = false }: { introActive?: boolean }) {
     const url = new URL(`./api/torrent/stream/${parts[1]}?f=${parts[2]}`, location.href).href;
     return (
       <>
-        <Player key={parts[1] + parts[2]} type="movie" id={'torrent:' + parts[1]} videoId={'torrent:' + parts[1] + ':' + parts[2]} direct={{ url, name, torrentId: parts[1] }} />
+        <Suspense fallback={<div className="player-loading-shell" />}>
+          <Player key={parts[1] + parts[2]} type="movie" id={'torrent:' + parts[1]} videoId={'torrent:' + parts[1] + ':' + parts[2]} direct={{ url, name, torrentId: parts[1] }} />
+        </Suspense>
         <Toasts />
       </>
     );
@@ -133,7 +139,9 @@ export function App({ introActive = false }: { introActive?: boolean }) {
   if (head === 'watch') {
     return (
       <>
-        <Player key={parts[3]} type={parts[1] as Kind} id={parts[2]} videoId={parts[3]} />
+        <Suspense fallback={<div className="player-loading-shell" />}>
+          <Player key={parts[3]} type={parts[1] as Kind} id={parts[2]} videoId={parts[3]} />
+        </Suspense>
         <Toasts />
       </>
     );
@@ -166,7 +174,7 @@ export function App({ introActive = false }: { introActive?: boolean }) {
       {showPhoneChips ? <MobileCategoryChips path={path} /> : null}
       {/* a plain fade-in per page: no exit stage, so a quick second navigation can never leave an empty screen */}
       <main key={key + ':' + heal} className="page-fade">
-        <PageGuard key={key}>{page}</PageGuard>
+        <PageGuard key={key}><Suspense fallback={null}>{page}</Suspense></PageGuard>
       </main>
       <MobileTabs path={path} />
       <NativeUpdateBanner />

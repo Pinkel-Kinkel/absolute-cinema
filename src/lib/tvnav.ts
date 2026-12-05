@@ -24,6 +24,9 @@ export async function confirmTvNatively(): Promise<boolean> {
   return false;
 }
 
+// shown on the TV but not stops for the remote: ratings, cast and crew names, outside links
+const TV_SKIP = '.rating.link, .person-link, a[target="_blank"], [data-tv-skip]';
+
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([type=hidden]), select, [tabindex]:not([tabindex="-1"])';
 
 // cheap checks only: this runs on every remote press over hundreds of posters (TV CPUs are slow)
@@ -100,6 +103,7 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNo
   for (const el of scope.querySelectorAll<HTMLElement>(FOCUSABLE)) {
     if (el === cur || el.tabIndex < 0) continue;
     if (el.tagName === 'BUTTON' && el.closest('.wcard, .card')) continue;
+    if (el.matches(TV_SKIP)) continue;
     const r = el.getBoundingClientRect();
     if (r.bottom < -margin || r.top > innerHeight + margin) continue;
     if (visible(el, r)) all.push({ el, r });
@@ -157,6 +161,18 @@ export function startTvNav() {
     const t = e.target as HTMLElement;
     if (isTextField(t) && t.dataset.tvLock) { delete t.dataset.tvLock; t.readOnly = false; }
   }, true);
+  // a new screen starts on its main action (Play on a title page), like Stremio and Netflix
+  window.addEventListener('hashchange', () => {
+    let tries = 0;
+    const pick = () => {
+      const cur = document.activeElement as HTMLElement | null;
+      if (cur && cur !== document.body && cur.offsetParent !== null && !cur.closest('.tv-rail')) return;
+      const target = document.querySelector<HTMLElement>('.detail-actions .btn-primary, .hero .btn-primary, .row-track .card');
+      if (target) { target.focus({ preventScroll: true }); return; }
+      if (++tries < 12) window.setTimeout(pick, 250);
+    };
+    window.setTimeout(pick, 300);
+  });
   window.addEventListener('keydown', (e) => {
     const t = e.target as HTMLElement;
     if (isTextField(t) && t.dataset.tvLock && (e.key === 'Enter' || e.key === ' ')) {

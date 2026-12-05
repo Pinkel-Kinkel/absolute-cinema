@@ -42,8 +42,9 @@ if (isCapacitorBundle) {
   window.addEventListener('online', () => { void trySwitchToHosted(); });
 }
 
-// the web app on iPhone/Android home screens keeps its files on the device
-if ('serviceWorker' in navigator && location.protocol === 'https:' && !(window as any).Capacitor?.isNativePlatform?.()) {
+// the app keeps its own files on the device (home-screen web app, and the phone/TV app too, which loads
+// this site): it opens without downloading them again each time
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 
