@@ -28,11 +28,13 @@ test('intro i18n and profile gate keys exist in both Hebrew and English dictiona
   }
 });
 
-test('IntroSplash uses ./splash-figure.png, ABSOLUTE CINEMA wordmark, <=2.5s cap, skip, and once-per-launch storage', () => {
+test('IntroSplash draws the vector A ident, ABSOLUTE CINEMA wordmark, <=2.5s cap, skip, and once-per-launch storage', () => {
   const src = read('src/components/IntroSplash.tsx');
 
-  // Relative asset path so it works on localhost, GitHub Pages subpath, and Android bundle
-  assert.match(src, /src="\.\/splash-figure\.png"/);
+  // All vector: the A drawn by a line of light, no raster image with a box behind it
+  assert.match(src, /className="intro-a-line"/);
+  assert.match(src, /className="intro-a-fill"/);
+  assert.doesNotMatch(src, /splash-figure\.png/);
   assert.match(src, /ABSOLUTE CINEMA/);
   assert.match(src, /import '\.\/intro\.css';/);
 
@@ -62,26 +64,14 @@ test('IntroSplash uses ./splash-figure.png, ABSOLUTE CINEMA wordmark, <=2.5s cap
   assert.match(src, /reduced = false/);
 });
 
-test('intro.css masks splash-figure edges, caps size <= 381px, animates only transform/opacity, and honors reduced motion', () => {
+test('intro.css draws, ignites and flies through the A with transform/opacity only, and honors reduced motion', () => {
   const css = read('src/components/intro.css');
-
-  // Radial mask to blend PNG black edges seamlessly
-  assert.match(css, /mask-image:\s*radial-gradient\(/);
-  assert.match(css, /-webkit-mask-image:\s*radial-gradient\(/);
-
-  // Max figure width stays sharp (<= 381px native width)
-  const maxW = /max-width:\s*(\d+)px;/.exec(css);
-  assert.ok(maxW && Number(maxW[1]) <= 381, 'figure max-width must not upscale beyond 381px PNG');
-
-  // Sweep + soft floor reflection present
-  assert.match(css, /\.intro-sweep\b/);
-  assert.match(css, /\.intro-reflection-text\b/);
-  assert.match(css, /\.intro-floor\b/);
-
+  assert.match(css, /@keyframes intro-draw/);
+  assert.match(css, /@keyframes intro-ignite/);
+  assert.match(css, /@keyframes intro-fly/);
   // Smooth on Android TV: no blur/filter/backdrop-filter in intro.css
-  assert.ok(!/\bbackdrop-filter\s*:/.test(css), 'intro.css should avoid heavy backdrop-filter');
-  assert.ok(!/\bfilter\s*:\s*blur/.test(css), 'intro.css should avoid heavy blur filters');
-
+  assert.ok(!/backdrop-filter\s*:/.test(css), 'intro.css should avoid heavy backdrop-filter');
+  assert.ok(!/filter\s*:\s*blur/.test(css), 'intro.css should avoid heavy blur filters');
   // Reduced motion static fade support
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
   assert.match(css, /\.intro-overlay\.reduced/);

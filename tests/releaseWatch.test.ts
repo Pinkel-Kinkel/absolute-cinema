@@ -195,9 +195,11 @@ test('syncWatchesWithMyList adds eligible titles and tombstones removed titles',
   const movie: Item = { id: 'tt9000001', type: 'movie', name: 'Upcoming Movie', released: '2026-12-20', year: '2026' };
   const series: Item = { id: 'tt8000001', type: 'series', name: 'Weekly Show', year: '2026' };
 
+  // a series counts only once the user started it
+  const started = { [series.id]: { item: series, lastVideoId: 'tt8000001:1:1', position: 900, duration: 1400, updatedAt: NOW_MS, videos: { 'tt8000001:1:1': { position: 900, duration: 1400, finished: false, updatedAt: NOW_MS } } } } as any;
   const s1 = syncWatchesWithMyList(emptyReleaseAlertsState(), {
     myList: [movie, series],
-    history: {},
+    history: started,
     readGate: () => null,
     now: NOW_DATE,
   });
@@ -208,7 +210,7 @@ test('syncWatchesWithMyList adds eligible titles and tombstones removed titles',
   // Removing movie tombstones its watch entry
   const s2 = syncWatchesWithMyList(s1.state, {
     myList: [series],
-    history: {},
+    history: started,
     readGate: () => null,
     now: new Date(NOW_MS + 1000),
   });
@@ -550,4 +552,14 @@ test('formatAlertDate handles just now, today, yesterday, and older dates cleanl
   assert.ok(formatAlertDate(NOW_MS - 3600_000, 'en', NOW_MS).startsWith('Today'));
   assert.ok(formatAlertDate(NOW_MS - 24 * 3600_000, 'he', NOW_MS).startsWith('אתמול'));
   assert.ok(formatAlertDate(NOW_MS - 24 * 3600_000, 'en', NOW_MS).startsWith('Yesterday'));
+});
+
+test('a saved series the user never started gets no new-episode alerts; an unreleased one is still watched', () => {
+  const unseen: Item = { id: 'tt8000002', type: 'series', name: 'Fire Force', year: '2019', released: '2019-07-06' };
+  const upcoming: Item = { id: 'tt8000003', type: 'series', name: 'Future Show', released: '2027-03-01' };
+  const prev = { ...emptyReleaseAlertsState(), watches: { [unseen.id]: { itemId: unseen.id, type: 'series', title: 'Fire Force', reason: 'series', addedAt: 1, lastCheckedAt: 1, updatedAt: 1 } }, alerts: { [`ep:${unseen.id}:3:25`]: { id: `ep:${unseen.id}:3:25` } } } as any;
+  const r = syncWatchesWithMyList(prev, { myList: [unseen, upcoming], history: {}, readGate: () => null, now: NOW_DATE });
+  assert.equal(r.state.watches[unseen.id]?.deleted, true);
+  assert.equal(r.state.alerts[`ep:${unseen.id}:3:25`], undefined);
+  assert.equal(r.state.watches[upcoming.id]?.reason, 'series');
 });

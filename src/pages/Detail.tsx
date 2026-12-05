@@ -33,6 +33,7 @@ import { PosterCard } from '../components/Cards';
 import { SourcesSheet, rememberPick } from '../components/Sources';
 import { TrailerModal } from '../components/TrailerModal';
 import './detail.css';
+import { WatchOrder } from '../components/WatchOrder';
 
 export type PhoneDetailTab = 'episodes' | 'similar' | 'collection';
 
@@ -164,6 +165,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const [spinRatings, setSpinRatings] = useState<Ratings>({});
   const [seasonInfo, setSeasonInfo] = useState<Seasons | null>(null);
   const [curSeason, setCurSeason] = useState<number | null>(null);
+  const [watchSeason, setWatchSeason] = useState<{ season: number } | null>(null);
   const [extraSpinOpen, setExtraSpinOpen] = useState(false);
   const [resolvedSpinoffs, setResolvedSpinoffs] = useState<Record<string, Item | null>>({});
   const [phoneTab, setPhoneTab] = useState<PhoneDetailTab>(type === 'series' ? 'episodes' : 'similar');
@@ -199,7 +201,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
       rememberItem(m);
       setRatings({ imdb: m.imdbRating, tmdb: m.tmdbRating });
       getRatings(m).then((r) => live && setRatings(r));
-      setFr(null); setSpin(null); setSeasonInfo(null); setCurSeason(null); setExtraSpinOpen(false);
+      setFr(null); setSpin(null); setSeasonInfo(null); setCurSeason(null); setExtraSpinOpen(false); setWatchSeason(null);
       if (type === 'series' && m.imdbId) getSeasons(m.imdbId).then((s) => live && setSeasonInfo(s)).catch(() => {});
       if (m.imdbId) getFranchise(m.imdbId, type).then((f) => live && setFr(f)).catch(() => {});
     }).catch(() => live && setErr(true));
@@ -407,6 +409,11 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
       toast(t('copied'));
     }
   };
+
+  const watchOrder = <WatchOrder key={meta.id} meta={meta} franchise={fr} seasons={seasonInfo}
+    visibleSeasons={visibleSeasons} realSpecials={specialsSplit.realSpecials}
+    selectedSeason={spin || extraSpinOpen ? -1 : curSeason}
+    onSeason={(season) => { setPhoneTab('episodes'); setWatchSeason({ season }); }} />;
 
   const renderPhoneMeta = () => {
     const items: ReactNode[] = [];
@@ -663,6 +670,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   resolvedSpinoffs={resolvedSpinoffs}
                   onSpin={setSpin}
                   onSeason={setCurSeason}
+                  requestedSeason={watchSeason}
                   onExtraSpin={setExtraSpinOpen}
                   onPlay={(ep, showId) => navigate(watchHref(type, showId || id, ep.id))}
                   phoneMode
@@ -723,6 +731,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
           </div>
         ) : null}
 
+        {watchOrder}
         {modals}
       </motion.div>
     );
@@ -842,6 +851,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
             resolvedSpinoffs={resolvedSpinoffs}
             onSpin={setSpin}
             onSeason={setCurSeason}
+            requestedSeason={watchSeason}
             onExtraSpin={setExtraSpinOpen}
             onPlay={(ep, showId) => navigate(watchHref(type, showId || id, ep.id))}
           />
@@ -856,6 +866,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
             </div>
           </div>
         ) : null}
+
+        {watchOrder}
 
         {hasSimilarSection && meta.similar ? (
           <div className="section" style={{ marginInline: 'calc(var(--gutter) * -1)' }}>
@@ -923,6 +935,7 @@ function Episodes({
   onSeason,
   onExtraSpin,
   phoneMode = false,
+  requestedSeason,
 }: {
   meta: Meta;
   seasons: number[];
@@ -936,6 +949,7 @@ function Episodes({
   onSeason?: (n: number | null) => void;
   onExtraSpin?: (open: boolean) => void;
   phoneMode?: boolean;
+  requestedSeason?: { season: number } | null;
 }) {
   const [spinTab, setSpinTab] = useState<FItem | null>(null);
   const [extraSpinTab, setExtraSpinTab] = useState<DetectedSpinoff | null>(
@@ -960,6 +974,18 @@ function Episodes({
   }, [meta.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const [season, setSeason] = useState<number | undefined>(initial);
   const [eps, setEps] = useState<Episode[] | null>(null);
+  const sectionRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!requestedSeason || !seasons.includes(requestedSeason.season)) return;
+    setSeason(requestedSeason.season);
+    setSpinTab(null); setSpinMeta(null); setExtraSpinTab(null); onSpin?.(null);
+    const frame = requestAnimationFrame(() => {
+      const button = sectionRef.current?.querySelectorAll<HTMLButtonElement>('.season-tabs > button')[seasons.indexOf(requestedSeason.season)];
+      button?.focus({ preventScroll: true });
+      sectionRef.current?.scrollIntoView({ block: 'start', behavior: 'auto' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [requestedSeason]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { onExtraSpin?.(!!extraSpinTab); }, [extraSpinTab, onExtraSpin]);
 
@@ -1024,7 +1050,7 @@ function Episodes({
 
   if (phoneMode) {
     return (
-      <div className="dp-episodes-wrap">
+      <div className="dp-episodes-wrap" ref={sectionRef}>
         {seasonTabsEl}
         {extraSpinTab ? (
           <div className="spinoff-list">
@@ -1091,7 +1117,7 @@ function Episodes({
   }
 
   return (
-    <div className="section">
+    <div className="section" ref={sectionRef}>
       <h2 className="section-title">
         {t('episodes')}
         {seasonTabsEl}

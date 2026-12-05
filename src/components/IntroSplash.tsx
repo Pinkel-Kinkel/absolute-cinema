@@ -1,17 +1,19 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
 import './intro.css';
 
+// Brand ident, Netflix-style: a line of light draws the A, the A ignites in the brand gradient with a
+// thin anamorphic flare, the play notch punches in, a quiet wordmark settles, and the exit flies
+// through the A's opening into the app. All vector, transform/opacity only (60 fps on TV/phone).
+
 export const INTRO_SEEN_KEY = 'ac-intro-seen';
-export const INTRO_EXIT_START_MS = 1600; // >= 1.4s theatrical reveal; ~1.98s total with fade
-export const INTRO_FADE_MS = 380;
+export const INTRO_EXIT_START_MS = 1650; // draw 0-0.8s, ignite 0.75s, wordmark 1.0s, hold
+export const INTRO_FADE_MS = 520; // fly-through into the app
 export const INTRO_MAX_MS = 2500; // hard ceiling across all devices
 export const INTRO_REDUCED_EXIT_MS = 800;
 export const INTRO_SKIP_FADE_MS = 160;
 
 const WORDMARK = 'ABSOLUTE CINEMA';
-const WORDMARK_CHARS = Array.from(WORDMARK);
-const WORDMARK_MID = (WORDMARK_CHARS.length - 1) / 2;
 
 /** Plays once per app launch, skipping direct deep-links (QR pair / watch). */
 export function shouldPlayIntro(hash = ''): boolean {
@@ -55,6 +57,10 @@ export interface IntroSplashProps {
   reduced?: boolean;
   onDone: () => void;
 }
+
+// The app's A mark (same geometry as BrandMarkSvg), as paths so a line of light can draw it.
+const A_PATH = 'M18.7 81.5 L44.8 17.5 L55.2 17.5 L81.3 81.5 L72 81.5 L50 28 L28 81.5 Z';
+const PLAY_PATH = 'M45.5 62.5 L58.8 70 L45.5 77.5 Z';
 
 export function IntroSplash({ ready, reduced = false, onDone }: IntroSplashProps) {
   const t = useT();
@@ -107,7 +113,7 @@ export function IntroSplash({ ready, reduced = false, onDone }: IntroSplashProps
     };
   }, [beginExit, finish, isReduced]);
 
-  // End as soon as the app is ready once the minimum reveal beat has landed
+  // End as soon as the app is ready once the ident has landed
   useEffect(() => {
     if (!ready || exitingRef.current) return;
     const targetExitAt = isReduced ? INTRO_REDUCED_EXIT_MS : INTRO_EXIT_START_MS;
@@ -138,84 +144,37 @@ export function IntroSplash({ ready, reduced = false, onDone }: IntroSplashProps
       tabIndex={-1}
       onClick={() => beginExit(true)}
     >
-      <div className="intro-beam-wrap" aria-hidden="true">
-        <div className="intro-aperture" />
-        <div className="intro-beam" />
-        <div className="intro-beam-core" />
-      </div>
-      <div className="intro-vignette" aria-hidden="true" />
-      <div className="intro-grain" aria-hidden="true" />
-
+      <div className="intro-flare" aria-hidden="true" />
       <div className="intro-stage">
-        <div className="intro-figure-stage">
-          <div className="intro-figure-mask">
-            <img
-              className="intro-figure-img"
-              src="./splash-figure.png"
-              alt="Absolute Cinema"
-              width={381}
-              height={318}
-              decoding="async"
-              draggable={false}
-            />
-          </div>
-          <div className="intro-figure-veil" aria-hidden="true" />
-          <div className="intro-lens-glint" aria-hidden="true" />
-        </div>
-
-        <div className="intro-rule" aria-hidden="true" />
-
-        <div className="intro-wordmark-block" dir="ltr">
-          <div className="intro-wordmark-clip">
-            <span className="intro-wordmark" aria-label={WORDMARK}>
-              {WORDMARK_CHARS.map((ch, i) =>
-                ch === ' ' ? (
-                  <span key={i} className="intro-space" aria-hidden="true">
-                    {'\u00A0'}
-                  </span>
-                ) : (
-                  <span
-                    key={i}
-                    className="intro-ch"
-                    style={
-                      {
-                        '--d': `${Math.round(Math.abs(i - WORDMARK_MID) * 26)}ms`,
-                      } as CSSProperties
-                    }
-                  >
-                    {ch}
-                  </span>
-                ),
-              )}
-            </span>
-
-            <span className="intro-sweep-layer" aria-hidden="true">
-              <span className="intro-sweep-text">
-                {WORDMARK_CHARS.map((ch, i) =>
-                  ch === ' ' ? (
-                    <span key={i} className="intro-space">
-                      {'\u00A0'}
-                    </span>
-                  ) : (
-                    <span key={i} className="intro-ch-mask">
-                      {ch}
-                    </span>
-                  ),
-                )}
-              </span>
-              <span className="intro-sweep" />
-            </span>
-          </div>
-
-          <div className="intro-reflection-wrap" aria-hidden="true">
-            <span className="intro-reflection-text">{WORDMARK}</span>
-            <div className="intro-floor" />
-          </div>
-        </div>
-
-        <div className={`intro-progress${ready ? ' ready' : ''}`} aria-hidden="true">
-          <div className="intro-progress-bar" />
-        </div>
+        <svg className="intro-mark" viewBox="0 0 100 100" aria-hidden="true">
+          <defs>
+            <linearGradient id="intro-a" x1="18" y1="16" x2="82" y2="84" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#ff3b3b" />
+              <stop offset="52%" stopColor="#ff6b26" />
+              <stop offset="100%" stopColor="#ff9f1c" />
+            </linearGradient>
+            <linearGradient id="intro-play" x1="42" y1="58" x2="62" y2="76" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#ff5a2b" />
+              <stop offset="100%" stopColor="#ffb32c" />
+            </linearGradient>
+            <linearGradient id="intro-sheen" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#fff" stopOpacity="0" />
+              <stop offset="50%" stopColor="#fff" stopOpacity="0.55" />
+              <stop offset="100%" stopColor="#fff" stopOpacity="0" />
+            </linearGradient>
+            <clipPath id="intro-a-clip"><path d={A_PATH} /></clipPath>
+          </defs>
+          {/* the solid A, ignited after the light has drawn it */}
+          <path className="intro-a-fill" d={A_PATH} fill="url(#intro-a)" stroke="url(#intro-a)" strokeWidth="4" strokeLinejoin="round" />
+          {/* a sheen that crosses the A once, clipped to the letter */}
+          <g clipPath="url(#intro-a-clip)">
+            <rect className="intro-sheen" x="-40" y="0" width="34" height="100" fill="url(#intro-sheen)" />
+          </g>
+          {/* the line of light that draws the A */}
+          <path className="intro-a-line" d={A_PATH} pathLength={1} fill="none" stroke="#ffe2c4" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />
+          <path className="intro-play" d={PLAY_PATH} fill="url(#intro-play)" stroke="url(#intro-play)" strokeWidth="4.4" strokeLinejoin="round" />
+        </svg>
+        <div className="intro-word" dir="ltr">{WORDMARK}</div>
       </div>
     </div>
   );

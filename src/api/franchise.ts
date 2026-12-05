@@ -4,7 +4,7 @@ import { getState } from '../store';
 import { tmdbCollectionByImdb } from './tmdb';
 import type { Episode, Item, Kind, Lang } from '../types';
 
-export interface FItem { imdb: string; type: Kind; he: string | null; en: string | null; year: string | null }
+export interface FItem { imdb: string; type: Kind; he: string | null; en: string | null; year: string | null; date?: string | null; special?: boolean }
 export interface Franchise { collection: FItem[]; related: FItem[]; films?: FItem[]; next: FItem | null; prev: FItem | null }
 
 const cache = new Map<string, Promise<Franchise>>();
@@ -26,7 +26,7 @@ async function withTmdbCollection(f: Franchise, imdb: string, tmdbKey: string, l
   const parts = await tmdbCollectionByImdb(tmdbKey, lang, imdb).catch(() => []);
   if (parts.length < 2) return f;
   const collection: FItem[] = parts.map((p) => ({
-    imdb: p.imdb, type: 'movie' as Kind, year: p.date.slice(0, 4) || null,
+    imdb: p.imdb, type: 'movie' as Kind, date: p.date, year: p.date.slice(0, 4) || null,
     he: lang === 'he' ? p.title : null, en: lang === 'he' ? p.original : p.title,
   }));
   const i = collection.findIndex((c) => c.imdb === imdb);

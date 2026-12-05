@@ -2,6 +2,7 @@ import { useStore } from './store';
 import type { Lang } from './types';
 
 const he = {
+  watchOrder: 'סדר צפייה', watchOrderRelease: 'לפי סדר יציאה · מיוחדים בסוף', watchOrderCurrent: 'כאן עכשיו', watchOrderFilm: 'סרט', watchOrderUnknownDate: 'תאריך לא ידוע',
   downloads: 'הורדות', downloadsEmpty: 'אין עדיין הורדות במכשיר הזה', downloadsUnsupported: 'הורדות זמינות באפליקציית Android', downloadPreparing: 'מכין הורדה…', downloadFailed: 'ההורדה לא הצליחה. נסו שוב כשיש חיבור לאינטרנט.', downloadReady: 'מוכן לצפייה', downloadPaused: 'מושהה', downloadRestart: 'הורד מחדש', downloadPause: 'השהה', downloadDelete: 'מחק', downloadCancel: 'בטל הורדה', downloadPauseHint: 'השהיה מוחקת את החלק שהורד. ההורדה הבאה תתחיל מחדש.', downloadSubtitlesHint: 'נשמרות רק כתוביות התואמות למקור. ייתכן שלא יהיו כתוביות בכל שפה.', downloadNoSubtitles: 'לא נשמרו כתוביות תואמות', downloadError: 'לא ניתן להשלים את הפעולה. נסו שוב.',
 
   accountOpenInApp: 'פתח באפליקציית Absolute Cinema', subSyncing: 'מסנכרן כתוביות לפי השמע…', subSyncedByAudio: 'הכתוביות סונכרנו לפי השמע', subOtherTiming: 'הכתוביות לא מסונכרנות? נסה תזמון אחר', fillScreen: 'מלא את המסך', fitScreen: 'הצג את כל התמונה',
@@ -227,6 +228,7 @@ const he = {
 type Dict = typeof he;
 
 const en: Dict = {
+  watchOrder: 'Watch order', watchOrderRelease: 'Release order · specials last', watchOrderCurrent: 'You are here', watchOrderFilm: 'Film', watchOrderUnknownDate: 'Date unknown',
   downloads: 'Downloads', downloadsEmpty: 'No downloads on this device yet', downloadsUnsupported: 'Downloads are available in the Android app', downloadPreparing: 'Preparing download...', downloadFailed: 'Download failed. Try again when connected to the internet.', downloadReady: 'Ready to watch', downloadPaused: 'Paused', downloadRestart: 'Download again', downloadPause: 'Pause', downloadDelete: 'Delete', downloadCancel: 'Cancel download', downloadPauseHint: 'Pausing removes the partial file. Downloading again starts from the beginning.', downloadSubtitlesHint: 'Only subtitles matched to the source are saved. Some languages may be unavailable.', downloadNoSubtitles: 'No matching subtitles saved', downloadError: 'Could not complete this action. Please try again.',
 
   accountOpenInApp: 'Open in the Absolute Cinema app', subSyncing: 'Syncing subtitles to the sound…', subSyncedByAudio: 'Subtitles synced to the sound', subOtherTiming: 'Out of sync? Try another timing', fillScreen: 'Fill the screen', fitScreen: 'Show the whole picture',

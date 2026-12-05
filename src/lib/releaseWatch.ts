@@ -537,6 +537,7 @@ export function syncWatchesWithMyList(
   const nowMs = now.getTime();
   const nextWatches: Record<string, WatchedReleaseEntry> = { ...prev.watches };
   const inList = new Set<string>();
+  const purge = new Set<string>();
   let changed = false;
 
   for (const item of myList) {
@@ -547,6 +548,19 @@ export function syncWatchesWithMyList(
     const imdb = extractImdbId(item);
 
     if (item.type === 'series') {
+      // New-episode alerts only for a series the user actually started watching; a saved series that
+      // is not out yet is watched too (alert once its first episode has a reliable copy).
+      const started = !!hist && Object.keys(hist.videos || {}).length > 0;
+      const premiere = Date.parse(normalizeAirDate(item.released) || '');
+      const upcoming = Number.isFinite(premiere) && premiere > nowMs;
+      if (!started && !upcoming) {
+        if (existing && !existing.deleted) {
+          nextWatches[item.id] = { ...existing, deleted: true, updatedAt: nowMs };
+          purge.add(item.id);
+          changed = true;
+        }
+        continue;
+      }
       if (!existing || existing.deleted) {
         nextWatches[item.id] = {
           itemId: item.id,
@@ -649,7 +663,11 @@ export function syncWatchesWithMyList(
   }
 
   if (!changed) return { state: prev, changed: false };
-  return { state: { ...prev, watches: nextWatches }, changed: true };
+  // drop new-episode alerts of series that are no longer followed
+  const alerts = purge.size
+    ? Object.fromEntries(Object.entries(prev.alerts).filter(([id]) => ![...purge].some((p) => id.startsWith(`ep:${p}:`))))
+    : prev.alerts;
+  return { state: { ...prev, watches: nextWatches, alerts }, changed: true };
 }
 
 // ---------- injectable check sweep engine (pure + testable) ----------

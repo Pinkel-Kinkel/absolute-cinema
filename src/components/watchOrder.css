@@ -1,0 +1,22 @@
+.watch-order { max-width: 900px; }
+.watch-order .section-title { margin-bottom: 6px; }
+.watch-order-hint { color: var(--muted, #aaa); font-size: 13px; margin: 0 0 14px; }
+.watch-order-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+.watch-order-entry { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; min-height: 78px; padding: 8px 12px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: start; text-decoration: none; cursor: pointer; }
+.watch-order-entry:hover { background: rgba(255,255,255,.06); }
+.watch-order-entry[aria-current] { background: rgba(255,255,255,.06); border-color: rgba(255,255,255,.2); }
+.watch-order-entry:focus-visible { outline: 3px solid var(--accent, #ffab58); outline-offset: 2px; }
+.watch-order-number { flex: 0 0 24px; text-align: center; color: var(--muted, #aaa); font-variant-numeric: tabular-nums; }
+.watch-order-entry > img { width: 40px; height: 60px; flex: 0 0 40px; object-fit: cover; border-radius: 4px; }
+.watch-order-copy { min-width: 0; flex: 1; }
+.watch-order-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 15px; line-height: 1.35; font-weight: 600; }
+.watch-order-meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted, #aaa); font-size: 12px; margin-top: 3px; }
+.watch-order-check { color: #8ed6a6; flex: 0 0 20px; }
+.watch-order-check svg { width: 20px; height: 20px; }
+@media (max-width: 600px) {
+  .detail-phone > .watch-order { margin: 22px 16px; }
+  .watch-order-entry { gap: 8px; padding: 7px 5px; min-height: 70px; }
+  .watch-order-entry > img { width: 34px; height: 51px; flex-basis: 34px; }
+  .watch-order-number { flex-basis: 20px; font-size: 12px; }
+  .watch-order-name { font-size: 14px; }
+}
