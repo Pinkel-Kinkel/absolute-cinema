@@ -37,7 +37,8 @@ export function App({ introActive = false }: { introActive?: boolean }) {
   const route = useRoute();
   const { parts, query, path } = parseRoute(route);
   const lang = useStore((s) => s.settings.lang);
-  const reduce = useStore((s) => s.settings.reduceMotion);
+  // TVs: no motion animations at all (their CPUs drop to a few frames a second on them)
+  const reduce = useStore((s) => s.settings.reduceMotion) || document.documentElement.classList.contains('tv');
   const profileCount = useStore((s) => s.profiles.length);
   const [picked, setPicked] = useState(isProfileChosenThisSession);
   const [askEveryLaunch] = useState(getAskProfileEveryLaunch);

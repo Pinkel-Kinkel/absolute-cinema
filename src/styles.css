@@ -1894,3 +1894,6 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 .set-family-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .set-family-row .input { min-width: 0; height: 38px; }
 @media (max-width: 560px) { .set-family-row { grid-template-columns: auto 1fr auto; } .set-family-row .input { grid-column: 1 / -1; order: 3; } }
+/* TV: CSS transitions/animations off too (focus moves instantly) */
+:root.tv *, :root.tv *::before, :root.tv *::after { transition-duration: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; }
+:root.tv .intro-overlay * { animation-duration: revert !important; }

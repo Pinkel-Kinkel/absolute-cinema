@@ -4,7 +4,24 @@ const TV_UA = /\b(Android TV|GoogleTV|Google TV|AFT\w*|BRAVIA|SmartTV|SMART-TV|T
 
 export function isTV() {
   try { if (localStorage.getItem('ac-tv') === '1') return true; } catch { /* ignore */ }
-  return TV_UA.test(navigator.userAgent) || new URLSearchParams(location.search).has('tv');
+  if (TV_UA.test(navigator.userAgent) || new URLSearchParams(location.search).has('tv')) return true;
+  // many Android TV boxes (e.g. GO700FR) do not say "TV" in their browser name: an Android device
+  // without a touch screen is a TV (phones and tablets always report touch points)
+  return /Android/i.test(navigator.userAgent) && (navigator.maxTouchPoints || 0) === 0 && !matchMedia('(pointer: fine)').matches;
+}
+
+/** Ask Android itself (UI mode / leanback) and remember it, in case the browser checks above missed. */
+export async function confirmTvNatively(): Promise<boolean> {
+  try {
+    const cap = (window as any).Capacitor;
+    if (!cap?.isNativePlatform?.() || !cap.isPluginAvailable?.('CinemaNative')) return false;
+    const info = await cap.Plugins.CinemaNative.getAppInfo();
+    if (info?.isTv) {
+      try { localStorage.setItem('ac-tv', '1'); } catch { /* ignore */ }
+      return true;
+    }
+  } catch { /* old APK */ }
+  return false;
 }
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([type=hidden]), select, [tabindex]:not([tabindex="-1"])';
@@ -71,7 +88,11 @@ export function fitTvScreen() {
 }
 
 export function startTvNav() {
-  if (!isTV()) return;
+  if (!isTV()) {
+    // a TV the browser checks missed: Android says so; reload once so every screen starts in TV mode
+    void confirmTvNatively().then((tv) => { if (tv) location.reload(); });
+    return;
+  }
   document.documentElement.classList.add('tv');
   fitTvScreen();
   window.addEventListener('resize', fitTvScreen);

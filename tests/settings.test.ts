@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -189,4 +191,10 @@ test('all Settings i18n keys exist in both he and en and every existing setting 
   // Verify App.tsx passes group slug to Settings
   const appSrc = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf8');
   assert.ok(appSrc.includes("case 'settings': page = <Settings group={parts[1]} />; break;"));
+});
+
+test('an Android device without a touch screen counts as a TV (boxes like GO700FR do not say "TV")', () => {
+  const src = readFileSync(resolve(import.meta.dirname, '../src/lib/tvnav.ts'), 'utf8');
+  assert.match(src, /maxTouchPoints \|\| 0\) === 0/);
+  assert.match(src, /getAppInfo\(\)/);
 });
