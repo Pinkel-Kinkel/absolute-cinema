@@ -529,8 +529,10 @@ export function createBackend(ctx: Ctx) {
           }
         } else {
           // shows that continue it or share its franchise (spin-offs, sequels): shown as extra "seasons"
+          // 'followed by' / 'follows' (New Blood, Original Sin…) is one quick lookup; the whole-franchise
+          // search is rate-limited by Wikidata (tens of seconds), so only when there is no direct link
           const ids = new Set<string>([...claimId(me, 'P156'), ...claimId(me, 'P155')]);
-          for (const fq of claimId(me, 'P8345').slice(0, 1)) (await members('P8345', fq, true)).forEach((x: string) => ids.add(x));
+          if (!ids.size) for (const fq of claimId(me, 'P8345').slice(0, 1)) (await members('P8345', fq, true)).forEach((x: string) => ids.add(x));
           ids.delete(qid);
           const ents = await entities([...ids].slice(0, 80), undefined, true);
           result.related = Object.values<any>(ents)
