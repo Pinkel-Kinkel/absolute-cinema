@@ -1046,7 +1046,7 @@
 .dp-media-trailer {
   position: absolute; left: 50%; top: 50%; width: 177.78%; height: 100%; min-width: 100%;
   transform: translate(-50%, -50%) scale(1.02); border: 0; pointer-events: none;
-  animation: dp-trailer-in .6s ease both .4s; opacity: 0;
+  background: #000; transition: opacity .6s ease;
 }
 @keyframes dp-trailer-in { to { opacity: 1; } }
 .dp-media-mute {

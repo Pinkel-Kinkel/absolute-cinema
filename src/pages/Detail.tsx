@@ -307,6 +307,23 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const inlineRef = useRef<HTMLIFrameElement>(null);
   const [inlineMuted, setInlineMuted] = useState(true);
   const [inlineKey, setInlineKey] = useState<string | null>(null);
+  const [inlinePlaying, setInlinePlaying] = useState(false);
+  // show the video only once YouTube says it is playing; hide it if it cannot be embedded
+  useEffect(() => {
+    setInlinePlaying(false);
+    if (!inlineKey) return;
+    const onMsg = (e: MessageEvent) => {
+      if (typeof e.data !== 'string' || !/youtube/.test(e.origin)) return;
+      try {
+        const d = JSON.parse(e.data);
+        const state = d?.event === 'onStateChange' ? d.info : d?.event === 'infoDelivery' ? d.info?.playerState : undefined;
+        if (state === 1) setInlinePlaying(true);
+        if (d?.event === 'onError') setInlineKey(null);
+      } catch { /* not ours */ }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [inlineKey]);
   const inlineLater = type === 'series' && !spin && activeSeason !== undefined && activeSeason > 1 && !!tmdbKey;
   const inlineScope = `${id}|${spin?.id || ''}|${activeSeason ?? ''}`;
   const inlineCandidates = spin ? [...(spin.trailers || []), ...(meta?.trailers || [])]
@@ -565,15 +582,17 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 src={`https://www.youtube-nocookie.com/embed/${inlineKey}?autoplay=1&mute=1&controls=0&playsinline=1&loop=1&playlist=${inlineKey}&modestbranding=1&rel=0&iv_load_policy=3&enablejsapi=1`}
                 allow="autoplay; encrypted-media"
                 title={t('trailer')}
+                style={{ opacity: inlinePlaying ? 1 : 0 }}
+                onLoad={() => inlineRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 'dp-inline' }), '*')}
               />
-              <button type="button" className="dp-media-mute" aria-label={inlineMuted ? t('unmute') : t('mute')} onClick={() => {
+              {inlinePlaying ? <button type="button" className="dp-media-mute" aria-label={inlineMuted ? t('unmute') : t('mute')} onClick={() => {
                 const next = !inlineMuted;
                 inlineRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: next ? 'mute' : 'unMute', args: [] }), '*');
                 setInlineMuted(next);
-              }}>{inlineMuted ? <IconMuted /> : <IconSound />}</button>
+              }}>{inlineMuted ? <IconMuted /> : <IconSound />}</button> : null}
             </>
           ) : null}
-          {hasTrailer && !inlineKey ? (
+          {hasTrailer && !inlinePlaying ? (
             <button type="button" className="dp-media-play" onClick={openTrailer} aria-label={t('trailer')}>
               <span className="dp-media-play-circle"><IconPlay /></span>
               <span className="dp-media-play-tag">{t('trailer')}</span>
