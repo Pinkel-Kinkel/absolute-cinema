@@ -47,7 +47,9 @@ export function saveRecentSearch(q: string) {
   if (clean.length < 2) return;
   try {
     const cur: string[] = JSON.parse(localStorage.getItem(RECENT_SEARCH_KEY) || '[]');
-    const next = [clean, ...cur.filter((x) => x !== clean)].slice(0, 8);
+    // 'Dex', 'Dexy' typed on the way to 'Dexter' are dropped
+    const low = clean.toLowerCase();
+    const next = [clean, ...cur.filter((x) => x !== clean && !low.startsWith(x.toLowerCase()))].slice(0, 8);
     localStorage.setItem(RECENT_SEARCH_KEY, JSON.stringify(next));
   } catch { /* ignore */ }
 }

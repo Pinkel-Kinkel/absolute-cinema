@@ -34,6 +34,7 @@ import { SourcesSheet, rememberPick } from '../components/Sources';
 import { TrailerModal } from '../components/TrailerModal';
 import './detail.css';
 import { WatchOrder } from '../components/WatchOrder';
+import { trailerKeys } from '../lib/trailers';
 import { buildWatchOrder } from '../lib/watchOrder';
 
 export type PhoneDetailTab = 'episodes' | 'order' | 'similar' | 'collection';
@@ -47,6 +48,12 @@ function localSeasonLabel(label: string, t: ReturnType<typeof useT>) {
   return key ? t(key) : label;
 }
 
+const IconSound = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5z" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M18.5 5.5a9 9 0 0 1 0 13" /></svg>
+);
+const IconMuted = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5z" /><path d="m22 9-6 6" /><path d="m16 9 6 6" /></svg>
+);
 const IconShare = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
     <path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
@@ -296,6 +303,31 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const seasonTrailers = useSeasonTrailers(meta, activeSeason);
   useEffect(() => { setTrailer(null); }, [id, spin?.id, activeSeason]);
 
+  // Netflix-like: resting at the top of the page plays the trailer muted inside the picture
+  const inlineRef = useRef<HTMLIFrameElement>(null);
+  const [inlineMuted, setInlineMuted] = useState(true);
+  const [inlineKey, setInlineKey] = useState<string | null>(null);
+  const inlineLater = type === 'series' && !spin && activeSeason !== undefined && activeSeason > 1 && !!tmdbKey;
+  const inlineScope = `${id}|${spin?.id || ''}|${activeSeason ?? ''}`;
+  const inlineCandidates = spin ? [...(spin.trailers || []), ...(meta?.trailers || [])]
+    : inlineLater ? (seasonTrailers || []) : [...(seasonTrailers || []), ...(meta?.trailers || [])];
+  const firstInline = trailerKeys(inlineCandidates)[0] || null;
+  useEffect(() => {
+    setInlineKey(null);
+    setInlineMuted(true);
+    if (!isPhone || !firstInline || failedTrailers.includes(inlineScope)) return;
+    let timer = 0;
+    const check = () => {
+      window.clearTimeout(timer);
+      if (window.scrollY > 120 || document.hidden) { setInlineKey(null); return; }
+      timer = window.setTimeout(() => setInlineKey(firstInline), 2200);
+    };
+    check();
+    window.addEventListener('scroll', check, { passive: true });
+    document.addEventListener('visibilitychange', check);
+    return () => { window.clearTimeout(timer); window.removeEventListener('scroll', check); document.removeEventListener('visibilitychange', check); };
+  }, [isPhone, firstInline, inlineScope]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // a Japanese/Chinese/Korean original (no Hebrew name on TMDB) shows its English name
   const readableName = useNameInLang((spin || meta || { id: '', type, name: '' }) as Item);
   if (err) return <div className="page-pad center"><p className="muted">{t('error')}</p><button className="btn btn-glass" onClick={() => location.reload()}>{t('retry')}</button></div>;
@@ -420,10 +452,10 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   };
 
   // season row in release order: seasons, the franchise's films and spin-offs between them, specials last
-  const franchiseFilmItems = useMemo(() => [...(fr?.collection || []), ...(fr?.films || [])].filter((f) => f.type === 'movie'), [fr]);
-  const pillOrder = useMemo(() => (type === 'series' && meta
+  const franchiseFilmItems = [...(fr?.collection || []), ...(fr?.films || [])].filter((f) => f.type === 'movie');
+  const pillOrder = type === 'series' && meta
     ? buildWatchOrder({ meta, franchise: fr, seasons: seasonInfo, lang }).map((e) => (e.season !== undefined && e.id === meta.id ? `s:${e.season}` : `${e.type}:${e.id}`))
-    : []), [type, meta, fr, seasonInfo, lang]);
+    : [];
   const watchOrder = <WatchOrder key={meta.id} meta={meta} franchise={fr} seasons={seasonInfo}
     visibleSeasons={visibleSeasons} realSpecials={specialsSplit.realSpecials}
     selectedSeason={spin || extraSpinOpen ? -1 : curSeason}
@@ -525,7 +557,23 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               alt=""
             />
           ) : null}
-          {hasTrailer ? (
+          {inlineKey ? (
+            <>
+              <iframe
+                ref={inlineRef}
+                className="dp-media-trailer"
+                src={`https://www.youtube-nocookie.com/embed/${inlineKey}?autoplay=1&mute=1&controls=0&playsinline=1&loop=1&playlist=${inlineKey}&modestbranding=1&rel=0&iv_load_policy=3&enablejsapi=1`}
+                allow="autoplay; encrypted-media"
+                title={t('trailer')}
+              />
+              <button type="button" className="dp-media-mute" aria-label={inlineMuted ? t('unmute') : t('mute')} onClick={() => {
+                const next = !inlineMuted;
+                inlineRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: next ? 'mute' : 'unMute', args: [] }), '*');
+                setInlineMuted(next);
+              }}>{inlineMuted ? <IconMuted /> : <IconSound />}</button>
+            </>
+          ) : null}
+          {hasTrailer && !inlineKey ? (
             <button type="button" className="dp-media-play" onClick={openTrailer} aria-label={t('trailer')}>
               <span className="dp-media-play-circle"><IconPlay /></span>
               <span className="dp-media-play-tag">{t('trailer')}</span>

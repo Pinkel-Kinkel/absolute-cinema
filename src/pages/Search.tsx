@@ -41,7 +41,11 @@ export function Search({ initial, autoFocus = false }: { initial: string; autoFo
   const input = useRef<HTMLInputElement>(null);
   const mobileWrap = useRef<HTMLDivElement>(null);
   const recent: string[] = useMemo(() => {
-    try { return JSON.parse(localStorage.getItem(RECENT_SEARCH_KEY) || '[]'); } catch { return []; }
+    try {
+      const list: string[] = JSON.parse(localStorage.getItem(RECENT_SEARCH_KEY) || '[]');
+      // hide old half-typed entries that are the start of another saved search
+      return list.filter((x) => !list.some((y) => y !== x && y.toLowerCase().startsWith(x.toLowerCase())));
+    } catch { return []; }
   }, [dq]);
 
   const { items: suggestions, didYouMean: suggestDym } = useSearchSuggestions(q, suggestOpen);
@@ -105,7 +109,7 @@ export function Search({ initial, autoFocus = false }: { initial: string; autoFo
       setResults(res.items);
       setCorrected(res.corrected);
       setLoading(false);
-      if (res.items.length) saveRecentSearch(dq);
+      // half-typed words are not saved: only a submitted search or an opened result is
     })();
     return () => { live = false; };
   }, [dq, exact, lang, tmdbKey]); // eslint-disable-line react-hooks/exhaustive-deps

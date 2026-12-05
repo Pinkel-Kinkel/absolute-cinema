@@ -132,3 +132,22 @@
 @media (prefers-reduced-motion: reduce) {
   .intro-a-line, .intro-flare, .intro-sheen { display: none; }
 }
+
+/* slow push-in while the ident plays, like a camera moving toward the logo */
+.intro-stage { animation: intro-push 2200ms cubic-bezier(.3, 0, .2, 1) both; }
+@keyframes intro-push { from { transform: scale(.9); } to { transform: scale(1); } }
+
+/* fly-through ribbons: hidden until the exit, then they stream out of the A and fill the screen */
+.intro-ribbons { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.intro-ribbons span {
+  position: absolute; top: 0; bottom: 0; opacity: 0;
+  transform: scaleX(0) scaleY(.2); transform-origin: 50% 46%;
+}
+.intro-overlay.exiting .intro-ribbons span { animation: intro-ribbon 520ms cubic-bezier(.5, 0, .7, .3) forwards; }
+@keyframes intro-ribbon {
+  0% { opacity: 0; transform: scaleX(0) scaleY(.2); }
+  25% { opacity: .95; }
+  100% { opacity: 0; transform: scaleX(9) scaleY(1.6); }
+}
+.intro-overlay.reduced .intro-ribbons { display: none; }
+@media (prefers-reduced-motion: reduce) { .intro-ribbons { display: none; } .intro-stage { animation: none; } }

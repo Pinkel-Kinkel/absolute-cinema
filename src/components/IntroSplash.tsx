@@ -59,6 +59,15 @@ export interface IntroSplashProps {
 }
 
 // The app's A mark (same geometry as BrandMarkSvg), as paths so a line of light can draw it.
+// fixed (not random) so every launch looks the same
+const RIBBON_COLORS = ['#ff3b3b', '#ff6b26', '#ff9f1c', '#ffb32c', '#e8202a', '#ff7a3d', '#ffc24d', '#c81e2c'];
+const RIBBONS = Array.from({ length: 22 }, (_, i) => ({
+  x: 38 + ((i * 37) % 24) + (i % 3) * 0.4,
+  w: 0.6 + ((i * 53) % 10) / 10,
+  c: RIBBON_COLORS[i % RIBBON_COLORS.length],
+  d: (i * 17) % 120,
+}));
+
 const A_PATH = 'M18.7 81.5 L44.8 17.5 L55.2 17.5 L81.3 81.5 L72 81.5 L50 28 L28 81.5 Z';
 const PLAY_PATH = 'M45.5 62.5 L58.8 70 L45.5 77.5 Z';
 
@@ -145,6 +154,12 @@ export function IntroSplash({ ready, reduced = false, onDone }: IntroSplashProps
       onClick={() => beginExit(true)}
     >
       <div className="intro-flare" aria-hidden="true" />
+      {/* the fly-through: thin ribbons of light in the brand colours stream out of the A */}
+      <div className="intro-ribbons" aria-hidden="true">
+        {RIBBONS.map((r, i) => (
+          <span key={i} style={{ left: `${r.x}%`, width: `${r.w}%`, background: r.c, animationDelay: `${r.d}ms` }} />
+        ))}
+      </div>
       <div className="intro-stage">
         <svg className="intro-mark" viewBox="0 0 100 100" aria-hidden="true">
           <defs>

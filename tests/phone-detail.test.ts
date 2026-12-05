@@ -113,3 +113,12 @@ test('detail.css puts all phone detail styles strictly inside @media (max-width:
   assert.match(phoneSection, /:root:not\(\.tv\)\[dir='rtl'\] \.detail-phone \.dp-title/);
   assert.match(phoneSection, /:root:not\(\.tv\)\[dir='ltr'\] \.detail-phone \.dp-logo/);
 });
+
+test('Detail calls no React hooks after its early returns (that crashes the page)', () => {
+  const src = read('src/pages/Detail.tsx');
+  const start = src.indexOf('export function Detail(');
+  const end = src.indexOf('\nfunction ', start);
+  const body = src.slice(start, end);
+  const afterReturn = body.slice(body.indexOf('if (err) return'));
+  assert.doesNotMatch(afterReturn, /^\s{2}(?:const|let) [^=]+= use[A-Z]\w*\(|^\s{2}use(?:Effect|LayoutEffect)\(/m);
+});

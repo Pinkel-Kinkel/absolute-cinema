@@ -1845,3 +1845,15 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 /* a film between seasons in the season row */
 .season-tabs .film-tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
 .season-tabs .film-tab svg { width: 15px; height: 15px; opacity: .8; }
+
+/* Phone search filters: one tidy row (type · list · genre · year), the long list name truncates */
+@media (max-width: 760px) {
+  :root:not(.tv) .discover-bar { flex-wrap: nowrap; justify-content: flex-start; gap: 6px; margin-bottom: 16px; }
+  :root:not(.tv) .discover-pills { flex-wrap: nowrap; gap: 6px; flex: 1 1 auto; min-width: 0; }
+  :root:not(.tv) .discover-pill-wrap { flex: 0 0 auto; min-width: 0; }
+  :root:not(.tv) .discover-pill-wrap:nth-child(2) { flex: 1 1 auto; }
+  :root:not(.tv) .discover-pill { height: 36px; min-width: 0; max-width: none; width: 100%; padding: 0 11px; font-size: 13px; gap: 5px; }
+  :root:not(.tv) .discover-pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  :root:not(.tv) .discover-filter-wrap { flex: 0 0 auto; }
+  :root:not(.tv) .discover-filter-btn { height: 36px; padding: 0 10px; font-size: 13px; gap: 5px; }
+}
