@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { isValidEmail, normEmail, setProfileEmail } from '../api/family';
+import { toast } from './ui';
+import { useAccount } from '../api/firebase';
 import { AnimatePresence, motion } from 'framer-motion';
 import { addProfile, removeProfile, switchProfile, updateProfile, useStore } from '../store';
 import { useT } from '../i18n';
@@ -241,6 +244,11 @@ function ProfileEditor({ profile, onClose }: { profile: ProfileMeta | null; onCl
   const [name, setName] = useState(profile?.name || '');
   const [photo, setPhoto] = useState<string | undefined>(profile?.photo);
   const [color, setColor] = useState<string>(profile?.color || AVATAR_SWATCHES[count % AVATAR_SWATCHES.length]);
+  // family: the profile's own Gmail (only the account owner can set it)
+  const account = useAccount();
+  const isOwner = account.status === 'signedIn' && !!account.accountUid && account.accountUid === account.authUid;
+  const [email, setEmail] = useState(profile?.email || '');
+  const emailOk = !email.trim() || isValidEmail(email);
   const file = useRef<HTMLInputElement>(null);
   const input = useRef<HTMLInputElement>(null);
 
@@ -254,12 +262,19 @@ function ProfileEditor({ profile, onClose }: { profile: ProfileMeta | null; onCl
   const preview: ProfileMeta = { id: 'x', name: name || '?', color, photo };
   const save = () => {
     const n = name.trim();
-    if (!n) return;
+    if (!n || !emailOk) return;
+    const mail = email.trim() ? normEmail(email) : '';
+    let id = profile?.id;
     if (profile) {
-      updateProfile(profile.id, { name: n, photo, color });
+      updateProfile(profile.id, { name: n, photo, color, email: mail || undefined });
     } else {
-      const id = addProfile(n, photo);
-      updateProfile(id, { color });
+      id = addProfile(n, photo);
+      updateProfile(id, { color, email: mail || undefined });
+    }
+    if (isOwner && id && (profile?.email || '') !== mail) {
+      setProfileEmail(account.accountUid!, id, n, profile?.email, mail)
+        .then(() => toast(mail ? t('familyInviteSaved') : t('familyInviteRemoved')))
+        .catch(() => toast(t('familyInviteFailed')));
     }
     onClose();
   };
@@ -293,8 +308,14 @@ function ProfileEditor({ profile, onClose }: { profile: ProfileMeta | null; onCl
           </div>
         ) : null}
         <input ref={input} className="input" style={{ width: '100%', marginTop: 14 }} placeholder={t('profileName')} value={name} maxLength={20} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && save()} />
+        {isOwner ? (
+          <>
+            <input className="input" type="email" dir="ltr" style={{ width: '100%', marginTop: 10 }} placeholder={t('familyEmailPlaceholder')} value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && save()} />
+            <p className="set-hint" style={{ margin: '6px 0 0', fontSize: 12.5, opacity: .7 }}>{emailOk ? t('familyEmailHint') : t('familyEmailInvalid')}</p>
+          </>
+        ) : null}
         <div style={{ display: 'flex', gap: 10, marginTop: 16, justifyContent: 'space-between', width: '100%' }}>
-          <button type="button" className="btn btn-primary" onClick={save} disabled={!name.trim()}><IconCheck />{t('save')}</button>
+          <button type="button" className="btn btn-primary" onClick={save} disabled={!name.trim() || !emailOk}><IconCheck />{t('save')}</button>
           {profile && profile.id !== active && count > 1 ? (
             <button type="button" className="btn btn-glass" onClick={() => { if (confirm(t('deleteProfileConfirm'))) { removeProfile(profile.id); onClose(); } }}><IconTrash />{t('deleteProfile')}</button>
           ) : null}

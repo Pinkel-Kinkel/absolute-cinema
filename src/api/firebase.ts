@@ -78,6 +78,8 @@ export interface AccountState {
   devices: ConnectedDevice[];
   deviceId: string;
   revokedNotice: boolean;
+  /** signed in as a family member of another account: the profile that is theirs */
+  familyProfileId?: string | null;
 }
 
 export interface PairingSession {
@@ -986,6 +988,11 @@ async function touchPairedDeviceLastSeen(accountUid: string, anonUid: string) {
   } catch { /* ignore if offline */ }
 }
 
+function readFamilyLinkSync(email: string | null): { ownerUid: string; profileId: string } | null {
+  const link = readJson<{ email: string; ownerUid: string; profileId: string }>('ac-family-link');
+  return link && email && link.email === email.trim().toLowerCase() ? link : null;
+}
+
 function attachUserDocListener(accountUid: string, authUid: string, isPaired: boolean, initialProfile: AccountProfile | null) {
   stopUserDocListener();
   if (browserSignInState.status !== 'idle') {
@@ -1163,7 +1170,27 @@ export function initFirebaseAuth(): void {
         photoURL: user.photoURL || undefined,
       };
       void ensureGoogleUserDoc(user);
-      attachUserDocListener(user.uid, user.uid, false, profile);
+      // a family member (their Gmail was given to a profile in someone's account) joins that account
+      const remembered = readFamilyLinkSync(user.email);
+      if (remembered) {
+        attachUserDocListener(remembered.ownerUid, user.uid, false, profile);
+        setAccountState({ familyProfileId: remembered.profileId });
+      } else {
+        attachUserDocListener(user.uid, user.uid, false, profile);
+      }
+      void import('./family').then(({ resolveFamilyLink }) => resolveFamilyLink(user.uid, user.email)).then((link) => {
+        if (getFirebaseAuth().currentUser?.uid !== user.uid) return;
+        const now = accountState.accountUid;
+        if (link && now !== link.ownerUid) {
+          attachUserDocListener(link.ownerUid, user.uid, false, profile);
+          setAccountState({ familyProfileId: link.profileId });
+        } else if (!link && now !== user.uid) {
+          attachUserDocListener(user.uid, user.uid, false, profile);
+          setAccountState({ familyProfileId: null });
+        } else if (link) {
+          setAccountState({ familyProfileId: link.profileId });
+        }
+      }).catch(() => {});
       return;
     }
 

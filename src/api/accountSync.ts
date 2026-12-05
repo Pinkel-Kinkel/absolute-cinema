@@ -19,6 +19,7 @@ import {
   applyRemoteSubPos,
   applyRemoteWatchedRanges,
   DEFAULT_SETTINGS,
+  switchProfile,
   getSeriesAudioMap,
   getState,
   getSubPos,
@@ -1518,8 +1519,10 @@ function attachSyncListener(accountUid: string) {
   initialSnapshotHandled = false;
   serverSnapshotSeen = false;
 
-  // If switching to a different Google account on this device, reset stale tombstones from the prior account
+  // Switching this device to a different account (another Gmail, or joining a family account): what is
+  // on the device belongs to the previous account (already in its cloud) and must not merge into this one
   if (ledger.lastSyncedAccountUid && ledger.lastSyncedAccountUid !== accountUid) {
+    wipeLocalAccountData();
     ledger = emptyLedger();
   }
 
@@ -1764,6 +1767,19 @@ export function initAccountSystem(): void {
   });
 
   onAccountChange(handleAccountChange);
+  // a family member lands in their own profile once the account's profiles have arrived
+  let familyApplied = '';
+  const applyFamilyProfile = () => {
+    const pid = getAccountState().familyProfileId;
+    const key = `${getAccountState().accountUid}|${pid}`;
+    if (!pid || familyApplied === key) return;
+    const st = getState();
+    if (!st.profiles.some((p) => p.id === pid)) return;
+    familyApplied = key;
+    if (st.activeProfile !== pid) switchProfile(pid);
+  };
+  onStoreChange(() => applyFamilyProfile());
+  onAccountChange(() => applyFamilyProfile());
   initFirebaseAuth();
   handleAccountChange(getAccountState());
 }

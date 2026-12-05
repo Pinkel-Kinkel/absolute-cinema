@@ -119,7 +119,7 @@ export interface Settings {
 
 /** Each profile keeps its own of these; keys and addons belong to the whole account. */
 export const PROFILE_PREFS = ['lang', 'preferredSub', 'animeAudio', 'autoplayNext', 'subtitleSize', 'defaultQuality', 'subColor', 'subBackground', 'reduceMotion'] as const;
-export interface ProfileMeta { id: string; name: string; color: string; photo?: string; kids?: boolean }
+export interface ProfileMeta { id: string; name: string; color: string; photo?: string; kids?: boolean; /** family member's Gmail: signing in with it opens this profile */ email?: string }
 export interface ProfileData {
   myList: Item[];
   history: Record<string, HistoryEntry>;

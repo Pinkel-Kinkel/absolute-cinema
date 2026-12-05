@@ -12,8 +12,25 @@ service cloud.firestore {
         request.auth.uid in get(/databases/$(database)/documents/users/$(uid)).data.get('devices', []);
     }
 
+    // a family member: the owner gave a profile their Gmail (invites/{email}) and they joined
+    function isFamilyMember(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid)) &&
+        get(/databases/$(database)/documents/users/$(uid)).data.get('members', []) is list &&
+        request.auth.uid in get(/databases/$(database)/documents/users/$(uid)).data.get('members', []);
+    }
+
+    function signedInEmail() {
+      return request.auth.token.email is string ? request.auth.token.email.lower() : '';
+    }
+
+    function hasInviteFrom(uid) {
+      return signedInEmail() != '' &&
+        exists(/databases/$(database)/documents/invites/$(signedInEmail())) &&
+        get(/databases/$(database)/documents/invites/$(signedInEmail())).data.ownerUid == uid;
+    }
+
     function isAccountMember(uid) {
-      return isSignedIn() && (request.auth.uid == uid || isPairedDevice(uid));
+      return isSignedIn() && (request.auth.uid == uid || isPairedDevice(uid) || isFamilyMember(uid));
     }
 
     // Account root document: { devices: [anonUids], deviceInfo: {...}, profile: {...} }
@@ -24,7 +41,9 @@ service cloud.firestore {
           resource != null &&
           resource.data.get('devices', []) is list &&
           request.auth.uid in resource.data.get('devices', [])
-        )
+        ) ||
+        (resource != null && request.auth.uid in resource.data.get('members', [])) ||
+        hasInviteFrom(uid)
       );
       allow list: if false;
       allow create: if isSignedIn() && request.auth.uid == uid;
@@ -34,7 +53,14 @@ service cloud.firestore {
           resource != null &&
           resource.data.get('devices', []) is list &&
           request.auth.uid in resource.data.get('devices', [])
-        )
+        ) ||
+        // a member may update the account's device list like the owner's devices do
+        (resource != null && request.auth.uid in resource.data.get('members', []) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['members', 'memberProfiles'])) ||
+        // joining with an invite: only adds themselves to members / memberProfiles
+        (hasInviteFrom(uid) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'memberProfiles']) &&
+          request.auth.uid in request.resource.data.get('members', []))
       );
       allow delete: if isSignedIn() && request.auth.uid == uid;
 
@@ -61,6 +87,15 @@ service cloud.firestore {
         resource.data.get('deviceUid', '') == request.auth.uid ||
         (resource.data.get('uid', '') is string && isAccountMember(resource.data.uid))
       );
+    }
+
+    // Family invites: the owner writes invites/{email}; only that Gmail (and the owner) can read it
+    match /invites/{email} {
+      allow get: if isSignedIn() && (signedInEmail() == email || resource.data.ownerUid == request.auth.uid);
+      allow list: if false;
+      allow create, update: if isSignedIn() && request.resource.data.ownerUid == request.auth.uid &&
+        (resource == null || resource.data.ownerUid == request.auth.uid);
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
     }
 
     // Deny everything else
