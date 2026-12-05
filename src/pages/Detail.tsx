@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { getMeta, getRatings, searchTitles, seasonEpisodes } from '../api/meta';
 import { cleanCjkText, hasCjk, isHebrewPosterUrl, resolveDetailTitles, sanitizePeopleNames, selectDisplayLogo } from '../api/tmdb';
-import { markWatched, rate, rememberItem, setSeriesAudio, toggleMyList, useStore } from '../store';
+import { markManyWatched, markWatched, rate, rememberItem, setSeriesAudio, toggleMyList, useStore } from '../store';
 import { formatRuntime, genreLabel, useLang, useT, type TKey } from '../i18n';
 import { releaseLabel } from '../lib/release';
 import { useLocalDescription } from '../api/translate';
@@ -35,7 +35,7 @@ import { TrailerModal } from '../components/TrailerModal';
 import './detail.css';
 import { WatchOrder } from '../components/WatchOrder';
 
-export type PhoneDetailTab = 'episodes' | 'similar' | 'collection';
+export type PhoneDetailTab = 'episodes' | 'order' | 'similar' | 'collection';
 
 // Catalogs sometimes return generic English category names as spin-off titles.
 function localSeasonLabel(label: string, t: ReturnType<typeof useT>) {
@@ -81,9 +81,11 @@ export function buildPhoneDetailTabs(opts: {
   hasEpisodes: boolean;
   hasSimilar: boolean;
   hasCollection: boolean;
+  hasOrder?: boolean;
 }): PhoneDetailTab[] {
   const tabs: PhoneDetailTab[] = [];
   if (opts.type === 'series' && opts.hasEpisodes) tabs.push('episodes');
+  if (opts.hasOrder) tabs.push('order');
   if (opts.hasSimilar) tabs.push('similar');
   if (opts.hasCollection) tabs.push('collection');
   return tabs;
@@ -385,6 +387,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     hasEpisodes: hasEpisodesSection,
     hasSimilar: hasSimilarSection,
     hasCollection: hasCollectionSection,
+    // spin-offs and films of a series live in their own 'watch order' tab, not under every season
+    hasOrder: type === 'series' && ((fr?.related?.length ?? 0) + specialsSplit.spinoffs.length + extraSpinoffs.length) > 0,
   });
   const activePhoneTab = phoneTabIds.includes(phoneTab) ? phoneTab : phoneTabIds[0];
   const resumeProgress = getResumeProgress(type, target, history, spinHistory, !!spin);
@@ -456,7 +460,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   };
 
   const phoneTabLabel = (tab: PhoneDetailTab) =>
-    tab === 'episodes' ? t('episodes') : tab === 'similar' ? t('similar') : t('inTheSeries');
+    tab === 'episodes' ? t('episodes') : tab === 'order' ? t('watchOrder') : tab === 'similar' ? t('similar') : t('inTheSeries');
   const genreLine = (meta.genres || []).slice(0, 5).map((g) => genreLabel(g, lang)).join(' · ');
   const rateIcon = myRating === 2 ? <IconLove /> : myRating === -1 ? <IconThumbDown /> : <IconThumbUp />;
   const rateLabel = myRating === 2 ? t('love') : myRating === 1 ? t('like') : myRating === -1 ? t('dislike') : t('rateAction');
@@ -675,7 +679,13 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   onPlay={(ep, showId) => navigate(watchHref(type, showId || id, ep.id))}
                   phoneMode
                 />
-                {!extraSpinOpen && specialsSplit.spinoffs.length > 0 ? (
+              </div>
+            ) : null}
+
+            {activePhoneTab === 'order' ? (
+              <div className="dp-tab-panel" role="tabpanel">
+                {watchOrder}
+                {specialsSplit.spinoffs.length > 0 ? (
                   <div className="spinoff-strip">
                     <div className="spinoff-list">
                       {specialsSplit.spinoffs.map((sp) => (
@@ -731,7 +741,6 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
           </div>
         ) : null}
 
-        {watchOrder}
         {modals}
       </motion.div>
     );
@@ -1048,10 +1057,40 @@ function Episodes({
     </div>
   );
 
+  // mark a whole season / the whole series watched (e.g. seen elsewhere), only episodes already out
+  const aired = (list: Episode[]) => list.filter((e) => e.season > 0 && (!e.released || e.released.slice(0, 10) <= today));
+  const seasonEps = !spinTab && !extraSpinTab && eps ? aired(eps) : [];
+  const seasonDone = seasonEps.length > 0 && seasonEps.every((e) => history?.videos?.[e.id]?.finished);
+  const [markingAll, setMarkingAll] = useState(false);
+  const markAll = async () => {
+    setMarkingAll(true);
+    try {
+      const all: Episode[] = [];
+      for (const s of seasons.filter((x) => x > 0)) all.push(...aired(await seasonEpisodes(meta, s).catch(() => [] as Episode[])));
+      markManyWatched(meta, all, true);
+      toast(t('markedAllWatched'));
+    } finally { setMarkingAll(false); }
+  };
+  const markRow = spinTab || extraSpinTab ? null : (
+    <div className="ep-mark-row">
+      {seasonEps.length ? (
+        <button type="button" className="btn btn-glass btn-sm" onClick={() => markManyWatched(meta, seasonEps, !seasonDone)}>
+          <IconCheck />{seasonDone ? t('unmarkSeasonWatched') : t('markSeasonWatched')}
+        </button>
+      ) : null}
+      {seasons.filter((x) => x > 0).length > 1 ? (
+        <button type="button" className="btn btn-glass btn-sm" disabled={markingAll} onClick={() => { void markAll(); }}>
+          <IconCheck />{t('markAllWatched')}
+        </button>
+      ) : null}
+    </div>
+  );
+
   if (phoneMode) {
     return (
       <div className="dp-episodes-wrap" ref={sectionRef}>
         {seasonTabsEl}
+        {markRow}
         {extraSpinTab ? (
           <div className="spinoff-list">
             <SpinoffCard sp={extraSpinTab} resolved={resolvedSpinoffs[extraSpinTab.key]} />
@@ -1121,6 +1160,7 @@ function Episodes({
       <h2 className="section-title">
         {t('episodes')}
         {seasonTabsEl}
+        {markRow}
       </h2>
       {extraSpinTab ? (
         <div className="spinoff-list">

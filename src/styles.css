@@ -1830,3 +1830,7 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 @media (min-width: 520px) and (max-width: 760px) {
   :root:not(.tv) .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+/* season / whole-series 'watched' buttons under the season pills */
+.ep-mark-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
+.ep-mark-row .btn { gap: 6px; }
+.ep-mark-row svg { width: 16px; height: 16px; }

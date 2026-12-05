@@ -427,6 +427,34 @@ export function markWatched(item: Item, videoId: string, season?: number, episod
   });
 }
 
+/** Marks (or unmarks) many episodes at once, e.g. a whole season or series watched elsewhere. */
+export function markManyWatched(item: Item, eps: { id: string; season: number; episode: number }[], watched = true) {
+  if (!eps.length) return;
+  setState((s) => {
+    const prev = s.history[item.id];
+    const videos = { ...(prev?.videos || {}) };
+    let watchLog = s.watchLog;
+    const now = Date.now();
+    for (const ep of eps) {
+      if (watched) {
+        if (!videos[ep.id]?.finished) watchLog = addLog(watchLog, item, ep.id, ep.season, ep.episode, now);
+        videos[ep.id] = { position: 0, duration: 0, finished: true, updatedAt: now };
+      } else {
+        delete videos[ep.id];
+      }
+    }
+    if (!watched) {
+      const ids = new Set(eps.map((e) => e.id));
+      watchLog = watchLog.filter((e) => !ids.has(e.videoId));
+    }
+    const last = eps[eps.length - 1];
+    const entry: HistoryEntry = prev
+      ? { ...prev, videos, updatedAt: now }
+      : { item: snapshot(item), lastVideoId: last.id, season: last.season, episode: last.episode, position: 0, duration: 0, updatedAt: now, finished: false, videos };
+    return { ...s, history: { ...s.history, [item.id]: entry }, watchLog, items: { ...s.items, [item.id]: snapshot(item) } };
+  });
+}
+
 export function removeFromContinue(itemId: string) {
   setState((s) => {
     const h = s.history[itemId];

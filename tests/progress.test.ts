@@ -227,3 +227,13 @@ test('a film counts as watched only when really watched (90%, or 80% with the cr
   assert.equal(isWatchFinished({ type: 'movie', position: 6900, duration: 7200, watchedSec: 6000 }), true); // 83% + credits
   assert.equal(isWatchFinished({ type: 'movie', position: 6600, duration: 7200, watchedSec: 6600 }), true); // 92%
 });
+
+test('marking a whole season watched marks every episode and can be undone', async () => {
+  const { markManyWatched } = await import('../src/store.ts');
+  const show = { id: 'tt7777777', type: 'series', name: 'Show' } as any;
+  const eps = [1, 2, 3].map((e) => ({ id: `tt7777777:1:${e}`, season: 1, episode: e }));
+  markManyWatched(show, eps, true);
+  assert.ok(eps.every((e) => getState().history[show.id]?.videos[e.id]?.finished));
+  markManyWatched(show, eps, false);
+  assert.ok(eps.every((e) => !getState().history[show.id]?.videos[e.id]));
+});
