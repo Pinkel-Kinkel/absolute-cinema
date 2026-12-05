@@ -394,7 +394,46 @@ function NavSearch({ path }: { path: string }) {
   );
 }
 
+const TV_RAIL = [
+  { href: '/', key: 'home', icon: IconHome },
+  { href: '/search', key: 'search', icon: IconSearch },
+  { href: '/movies', key: 'movies', icon: IconFilm },
+  { href: '/series', key: 'series', icon: IconTv },
+  { href: '/anime', key: 'anime', icon: IconSpark },
+  { href: '/list', key: 'myList', icon: IconBookmark },
+  { href: '/settings', key: 'settings', icon: IconGear },
+] as const;
+
+/**
+ * TV (like Stremio): a slim icon rail on the side instead of the top bar. The remote moves over it
+ * without opening anything; OK opens the page. Search keeps its field at the top of the search page.
+ */
+function TvRail({ path }: { path: string }) {
+  const t = useT();
+  const active = (href: string) => (href === '/' ? path === '/' : path.startsWith(href));
+  return (
+    <>
+      <nav className="tv-rail">
+        <span className="tv-rail-logo mark mark-a" aria-hidden="true"><BrandMarkSvg bare /></span>
+        {TV_RAIL.map((l) => (
+          <a key={l.href} href={'#' + l.href} className={active(l.href) ? 'active' : ''} aria-label={t(l.key)}>
+            <l.icon />
+            <span>{t(l.key)}</span>
+          </a>
+        ))}
+        <div className="tv-rail-profile"><ProfileMenu /></div>
+      </nav>
+      {path.startsWith('/search') ? <div className="tv-search-bar"><NavSearch path={path} /></div> : null}
+    </>
+  );
+}
+
 export function Nav({ path }: { path: string }) {
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('tv')) return <TvRail path={path} />;
+  return <TopNav path={path} />;
+}
+
+function TopNav({ path }: { path: string }) {
   const t = useT();
   const brand = brandOf(useStore((x) => x.settings));
   useEffect(() => { document.title = brand.name; }, [brand.name]);

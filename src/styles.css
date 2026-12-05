@@ -1897,3 +1897,18 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 /* TV: CSS transitions/animations off too (focus moves instantly) */
 :root.tv *, :root.tv *::before, :root.tv *::after { transition-duration: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; }
 :root.tv .intro-overlay * { animation-duration: revert !important; }
+
+/* ---------- TV layout (like Stremio): icon rail on the side, content beside it ---------- */
+:root.tv body { padding-inline-start: 96px; }
+.tv-rail { position: fixed; inset-block: 0; inset-inline-start: 0; z-index: 80; width: 96px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 18px 0; background: #0a0a0f; border-inline-end: 1px solid rgba(255, 255, 255, .06); }
+.tv-rail-logo { width: 44px; height: 44px; margin-bottom: 14px; }
+.tv-rail a { width: 78px; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 11px 0 9px; border-radius: 16px; color: rgba(255, 255, 255, .55); font-size: 12px; font-weight: 600; text-align: center; }
+.tv-rail a svg { width: 26px; height: 26px; }
+.tv-rail a.active { color: #fff; }
+.tv-rail a.active::before { content: ''; position: absolute; inset-inline-start: 0; width: 4px; height: 28px; margin-top: 8px; border-radius: 0 4px 4px 0; background: var(--accent, #e50914); }
+:root.tv .tv-rail a:focus { outline: none; background: #fff; color: #000; }
+.tv-rail-profile { margin-top: auto; }
+.tv-search-bar { position: sticky; top: 0; z-index: 50; padding: 18px 32px; background: #0a0a0f; }
+.tv-search-bar .nav-search-wrap { max-width: 760px; }
+/* the player covers the whole screen, rail included */
+:root.tv .player { z-index: 200; }

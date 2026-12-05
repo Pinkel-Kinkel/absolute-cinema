@@ -1,0 +1,69 @@
+// TV: play through the APK's own player (ExoPlayer, hardware decoding) like Stremio does, instead of
+// the web view's <video>, which drops frames and lags the sound on a TV's CPU. Needs APK 1.5 (versionCode 6).
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import type { Cue } from '../types';
+
+export interface NativePlayOptions {
+  url: string;
+  title?: string;
+  subtitle?: string;
+  startMs?: number;
+  headers?: Record<string, string>;
+  audioLang?: string;
+  subtitles?: { vtt: string; label?: string; lang?: string }[];
+  subtitleIndex?: number;
+  mimeType?: string;
+}
+export interface NativePlayResult { positionMs: number; durationMs: number; ended: boolean }
+
+interface CinemaNativePlayer {
+  getAppInfo(): Promise<{ versionCode?: number; isTv?: boolean }>;
+  playVideo(o: NativePlayOptions): Promise<NativePlayResult>;
+  addListener(ev: 'nativeProgress', cb: (p: { positionMs: number; durationMs: number }) => void): Promise<PluginListenerHandle>;
+}
+
+const CinemaNative = registerPlugin<CinemaNativePlayer>('CinemaNative');
+export const NATIVE_PLAYER_VERSION = 6;
+
+let supported: Promise<boolean> | null = null;
+export function nativePlayerSupported(): Promise<boolean> {
+  if (!supported) {
+    supported = (async () => {
+      try {
+        if (!Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable('CinemaNative')) return false;
+        const info = await CinemaNative.getAppInfo();
+        return (info?.versionCode || 0) >= NATIVE_PLAYER_VERSION;
+      } catch { return false; }
+    })();
+  }
+  return supported;
+}
+
+function stamp(sec: number): string {
+  const ms = Math.max(0, Math.round(sec * 1000));
+  const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, s = Math.floor(ms / 1000) % 60;
+  const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+  return `${pad(h)}:${pad(m)}:${pad(s)}.${pad(ms % 1000, 3)}`;
+}
+
+/** Cues as WebVTT, with the player's offset already applied (so the native player shows the synced timing). */
+export function cuesToVtt(cues: Cue[], offset = 0): string {
+  const out = ['WEBVTT', ''];
+  for (const c of cues) {
+    const s = c.s + offset, e = c.e + offset;
+    if (e <= 0 || !c.t.trim()) continue;
+    out.push(`${stamp(s)} --> ${stamp(e)}`, c.t.replace(/-->/g, '→'), '');
+  }
+  return out.join('\n');
+}
+
+export async function playNative(o: NativePlayOptions, onProgress?: (positionSec: number, durationSec: number) => void): Promise<NativePlayResult> {
+  const sub = onProgress
+    ? await CinemaNative.addListener('nativeProgress', (p) => onProgress(p.positionMs / 1000, p.durationMs / 1000))
+    : null;
+  try {
+    return await CinemaNative.playVideo(o);
+  } finally {
+    void sub?.remove();
+  }
+}

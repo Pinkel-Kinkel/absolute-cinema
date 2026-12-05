@@ -57,6 +57,7 @@ import { api, runMode } from '../api/backendClient';
 import { getFranchise, fItemName, type FItem } from '../api/franchise';
 import { useAutoTranslate } from '../lib/autoTranslate';
 import { fitTvScreen, isTV } from '../lib/tvnav';
+import { cuesToVtt, nativePlayerSupported, playNative } from '../lib/nativePlayer';
 
 type Menu = null | 'subs' | 'quality' | 'speed' | 'party' | 'engine' | 'episodes';
 
@@ -1162,6 +1163,30 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [nextOpen, setNextOpen] = useState(false);
   const [nextCountdown, setNextCountdown] = useState(30);
   const [firstFrame, setFirstFrame] = useState(false);
+  // PC: a title opens ready to watch: the loading screen stays (video paused) until the subtitles are
+  // synced to the sound, so the timing never shifts after you started watching. New title = hold again.
+  const holdRef = useRef(runMode === 'server' && !direct);
+  const [holding, setHolding] = useState(holdRef.current);
+  const releaseHold = useCallback(() => {
+    if (!holdRef.current) return;
+    holdRef.current = false;
+    setHolding(false);
+    const el = video.current;
+    if (el && el.paused) el.play().catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (runMode !== 'server' || direct) return;
+    holdRef.current = true;
+    setHolding(true);
+  }, [videoId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // never stuck: at most 35 s after the picture is ready (or at once on an error)
+  useEffect(() => {
+    if (!holding) return;
+    if (fatal) { releaseHold(); return; }
+    if (!firstFrame) return;
+    const id = window.setTimeout(releaseHold, 35000);
+    return () => window.clearTimeout(id);
+  }, [holding, firstFrame, fatal, releaseHold]);
   const [loadP, setLoadP] = useState(0.25);
   useEffect(() => { setFirstFrame(false); setLoadP(0.25); }, [current?.url]);
   const bumpLoad = (el: HTMLVideoElement) => {
@@ -3049,6 +3074,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const el = video.current;
     if (!el || !soundReady || !soundTrack || !soundCues?.length || (!autoTrEnabled && cuesTrackIdRef.current !== soundTrack.id)) return;
     if (soundTrack.embedded || soundTrack.synced || soundCues.length < 20) {
+      releaseHold();
       setSubSyncPending(false);
       if (autoTrEnabled) setAutoTrSoundReady(true);
       return;
@@ -3057,12 +3083,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (audioSyncKey.current === key) return;
     const viaServer = runMode === 'server' && ffmpegOkRef.current && !!current?.url && /^https?:\/\//.test(current.url);
     if (!viaServer && (document.documentElement.classList.contains('tv') || !canHear(el))) {
+      releaseHold();
       setSubSyncPending(false);
       if (autoTrEnabled) setAutoTrSoundReady(true);
       return;
     }
     setSubSyncPending(true);
-    if (!playing) return;
+    // the PC reads the sound from the file itself: no need to wait for playback (it is held paused)
+    if (!playing && !viaServer) return;
     audioStopRef.current?.();
     audioSyncKey.current = key;
     const baseline = soundCues;
@@ -3105,6 +3133,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         toast(t('subSyncedByAudio'));
       }
       setSubSyncPending(false);
+      releaseHold();
       if (autoTrEnabled) setAutoTrSoundReady(true);
       request.abort();
       stopListening?.();
@@ -3130,6 +3159,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       stopListening = listenForSpeech(el, 120, (samples) => { window.clearTimeout(giveUp); void finish(samples); });
     }
   }, [soundTrack, soundReady, playing, current?.url, autoTrEnabled, autoTrTarget, subRetry, autoTrSourceNonce, t]); // eslint-disable-line react-hooks/exhaustive-deps
+  // no subtitles chosen once the lookup is done (subtitles off, or none found): nothing to wait for
+  useEffect(() => {
+    if (!holding || !current?.url || onlineSubsDoneUrl !== current.url || subSel || autoTrEnabled || subSyncPending) return;
+    const id = window.setTimeout(releaseHold, 2500);
+    return () => window.clearTimeout(id);
+  }, [holding, current?.url, onlineSubsDoneUrl, subSel, autoTrEnabled, subSyncPending, releaseHold]);
 
   const autoTr = useAutoTranslate({
     enabled: autoTrEnabled && autoTrSoundReady && !!autoTrSourceCues?.length,
@@ -3616,6 +3651,55 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     ? `${seasonPrefix}${t('season')} ${episode.season} · ${t('episode')} ${episode.episode}${episode.title ? ' · ' + episode.title : ''}`
     : meta?.year || '';
   const displayedCues = autoTrEnabled ? (autoTr.cues || []) : cues;
+
+  // ---- TV: hand the chosen copy to the APK's own player (hardware decoding, like Stremio) ----
+  const nativeStartedRef = useRef('');
+  const [subsWaitOver, setSubsWaitOver] = useState(false);
+  useEffect(() => {
+    setSubsWaitOver(false);
+    const id = window.setTimeout(() => setSubsWaitOver(true), 10000);
+    return () => window.clearTimeout(id);
+  }, [current?.url]);
+  useEffect(() => {
+    const url = current?.url;
+    if (direct || !url || !url.startsWith('http') || !meta || nativeStartedRef.current === url) return;
+    if (!document.documentElement.classList.contains('tv')) return;
+    // start with everything in place: the subtitles found and (when one is chosen) loaded and synced
+    const subsReady = onlineSubsDoneUrl === url && (!subSel || (!!cues?.length && !subSyncPending)) && (!autoTrEnabled || !!autoTr.cues?.length);
+    if (!subsReady && !subsWaitOver) return;
+    let live = true;
+    void nativePlayerSupported().then(async (ok) => {
+      if (!ok || !live || nativeStartedRef.current === url) return;
+      nativeStartedRef.current = url;
+      const el = video.current;
+      el?.pause();
+      const startSec = Math.max(startAt.current || 0, getRealTime() || 0);
+      const list = displayedCues?.length ? [{ vtt: cuesToVtt(displayedCues, offset), label: subSel?.label || (autoTrEnabled ? 'auto' : ''), lang: subSel?.lang || autoTrTarget }] : [];
+      const record = (pos: number, dur: number) => {
+        if (!dur || pos < 5) return;
+        recordProgress({ item: meta, videoId, season: seasonNum, episode: epNum, epTitle: episode?.title, epThumb: episode?.thumbnail, position: pos, duration: dur, runtimeSec: metaRuntimeRef.current || dur });
+      };
+      try {
+        const r = await playNative({
+          url,
+          title: meta.name,
+          subtitle: type === 'series' ? [seasonNum !== undefined ? `S${seasonNum}E${epNum}` : '', episode?.title].filter(Boolean).join(' · ') : undefined,
+          startMs: Math.round(startSec * 1000),
+          audioLang: (anime ? seriesAudio(id) : origLang) || undefined,
+          subtitles: list,
+          subtitleIndex: list.length ? 0 : -1,
+          mimeType: current?.isHls ? 'application/x-mpegURL' : undefined,
+        }, record);
+        record(r.positionMs / 1000, r.durationMs / 1000);
+        if (r.ended && nextEp) navigate(watchHref(type, id, nextEp.id), true);
+        else navigate(titleHref(type, id), true);
+      } catch {
+        // the native player could not open it: carry on in the web player
+        el?.play().catch(() => {});
+      }
+    });
+    return () => { live = false; };
+  }, [current?.url, meta, onlineSubsDoneUrl, subSel, cues, subSyncPending, autoTrEnabled, autoTr.cues, subsWaitOver]); // eslint-disable-line react-hooks/exhaustive-deps
   const rtlSub = autoTrEnabled ? autoTrTarget === 'he' : subSel?.lang === 'heb';
   const loadBg = seasonArt.background || episode?.thumbnail || meta?.background;
   const loadIsPoster = !!loadBg && !!seasonArt.poster && loadBg === seasonArt.poster;
@@ -3711,6 +3795,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           setDebridPreparing(false);
           setWaiting(false);
           setFirstFrame(true);
+          if (holdRef.current) { e.currentTarget.pause(); return; }
           startedAt.current = startedAt.current || Date.now();
         }}
         onCanPlay={(e) => {
@@ -3818,11 +3903,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         </div>
       </div> : null}
       <Reactions />
-      {subSyncPending ? <div className="sub-sync-pending">{t('subSyncing')}</div> : null}
+      {subSyncPending && !holding ? <div className="sub-sync-pending">{t('subSyncing')}</div> : null}
       <SubtitleOverlay fill={fill} videoRef={video} cues={subSyncPending || (!autoTrEnabled && !!subSel && !subSel.synced && !subSel.embedded && !familyReady) || (autoTrEnabled && !autoTrSoundReady) ? NO_CUES : displayedCues} offset={offset} rtl={rtlSub} autoTranslated={autoTrEnabled} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
 
       <AnimatePresence>
-        {!qualityGate && !sourcesOpen && ((!fatal && streams?.length !== 0 && !firstFrame) || debridPreparing) ? (
+        {!qualityGate && !sourcesOpen && ((!fatal && streams?.length !== 0 && (!firstFrame || holding)) || debridPreparing) ? (
           <LoadingScreen
             key="load"
             name={loadTitle}
@@ -3835,7 +3920,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           />
         ) : null}
       </AnimatePresence>
-      {firstFrame && waiting && !fatal ? <div className="pl-spinner" /> : null}
+      {firstFrame && !holding && waiting && !fatal ? <div className="pl-spinner" /> : null}
       {osd ? <div className="pl-osd" dir="auto">{osd}</div> : null}
 
       {streams && !streams.length && !fatal ? (

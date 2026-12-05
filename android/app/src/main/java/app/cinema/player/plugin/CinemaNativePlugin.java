@@ -15,12 +15,18 @@ import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ResultReceiver;
 import android.os.StatFs;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Window;
 import android.view.WindowManager;
 import androidx.core.content.ContextCompat;
+import androidx.activity.result.ActivityResult;
+import app.cinema.player.NativePlayerActivity;
 import androidx.core.content.FileProvider;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -31,6 +37,7 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.ActivityCallback;
 import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -67,6 +74,8 @@ public class CinemaNativePlugin extends Plugin {
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(3);
     private final AtomicBoolean apkCancelled = new AtomicBoolean(false);
     private final AtomicBoolean apkDownloading = new AtomicBoolean(false);
+    private final AtomicBoolean nativePlaying = new AtomicBoolean(false);
+    private File nativeRequestDir;
 
     private volatile boolean immersiveActive = false;
     private LocalMediaServer mediaServer;
@@ -124,6 +133,84 @@ public class CinemaNativePlugin extends Plugin {
     }
 
     // ==================== App / Device Info ====================
+
+    /** The promise stays pending until the native player closes. Keep VTT text out of Binder extras. */
+    @PluginMethod
+    public void playVideo(PluginCall call) {
+        String url = call.getString("url");
+        Uri uri = url == null ? null : Uri.parse(url);
+        if (uri == null || (!"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme()))
+            || uri.getHost() == null) {
+            call.reject("invalid_video_url");
+            return;
+        }
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("no_activity");
+            return;
+        }
+        if (!nativePlaying.compareAndSet(false, true)) {
+            call.reject("native_player_busy");
+            return;
+        }
+        ioExecutor.execute(() -> {
+            try {
+                File dir = new File(getContext().getCacheDir(), "native-player-" + java.util.UUID.randomUUID());
+                nativeRequestDir = dir;
+                File request = new File(dir, "request.json");
+                writeTextFile(request, call.getData().toString());
+                Intent intent = new Intent(activity, NativePlayerActivity.class);
+                intent.putExtra("requestPath", request.getAbsolutePath());
+                intent.putExtra("progressReceiver", new ResultReceiver(new Handler(Looper.getMainLooper())) {
+                    @Override
+                    protected void onReceiveResult(int resultCode, Bundle data) {
+                        if (!nativePlaying.get() || data == null) return;
+                        JSObject progress = new JSObject();
+                        progress.put("positionMs", data.getLong("positionMs", 0L));
+                        progress.put("durationMs", data.getLong("durationMs", 0L));
+                        notifyListeners("nativeProgress", progress);
+                    }
+                });
+                activity.runOnUiThread(() -> {
+                    try {
+                        startActivityForResult(call, intent, "nativePlayerResult");
+                    } catch (Exception e) {
+                        clearNativeRequest();
+                        call.reject("native_player_launch_failed");
+                    }
+                });
+            } catch (Exception e) {
+                clearNativeRequest();
+                call.reject("native_player_setup_failed");
+            }
+        });
+    }
+
+    @ActivityCallback
+    private void nativePlayerResult(PluginCall call, ActivityResult result) {
+        clearNativeRequest();
+        if (call == null) return;
+        Intent data = result.getData();
+        if (data == null || result.getResultCode() != Activity.RESULT_OK) {
+            call.reject("native_player_cancelled");
+            return;
+        }
+        if (data.hasExtra("error")) {
+            call.reject(data.getStringExtra("error"));
+            return;
+        }
+        JSObject out = new JSObject();
+        out.put("positionMs", data.getLongExtra("positionMs", 0L));
+        out.put("durationMs", data.getLongExtra("durationMs", 0L));
+        out.put("ended", data.getBooleanExtra("ended", false));
+        call.resolve(out);
+    }
+
+    private void clearNativeRequest() {
+        deleteRecursive(nativeRequestDir);
+        nativeRequestDir = null;
+        nativePlaying.set(false);
+    }
 
     /** Local same-origin address for a remote video (lets the player read its audio for subtitle sync). */
     @PluginMethod

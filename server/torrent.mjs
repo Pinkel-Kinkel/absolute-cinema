@@ -133,6 +133,15 @@ export async function streamHandler(req, res, id, index) {
       'Cache-Control': 'no-store',
     });
     if (req.method === 'HEAD') return res.end();
+    // a piece shared with a neighbouring (deselected) file is never fetched on its own: ask for the
+    // pieces under the start of this read explicitly (an episode's first piece usually is one)
+    try {
+      const pl = e.torrent.pieceLength;
+      const p0 = Math.floor((file.offset + start) / pl);
+      const p1 = Math.floor((file.offset + Math.min(end, start + 4 * pl)) / pl);
+      e.torrent.select(p0, p1, 1);
+      e.torrent.critical(p0, p1);
+    } catch { /* older engine */ }
     const stream = file.createReadStream({ start, end });
     stream.on('error', () => res.destroy());
     res.on('close', () => stream.destroy());
