@@ -200,7 +200,8 @@ test('resolveDetailTitles never leaks CJK in Detail headline or originalName sub
     isSpin: false,
     lang: 'he',
   });
-  assert.equal(seriesSeason.title, 'Entertainment District Arc');
+  assert.equal(seriesSeason.title, 'Demon Slayer: Kimetsu no Yaiba'); // the series name stays the title
+  assert.equal(seriesSeason.seasonSub, 'Entertainment District Arc');
   assert.equal(seriesSeason.seasonName, 'Entertainment District Arc');
 });
 

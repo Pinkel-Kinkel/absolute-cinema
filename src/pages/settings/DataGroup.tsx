@@ -1,4 +1,4 @@
-import { clearHistory, getState, setState } from '../../store';
+import { clearHistory, getState, setState, useStore } from '../../store';
 import { useT } from '../../i18n';
 import { ImportHistory } from '../../components/ImportHistory';
 import { toast } from '../../components/ui';
@@ -44,8 +44,14 @@ export function DataGroup() {
     toast(t('done'));
   };
 
+  const profileName = useStore((st) => st.profiles.find((p) => p.id === st.activeProfile)?.name || '');
   return (
     <>
+      {/* imports (Netflix, Stremio…) go into the profile in use: switch profile to import someone else's */}
+      <div className="set-import-profile">
+        <span>{t('importIntoProfile')} <b>{profileName}</b></span>
+        <a className="btn btn-glass btn-sm" href="#/settings/profiles">{t('switchProfile')}</a>
+      </div>
       <div className="set-embedded-import">
         <ImportHistory />
       </div>

@@ -35,6 +35,7 @@ import { TrailerModal } from '../components/TrailerModal';
 import './detail.css';
 import { WatchOrder } from '../components/WatchOrder';
 import { trailerKeys } from '../lib/trailers';
+import { backgroundTrailerUrl, useBackgroundTrailer } from '../lib/ytPlayer';
 import { buildWatchOrder } from '../lib/watchOrder';
 import { pickSeasonTarget } from '../lib/playTarget';
 
@@ -267,31 +268,9 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
 
   // Netflix-like: resting at the top of the page plays the trailer muted inside the picture
   const inlineRef = useRef<HTMLIFrameElement>(null);
-  const [inlineMuted, setInlineMuted] = useState(true);
   const [inlineKey, setInlineKey] = useState<string | null>(null);
-  const [inlinePlaying, setInlinePlaying] = useState(false);
-  // show the video only once YouTube says it is playing; hide it if it cannot be embedded
-  useEffect(() => {
-    setInlinePlaying(false);
-    if (!inlineKey) return;
-    const onMsg = (e: MessageEvent) => {
-      if (typeof e.data !== 'string' || !/youtube/.test(e.origin)) return;
-      try {
-        const d = JSON.parse(e.data);
-        const state = d?.event === 'onStateChange' ? d.info : d?.event === 'infoDelivery' ? d.info?.playerState : undefined;
-        if (state === 1) setInlinePlaying(true);
-        if (d?.event === 'onError') setInlineKey(null);
-      } catch { /* not ours */ }
-    };
-    window.addEventListener('message', onMsg);
-    // the YouTube player only reports its state after a 'listening' handshake, sent until it answers
-    let tries = 0;
-    const ping = window.setInterval(() => {
-      inlineRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
-      if (++tries > 30) window.clearInterval(ping);
-    }, 400);
-    return () => { window.removeEventListener('message', onMsg); window.clearInterval(ping); };
-  }, [inlineKey]);
+  const inlineState = useBackgroundTrailer(inlineRef, inlineKey, { revealDelayMs: 2800 });
+  const inlinePlaying = inlineState.playing && !inlineState.error;
   const inlineLater = type === 'series' && !spin && activeSeason !== undefined && activeSeason > 1 && !!tmdbKey;
   const inlineScope = `${id}|${spin?.id || ''}|${activeSeason ?? ''}`;
   const inlineCandidates = spin ? [...(spin.trailers || []), ...(meta?.trailers || [])]
@@ -299,7 +278,6 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const firstInline = trailerKeys(inlineCandidates)[0] || null;
   useEffect(() => {
     setInlineKey(null);
-    setInlineMuted(true);
     if (!isPhone || !firstInline || failedTrailers.includes(inlineScope)) return;
     let timer = 0;
     const check = () => {
@@ -547,16 +525,12 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               <iframe
                 ref={inlineRef}
                 className="dp-media-trailer"
-                src={`https://www.youtube-nocookie.com/embed/${inlineKey}?autoplay=1&mute=1&controls=0&playsinline=1&loop=1&playlist=${inlineKey}&modestbranding=1&rel=0&iv_load_policy=3&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`}
+                src={backgroundTrailerUrl(inlineKey)}
                 allow="autoplay; encrypted-media"
                 title={t('trailer')}
                 style={{ opacity: inlinePlaying ? 1 : 0 }}
               />
-              {inlinePlaying ? <button type="button" className="dp-media-mute" aria-label={inlineMuted ? t('unmute') : t('mute')} onClick={() => {
-                const next = !inlineMuted;
-                inlineRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: next ? 'mute' : 'unMute', args: [] }), '*');
-                setInlineMuted(next);
-              }}>{inlineMuted ? <IconMuted /> : <IconSound />}</button> : null}
+              {inlinePlaying ? <button type="button" className="dp-media-mute" aria-label={inlineState.muted ? t('unmute') : t('mute')} onClick={() => inlineState.setMuted(!inlineState.muted)}>{inlineState.muted ? <IconMuted /> : <IconSound />}</button> : null}
             </>
           ) : null}
           {hasTrailer && !inlinePlaying ? (

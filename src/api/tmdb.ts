@@ -396,18 +396,16 @@ export function resolveDetailTitles(opts: {
   const baseTitle = isReadableText(readableName, lang)
     ? readableName.trim()
     : (cleanCjkText(readableName, lang) || readableName);
-  const title = seasonName || baseTitle;
+  // the series' real name is always the title; a season's own name ('Purgatorio', 'Stardust Crusaders')
+  // is the line under it
+  const title = baseTitle;
 
-  const seasonSub = !isSpin && !seasonName && isReadableText(seasonArtSubtitle, lang)
-    ? seasonArtSubtitle.trim()
+  const seasonSub = !isSpin
+    ? (seasonName || (isReadableText(seasonArtSubtitle, lang) ? seasonArtSubtitle.trim() : null))
     : null;
 
   let origLine: string | null = null;
-  if (seasonName) {
-    if (lang === 'he' && seasonEnName && seasonEnName.trim() !== seasonName && isReadableText(seasonEnName, 'en')) {
-      origLine = seasonEnName.trim();
-    }
-  } else if (
+  if (
     curOriginalName
     && curOriginalName.trim() !== curName.trim()
     && curOriginalName.trim() !== title.trim()

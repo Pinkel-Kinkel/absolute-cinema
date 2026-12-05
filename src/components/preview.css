@@ -233,8 +233,10 @@
   background: rgba(10, 10, 16, 0.68);
   border: 1px solid rgba(255, 255, 255, 0.18);
   color: rgba(255, 255, 255, 0.85);
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
 }
+.hp-muted:hover, .hp-muted.on { background: rgba(255, 255, 255, 0.92); color: #000; }
 
 .hp-muted svg {
   width: 15px;

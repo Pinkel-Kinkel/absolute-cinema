@@ -1877,3 +1877,4 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 /* ratings sit with the same inset as the match badge */
 .card-ratings, .card-ratings.up { inset: 8px 8px auto auto; }
 [dir='rtl'] .card-ratings, [dir='rtl'] .card-ratings.up { inset: 8px auto auto 8px; }
+.set-import-profile { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; margin-bottom: 12px; border-radius: 14px; background: rgba(255,255,255,.05); border: 1px solid var(--line); font-size: 14px; }

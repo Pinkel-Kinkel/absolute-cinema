@@ -8,6 +8,7 @@ import { navigate, titleHref } from '../router';
 import { toggleMyList, useStore } from '../store';
 import { Img } from './ui';
 import { IconCheck, IconInfo, IconMute, IconPlay, IconPlus } from './Icons';
+import { backgroundTrailerUrl, useBackgroundTrailer } from '../lib/ytPlayer';
 import './preview.css';
 
 const HOVER_DELAY_MS = 900;
@@ -184,24 +185,7 @@ export function extractYoutubeId(raw?: string): string | null {
 }
 
 export function buildTrailerEmbedUrl(videoId: string, lang: Lang): string {
-  const id = encodeURIComponent(videoId);
-  const params = new URLSearchParams({
-    autoplay: '1',
-    mute: '1',
-    controls: '0',
-    modestbranding: '1',
-    rel: '0',
-    playsinline: '1',
-    loop: '1',
-    playlist: videoId,
-    start: '10',
-    iv_load_policy: '3',
-    fs: '0',
-    disablekb: '1',
-    hl: lang,
-    cc_load_policy: '0',
-  });
-  return `https://www.youtube-nocookie.com/embed/${id}?${params.toString()}`;
+  return backgroundTrailerUrl(videoId, { start: 10, lang });
 }
 
 function cacheKey(lang: Lang, type: Kind, id: string) {
@@ -415,12 +399,9 @@ function HoverPreviewCard({
 
   // Fallback reveal timer in case YouTube iframe onLoad fires early/late
   const trailerId = meta?.trailer || null;
-  useEffect(() => {
-    setIframeReady(false);
-    if (!isLive || !trailerId) return;
-    const id = setTimeout(() => setIframeReady(true), 1200);
-    return () => clearTimeout(id);
-  }, [isLive, trailerId]);
+  const trailerFrame = useRef<HTMLIFrameElement>(null);
+  const trailerState = useBackgroundTrailer(trailerFrame, isLive && trailerId ? trailerId : null, { revealDelayMs: 300, loopFrom: 10 });
+  useEffect(() => { setIframeReady(trailerState.playing && !trailerState.error); }, [trailerState.playing, trailerState.error]);
 
   // Guard against fast pointer exits or pointer already outside unscaled bounds
   useEffect(() => {
@@ -525,13 +506,20 @@ function HoverPreviewCard({
               title={`${shownName} ${t('trailer')}`}
               allow="autoplay; encrypted-media; picture-in-picture"
               tabIndex={-1}
-              onLoad={() => setIframeReady(true)}
+              ref={trailerFrame}
             />
           </div>
         ) : null}
         <div className="hp-shade" />
         {showIframe && iframeReady ? (
-          <span className="hp-muted" aria-hidden="true"><IconMute /></span>
+          <button
+            type="button"
+            className={`hp-muted${trailerState.muted ? '' : ' on'}`}
+            aria-label={trailerState.muted ? t('unmute') : t('mute')}
+            onClick={(e) => { e.stopPropagation(); trailerState.setMuted(!trailerState.muted); }}
+          >
+            {trailerState.muted ? <IconMute /> : <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5z" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M18.5 5.5a9 9 0 0 1 0 13" /></svg>}
+          </button>
         ) : null}
       </div>
 

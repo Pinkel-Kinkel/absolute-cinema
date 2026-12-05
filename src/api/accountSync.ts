@@ -569,8 +569,9 @@ function buildLocalDocValue(key: string, s: AppState): { value: unknown; updated
  * Personal, per-device preferences: they stay on the device and are never sent to or taken from the
  * account (a phone and a TV need different subtitle sizes, volumes and qualities).
  */
-// the Real-Debrid key is personal: it never leaves the device it was typed on (not even into the account)
-export const DEVICE_ONLY_SETTINGS = ['subtitleSize', 'subColor', 'subBackground', 'reduceMotion', 'defaultQuality', 'rdKey', 'rdEnabled'] as const;
+// keys (Real-Debrid, Gemini…) and add-ons belong to the account: shared by its devices and profiles, never
+// with other accounts. Only these per-device looks and sounds stay on the device.
+export const DEVICE_ONLY_SETTINGS = ['subtitleSize', 'subColor', 'subBackground', 'reduceMotion', 'defaultQuality'] as const;
 const DEVICE_ONLY_DOCS = new Set(['volume', 'subPos']);
 
 function withoutDeviceSettings<T extends Record<string, unknown>>(o: T): T {
@@ -1128,8 +1129,6 @@ function processRemoteSnapshot(
       if (!remSL || canonicalStringify(stripUndefined(merged)) !== canonicalStringify(stripUndefined(remSL))) {
         docsToPush.add('settings');
       }
-      // an older version stored device-only fields (the Real-Debrid key) in the account: rewrite it without them
-      if (remSL?.settings && DEVICE_ONLY_SETTINGS.some((k) => k in (remSL.settings as object))) docsToPush.add('settings');
     }
   }
 
