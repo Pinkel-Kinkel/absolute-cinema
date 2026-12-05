@@ -267,6 +267,13 @@ img { display: block; }
 .wcard-x svg { width: 15px; height: 15px; }
 .wcard:hover .wcard-x { opacity: 1; }
 @media (hover: none) { .wcard-x { opacity: 1; } }
+/* (i) on Continue Watching: opens the title page instead of playing */
+.wcard-info {
+  position: absolute; top: 8px; inset-inline-start: 8px; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(0, 0, 0, 0.55); color: #fff; opacity: 0; transition: opacity 0.2s;
+}
+.wcard:hover .wcard-info, .wcard-info:focus-visible { opacity: 1; }
+@media (hover: none) { .wcard-info { opacity: 1; } }
 
 /* ---------- grid ---------- */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--card-w), 1fr)); gap: 26px 16px; }

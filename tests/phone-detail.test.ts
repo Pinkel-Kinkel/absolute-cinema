@@ -53,7 +53,7 @@ test('Detail.tsx implements Netflix-like phone layout while preserving desktop/T
   assert.match(phoneBranch, /className="dp-rate-pop"/);
   assert.match(phoneBranch, /openTrailer/);
   assert.match(phoneBranch, /type === 'movie' && <DownloadButton/);
-  assert.match(phoneBranch, /onClick=\{shareTitle\}/);
+  assert.doesNotMatch(phoneBranch, /onClick={shareTitle}/); // share removed from the phone action row (user)
 
   // 75c: 3-line clamped description + 1-line collapsed director/cast with More/Less
   assert.match(phoneBranch, /<PhoneDesc text=\{description\} \/>/);

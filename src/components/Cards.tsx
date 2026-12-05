@@ -4,6 +4,10 @@ import type { Item, HistoryEntry } from '../types';
 import { navigate, titleHref, watchHref } from '../router';
 import { Img } from './ui';
 import { IconCheck, IconPlay, IconX, TomatoIcon } from './Icons';
+
+function IconInfo() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v6" /><circle cx="12" cy="7.6" r="1.1" fill="currentColor" stroke="none" /></svg>;
+}
 import { useCardRatings } from '../api/ratings';
 import { usePoster } from '../api/heposters';
 import { useSeasonArt } from '../api/seasonArt';
@@ -263,6 +267,8 @@ export function ContinueCard({ entry, onRemove, index = 0 }: { entry: HistoryEnt
         <div className="card-progress"><span style={{ width: `${Math.max(2, pct * 100)}%` }} /></div>
       </button>
       <button className="wcard-x" onClick={onRemove} aria-label={t('removeFromRow')} title={t('removeFromRow')}><IconX /></button>
+      {/* (i): open the title page instead of playing (Netflix-like) */}
+      <button className="wcard-info" onClick={() => navigate(titleHref(it.type, it.id))} aria-label={t('moreInfo')} title={t('moreInfo')}><IconInfo /></button>
     </motion.div>
   );
 }

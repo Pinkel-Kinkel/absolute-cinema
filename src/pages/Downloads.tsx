@@ -11,18 +11,18 @@ export function IconDownload() {
 }
 
 /** One action button like the title page's others; it starts the download and opens Downloads. */
-export function DownloadButton({ request, disabled = false, compact = false }: { request: Request; disabled?: boolean; compact?: boolean }) {
+export function DownloadButton({ request, disabled = false, compact = false, action = false }: { request: Request; disabled?: boolean; compact?: boolean; action?: boolean }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   if (!supportsDownloads()) return null;
   return (
-    <button type="button" className={compact ? 'icon-btn dl-icon-btn' : 'btn btn-glass'} disabled={disabled || busy} aria-label={t('download')} title={error ? t('downloadFailed') : t('download')} onClick={async () => {
+    <button type="button" className={action ? 'dp-action dl-action' : compact ? 'icon-btn dl-icon-btn' : 'btn btn-glass'} disabled={disabled || busy} aria-label={t('download')} title={error ? t('downloadFailed') : t('download')} onClick={async () => {
       setBusy(true); setError(false);
       try { await startDownload(request); navigate('/downloads'); }
       catch { setError(true); }
       finally { setBusy(false); }
-    }}><IconDownload />{compact ? null : busy ? t('downloadPreparing') : error ? t('downloadFailed') : t('download')}</button>
+    }}>{action ? <span className="dp-action-icon"><IconDownload /></span> : <IconDownload />}{compact || action ? null : busy ? t('downloadPreparing') : error ? t('downloadFailed') : t('download')}</button>
   );
 }
 

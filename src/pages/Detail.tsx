@@ -433,33 +433,40 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     if (cur.certification) items.push(<span key="cert" className="dp-cert">{cur.certification}</span>);
     if (cur.runtime) items.push(<span key="rt-dur">{formatRuntime(cur.runtime, lang)}</span>);
     if (type === 'series' && !sName && seasonCount > 0) items.push(<span key="seasons">{seasonCount} {t('seasons')}</span>);
+    // ratings get their own roomy row of chips instead of wrapping onto the year line
+    const scores: ReactNode[] = [];
     if (hasImdb) {
-      items.push(
+      scores.push(
         <a key="imdb" className="dp-score" href={cur.imdbId ? `https://www.imdb.com/title/${cur.imdbId}/` : `https://www.imdb.com/find/?q=${q}`} target="_blank" rel="noreferrer" title="IMDb">
           <span className="dp-imdb-tag">IMDb</span>{activeRatings.imdb!.toFixed(1)}
         </a>,
       );
     }
     if (hasRt) {
-      items.push(
+      scores.push(
         <a key="rt" className="dp-score" href={`https://www.rottentomatoes.com/search?search=${q}`} target="_blank" rel="noreferrer" title="Rotten Tomatoes">
           <TomatoIcon fresh={activeRatings.rt! >= 60} />{activeRatings.rt}%
         </a>,
       );
     }
     if (!hasImdb && activeRatings.tmdb) {
-      items.push(<span key="tmdb" className="dp-score"><small>TMDB</small>{activeRatings.tmdb.toFixed(1)}</span>);
+      scores.push(<span key="tmdb" className="dp-score"><small>TMDB</small>{activeRatings.tmdb.toFixed(1)}</span>);
     }
-    if (!items.length) return null;
+    if (!items.length && !scores.length) return null;
     return (
-      <div className="dp-meta">
-        {items.map((node, idx) => (
-          <span key={idx} className="dp-meta-item">
-            {idx > 0 ? <span className="dp-sep" aria-hidden="true">·</span> : null}
-            {node}
-          </span>
-        ))}
-      </div>
+      <>
+        {items.length ? (
+          <div className="dp-meta">
+            {items.map((node, idx) => (
+              <span key={idx} className="dp-meta-item">
+                {idx > 0 ? <span className="dp-sep" aria-hidden="true">·</span> : null}
+                {node}
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {scores.length ? <div className="dp-scores">{scores}</div> : null}
+      </>
     );
   };
 
@@ -597,12 +604,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 </button>
               ) : null}
 
-              {type === 'movie' && <DownloadButton disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster }} />}
-
-              <button type="button" className="dp-action" onClick={shareTitle}>
-                <span className="dp-action-icon"><IconShare /></span>
-                <span className="dp-action-label">{t('share')}</span>
-              </button>
+              {type === 'movie' && <DownloadButton action disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster }} />}
             </div>
 
             <AnimatePresence>

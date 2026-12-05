@@ -192,7 +192,7 @@ function ContinueRow({ tab }: { tab: Tab }) {
   const lang = useLang();
   const history = useStore((s) => s.history);
   const list = useMemo(() => Object.values(history)
-    .filter((h) => !h.finished && h.position > 30 && (!h.duration || h.position / h.duration < 0.95))
+    .filter((h) => !h.finished && !h.hiddenAt && h.position > 30 && (!h.duration || h.position / h.duration < 0.95))
     .filter((h) => tabFilter(tab)(h.item))
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 20), [history, tab]);

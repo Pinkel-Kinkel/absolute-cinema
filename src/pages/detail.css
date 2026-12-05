@@ -525,6 +525,27 @@
     height: 14px;
   }
 
+  /* ratings: their own row of roomy chips under the year line */
+  :root:not(.tv) .detail-phone .dp-scores {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  :root:not(.tv) .detail-phone .dp-scores .dp-score {
+    gap: 7px;
+    padding: 5px 11px 5px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    font-size: 13.5px;
+    text-decoration: none;
+  }
+  :root:not(.tv) .detail-phone .dp-scores .tomato {
+    width: 16px;
+    height: 16px;
+  }
+
   :root:not(.tv) .detail-phone .dp-genres {
     font-size: 12.5px;
     color: var(--muted);

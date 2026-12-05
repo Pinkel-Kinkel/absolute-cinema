@@ -459,7 +459,9 @@ export function removeFromContinue(itemId: string) {
   setState((s) => {
     const h = s.history[itemId];
     if (!h) return s;
-    return { ...s, history: { ...s.history, [itemId]: { ...h, position: 0, finished: true } } };
+    // hide it (not 'watched'); a newer updatedAt makes the account sync keep this choice
+    const now = Date.now();
+    return { ...s, history: { ...s.history, [itemId]: { ...h, hiddenAt: now, updatedAt: now } } };
   });
 }
 

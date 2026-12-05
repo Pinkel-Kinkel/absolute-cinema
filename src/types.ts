@@ -144,6 +144,8 @@ export interface HistoryEntry {
   updatedAt: number;
   finished: boolean;
   videos: Record<string, EpisodeProgress>;
+  /** Hidden from Continue Watching (X); cleared by the next real playback. Not 'watched'. */
+  hiddenAt?: number;
 }
 
 export interface WatchLogEntry {
