@@ -322,7 +322,13 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
       } catch { /* not ours */ }
     };
     window.addEventListener('message', onMsg);
-    return () => window.removeEventListener('message', onMsg);
+    // the YouTube player only reports its state after a 'listening' handshake, sent until it answers
+    let tries = 0;
+    const ping = window.setInterval(() => {
+      inlineRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
+      if (++tries > 30) window.clearInterval(ping);
+    }, 400);
+    return () => { window.removeEventListener('message', onMsg); window.clearInterval(ping); };
   }, [inlineKey]);
   const inlineLater = type === 'series' && !spin && activeSeason !== undefined && activeSeason > 1 && !!tmdbKey;
   const inlineScope = `${id}|${spin?.id || ''}|${activeSeason ?? ''}`;
@@ -583,7 +589,6 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 allow="autoplay; encrypted-media"
                 title={t('trailer')}
                 style={{ opacity: inlinePlaying ? 1 : 0 }}
-                onLoad={() => inlineRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 'dp-inline' }), '*')}
               />
               {inlinePlaying ? <button type="button" className="dp-media-mute" aria-label={inlineMuted ? t('unmute') : t('mute')} onClick={() => {
                 const next = !inlineMuted;
