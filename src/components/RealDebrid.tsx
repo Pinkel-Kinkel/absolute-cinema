@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { checkRdUserDevice } from '../api/sources';
 import { updateSettings, useStore } from '../store';
 import { useLang } from '../i18n';
 import { Switch, toast } from './ui';
@@ -78,9 +79,9 @@ export function RealDebrid() {
     setStatus('checking');
     setErrMsg('');
     try {
-      const r = await api('/api/rd/user', { headers: { 'x-rd': k } });
-      const j = await r.json().catch(() => null);
-      if (!r.ok || !j?.username) {
+      // device-local check: the phone/TV talks to api.real-debrid.com itself (no PC server needed)
+      const j = await checkRdUserDevice(k);
+      if (!j?.username) {
         setUser(null);
         setErrMsg(L.bad);
         setStatus('bad');
@@ -143,7 +144,7 @@ export function RealDebrid() {
         ) : status === 'bad' ? (
           <div className="key-state bad">✕ {errMsg || L.bad}</div>
         ) : null}
-        {runMode !== 'server' ? <p className="tip-line" style={{ margin: '6px 0 0' }}>{L.serverOnly}</p> : null}
+        {runMode === 'proxy' ? <p className="tip-line" style={{ margin: '6px 0 0' }}>{L.serverOnly}</p> : null}
       </div>
 
       <div className="set-row">
