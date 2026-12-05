@@ -6,6 +6,8 @@ import { useT } from '../i18n';
 
 /** Raise this (and publish a new APK + public/native-version.json) only when the web app needs new native code. */
 export const MIN_NATIVE_VERSION = 5; // 5: black launch, no yellow TV focus frame (4: back gesture inside the app)
+/** TVs need the native player (6); phones keep working on 5 without an update. */
+export const MIN_NATIVE_VERSION_TV = 6;
 
 interface NativeInfo { versionCode: number }
 const CinemaNative = registerPlugin<{
@@ -27,7 +29,8 @@ export function NativeUpdateBanner() {
     const installed = Capacitor.isPluginAvailable('CinemaNative')
       ? CinemaNative.getAppInfo().then((i) => Number(i?.versionCode) || 0).catch(() => null)
       : Promise.resolve(null);
-    void installed.then((v) => setNeed(needsNativeUpdate(v)));
+    const min = document.documentElement.classList.contains('tv') ? MIN_NATIVE_VERSION_TV : MIN_NATIVE_VERSION;
+    void installed.then((v) => setNeed(needsNativeUpdate(v, min)));
   }, []);
   if (!need) return null;
   const update = async () => {

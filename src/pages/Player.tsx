@@ -3654,6 +3654,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   // ---- TV: hand the chosen copy to the APK's own player (hardware decoding, like Stremio) ----
   const nativeStartedRef = useRef('');
+  // one failure (e.g. a format this TV cannot decode) and the web player keeps this title
+  const nativeFailedRef = useRef(false);
   const [subsWaitOver, setSubsWaitOver] = useState(false);
   useEffect(() => {
     setSubsWaitOver(false);
@@ -3669,7 +3671,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (!subsReady && !subsWaitOver) return;
     let live = true;
     void nativePlayerSupported().then(async (ok) => {
-      if (!ok || !live || nativeStartedRef.current === url) return;
+      if (!ok || !live || nativeStartedRef.current === url || nativeFailedRef.current) return;
       nativeStartedRef.current = url;
       const el = video.current;
       el?.pause();
@@ -3694,7 +3696,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         if (r.ended && nextEp) navigate(watchHref(type, id, nextEp.id), true);
         else navigate(titleHref(type, id), true);
       } catch {
-        // the native player could not open it: carry on in the web player
+        // the native player could not open it: carry on in the web player (for the rest of this visit)
+        nativeFailedRef.current = true;
         el?.play().catch(() => {});
       }
     });

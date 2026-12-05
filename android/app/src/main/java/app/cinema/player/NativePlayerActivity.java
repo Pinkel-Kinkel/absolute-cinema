@@ -19,6 +19,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.media3.common.C;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
@@ -188,7 +189,9 @@ public class NativePlayerActivity extends AppCompatActivity {
                 .setDefaultRequestProperties(headers);
             DefaultDataSource.Factory data = new DefaultDataSource.Factory(this, http);
             // Default renderers use the device MediaCodec decoders; no software extensions are bundled.
-            player = new ExoPlayer.Builder(this)
+            // a decoder that refuses the format (e.g. 10-bit HEVC) falls back to the next one on the device
+            DefaultRenderersFactory renderers = new DefaultRenderersFactory(this).setEnableDecoderFallback(true);
+            player = new ExoPlayer.Builder(this, renderers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(data))
                 .setSeekBackIncrementMs(10000)
                 .setSeekForwardIncrementMs(10000)
