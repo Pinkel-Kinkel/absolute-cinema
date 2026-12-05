@@ -1,0 +1,71 @@
+name: Desktop app (Windows)
+
+# Builds the downloadable PC app: AbsoluteCinema.exe + the local server + its own Node.js and ffmpeg,
+# zipped and attached to the 'desktop' GitHub release (AbsoluteCinema-Windows.zip).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths: ['desktop/**', 'server/**', 'package.json', 'package-lock.json', '.github/workflows/desktop.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web bundle
+        run: npx vite build
+        env:
+          VITE_TMDB_KEY: ${{ secrets.VITE_TMDB_KEY }}
+          VITE_OMDB_KEY: ${{ secrets.VITE_OMDB_KEY }}
+          VITE_MDBLIST_KEY: ${{ secrets.VITE_MDBLIST_KEY }}
+          VITE_GEMINI_KEY: ${{ secrets.VITE_GEMINI_KEY }}
+
+      - name: Build AbsoluteCinema.exe
+        shell: cmd
+        run: desktop\build.cmd
+
+      - name: Keep only runtime packages
+        run: npm prune --omit=dev
+
+      - name: Bundle Node.js and ffmpeg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force desktop/node, desktop/ffmpeg | Out-Null
+          Copy-Item (Get-Command node).Source desktop/node/node.exe
+          Invoke-WebRequest https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-x
+          Get-ChildItem ffmpeg-x -Recurse -Include ffmpeg.exe, ffprobe.exe | Copy-Item -Destination desktop/ffmpeg
+
+      - name: Assemble the app folder
+        shell: pwsh
+        run: |
+          $out = "pkg/Absolute Cinema"
+          New-Item -ItemType Directory -Force "$out/desktop", "$out/tools" | Out-Null
+          Copy-Item -Recurse dist, server, node_modules, package.json "$out/"
+          Copy-Item -Recurse desktop/node, desktop/ffmpeg "$out/desktop/"
+          Copy-Item tools/absolute-cinema.ico "$out/tools/"
+          # the app itself sits at the top of the folder, with the WebView2 libraries next to it
+          Copy-Item desktop/bin/AbsoluteCinema.exe, desktop/bin/*.dll "$out/"
+          Compress-Archive -Path "pkg/Absolute Cinema" -DestinationPath AbsoluteCinema-Windows.zip -CompressionLevel Optimal
+
+      - name: Publish to the 'desktop' release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release view desktop 2>$null
+          if ($LASTEXITCODE -ne 0) { gh release create desktop --title "Absolute Cinema for Windows" --notes "Download AbsoluteCinema-Windows.zip, extract it, and run AbsoluteCinema.exe. Updates to the app arrive by themselves." }
+          gh release upload desktop AbsoluteCinema-Windows.zip --clobber

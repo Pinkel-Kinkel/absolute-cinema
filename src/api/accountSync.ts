@@ -490,8 +490,8 @@ function buildLocalDocValue(key: string, s: AppState): { value: unknown; updated
 
   if (key === 'settings') {
     const val: SettingsLedger = {
-      settings: stripUndefined({ ...s.settings }),
-      fieldTimes: { ...ledger.settingsFieldTimes },
+      settings: stripUndefined(withoutDeviceSettings({ ...s.settings })),
+      fieldTimes: withoutDeviceSettings({ ...ledger.settingsFieldTimes }),
     };
     const maxField = Math.max(0, ...Object.values(val.fieldTimes));
     return { value: val, updatedAt: Math.max(maxField, ledger.docUpdatedAt.settings || 0) };
@@ -565,7 +565,21 @@ function buildLocalDocValue(key: string, s: AppState): { value: unknown; updated
 
 // ---------- dirty tracking & debounced push ----------
 
+/**
+ * Personal, per-device preferences: they stay on the device and are never sent to or taken from the
+ * account (a phone and a TV need different subtitle sizes, volumes and qualities).
+ */
+export const DEVICE_ONLY_SETTINGS = ['subtitleSize', 'subColor', 'subBackground', 'reduceMotion', 'defaultQuality'] as const;
+const DEVICE_ONLY_DOCS = new Set(['volume', 'subPos']);
+
+function withoutDeviceSettings<T extends Record<string, unknown>>(o: T): T {
+  const out = { ...o };
+  for (const k of DEVICE_ONLY_SETTINGS) delete (out as Record<string, unknown>)[k];
+  return out;
+}
+
 function markDirty(key: string, at = Date.now()) {
+  if (DEVICE_ONLY_DOCS.has(key)) return;
   ledger.docUpdatedAt[key] = Math.max(ledger.docUpdatedAt[key] || 0, at);
   dirtyKeys.add(key);
   setSyncStatus({ pendingCount: dirtyKeys.size });
@@ -1056,6 +1070,7 @@ function processRemoteSnapshot(
   const docsToPush = new Set<string>();
 
   const considerDoc = (key: string, remDoc: ReassembledDoc | undefined) => {
+    if (DEVICE_ONLY_DOCS.has(key)) return false; // this device's own look & sound
     if (remDoc) lastRemoteCanon.set(key, canonicalStringify(stripUndefined(remDoc.envelope.value)));
     if (!isInitial) {
       if (touchedKeys && !touchedKeys.has(key)) return false;
@@ -1101,6 +1116,10 @@ function processRemoteSnapshot(
         remoteDocAt: remDoc?.envelope.updatedAt || 0,
       });
       ledger.settingsFieldTimes = merged.fieldTimes;
+      // the device-only fields always keep this device's values, whatever the account holds
+      const deviceVals: Record<string, unknown> = {};
+      for (const k of DEVICE_ONLY_SETTINGS) deviceVals[k] = (s.settings as unknown as Record<string, unknown>)[k];
+      merged.settings = { ...merged.settings, ...deviceVals } as typeof merged.settings;
       if (canonicalStringify(merged.settings) !== canonicalStringify(s.settings)) {
         nextSettings = merged.settings;
         storeChanged = true;

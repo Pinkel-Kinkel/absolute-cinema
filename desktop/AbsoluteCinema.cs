@@ -366,6 +366,13 @@ namespace AbsoluteCinemaDesktop
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
                 psi.EnvironmentVariables["PORT"] = "7171";
+                // the downloadable build ships its own ffmpeg next to the app (desktopfmpeg)
+                string bundledFfmpeg = Path.Combine(projectRoot, "desktop", "ffmpeg", "ffmpeg.exe");
+                if (File.Exists(bundledFfmpeg))
+                {
+                    psi.EnvironmentVariables["FFMPEG_PATH"] = bundledFfmpeg;
+                    psi.EnvironmentVariables["FFPROBE_PATH"] = Path.Combine(projectRoot, "desktop", "ffmpeg", "ffprobe.exe");
+                }
 
                 Process proc = new Process();
                 proc.StartInfo = psi;
