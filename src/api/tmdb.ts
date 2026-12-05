@@ -926,7 +926,7 @@ export async function tmdbSeasonVideos(key: string, lang: Lang, tmdbId: number, 
   const en = lang === 'he'
     ? await req(`/tv/${tmdbId}/season/${season}/videos`, key, { language: 'en-US' }).catch(() => null)
     : null;
-  return rankTrailerVideos([...(j?.results || []), ...(en?.results || [])], lang);
+  return rankTrailerVideos([...(j?.results || []), ...(en?.results || [])], lang, true);
 }
 
 export interface TmdbSeasonStills {

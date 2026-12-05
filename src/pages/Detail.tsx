@@ -349,8 +349,11 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const year = (!spin && (sInfo?.year || sMeta?.year)) || cur.year;
   const isAnime = !!meta.anime;
   const trailerScope = `${id}|${spin?.id || ''}|${activeSeason ?? ''}`;
+  // a later season plays only its own videos: the show-level trailer is season 1's
+  const laterSeason = type === 'series' && !spin && activeSeason !== undefined && activeSeason > 1 && !!tmdbKey;
   const hasTrailer = !failedTrailers.includes(trailerScope) && (spin
     ? !!(spin.trailers?.length || meta.trailers?.length)
+    : laterSeason ? seasonTrailers === undefined || seasonTrailers.length > 0
     : !!(seasonTrailers?.length || meta.trailers?.length));
   const openTrailer = async () => {
     const show = (keys: string[]) => { if (keys.length) setTrailer([...new Set(keys)]); };
@@ -359,11 +362,12 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
       return;
     }
     if (type === 'series' && activeSeason !== undefined && tmdbKey) {
-      if (seasonTrailers !== undefined) {
-        show([...seasonTrailers, ...(meta.trailers || [])]);
+      const vids = seasonTrailers !== undefined ? seasonTrailers : await getSeasonTrailers(meta, activeSeason, tmdbKey, lang);
+      if (activeSeason > 1) {
+        if (vids.length) show(vids);
+        else toast(t('noTrailer'));
         return;
       }
-      const vids = await getSeasonTrailers(meta, activeSeason, tmdbKey, lang);
       show([...vids, ...(meta.trailers || [])]);
       return;
     }

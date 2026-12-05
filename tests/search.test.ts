@@ -300,3 +300,13 @@ test('tmdbSuggest is lightweight (no N+1 detail calls) and tmdbSearch localizes 
   const movieCallIdx = mockCalls.findIndex((u) => u.includes('/movie/1'));
   assert.ok(tvCallIdx >= 0 && movieCallIdx >= 0 && tvCallIdx < movieCallIdx);
 });
+
+test('a season with no trailer falls back to its own openings/clips, never the show trailer', async () => {
+  const { rankTrailerVideos } = await import('../src/lib/trailers.ts');
+  const vids = [
+    { site: 'YouTube', type: 'Opening Credits', key: 'op_key_0001', iso_639_1: 'ja' },
+    { site: 'YouTube', type: 'Clip', key: 'clipkey0001', iso_639_1: 'en' },
+  ] as any;
+  assert.deepEqual(rankTrailerVideos(vids, 'he'), []);
+  assert.deepEqual(rankTrailerVideos(vids, 'he', true), ['clipkey0001', 'op_key_0001']);
+});
