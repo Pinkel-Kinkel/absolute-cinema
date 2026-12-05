@@ -79,8 +79,8 @@
   font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, 'Roboto', sans-serif;
   font-weight: 600;
   font-size: clamp(11px, 1.9vmin, 15px);
-  letter-spacing: .62em;
-  margin-inline-start: .62em; /* balance the trailing tracking */
+  letter-spacing: .42em;
+  margin-inline-start: .42em; /* balance the trailing tracking */
   color: #efe4da;
   white-space: nowrap;
   opacity: 0;
