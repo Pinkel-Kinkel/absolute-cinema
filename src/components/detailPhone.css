@@ -1,0 +1,19 @@
+﻿@media (max-width: 760px) {
+  :root:not(.tv) .detail-phone .dp-download-full { width: 100%; min-height: 48px; margin: 10px 0; border-radius: 6px; background: #292929; }
+  :root:not(.tv) .detail-phone .dp-next-episode { margin: 12px 0 18px; line-height: 1.5; }
+  :root:not(.tv) .detail-phone .dp-actions { justify-content: space-evenly; }
+  :root:not(.tv) .detail-phone .dp-action { max-width: none; }
+  :root:not(.tv) .detail-phone .dp-tab-bar { top: auto; bottom: 0; background: #e50914; }
+  :root:not(.tv) .detail-phone .dp-tabs-section { min-height: 65vh; overflow-anchor: none; }
+  :root:not(.tv) .detail-phone .dp-season-row { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; position: relative; }
+  :root:not(.tv) .detail-phone .dp-season-row select { background: #262626; color: #fff; border: 1px solid #555; border-radius: 24px; padding: 12px 16px; font: inherit; max-width: 70%; }
+  :root:not(.tv) .detail-phone .dp-season-row > .dl-icon-btn { margin-inline-start: auto; }
+  :root:not(.tv) .detail-phone .dp-season-info summary { cursor: pointer; padding: 12px; list-style: none; }
+  :root:not(.tv) .detail-phone .dp-season-info p { position: absolute; inset-inline: 0; top: 100%; z-index: 3; background: #262626; padding: 16px; border: 1px solid #555; border-radius: 8px; }
+  :root:not(.tv) .detail-phone .dp-ep-top { gap: 8px; }
+  :root:not(.tv) .detail-phone .dp-ep-thumb { width: 30%; }
+  :root:not(.tv) .detail-phone .dp-ep-info { flex: 1; min-width: 0; }
+  :root:not(.tv) .detail-phone .dp-ep-over { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  :root:not(.tv) .detail-phone .dl-icon-btn { flex: none; min-width: 44px; min-height: 44px; }
+  :root:not(.tv) .detail-phone .dp-action.on .dp-action-icon svg { fill: currentColor; }
+}

@@ -1863,9 +1863,9 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 @keyframes pl-next-count { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 /* Skip intro / recap: bottom corner, above the controls */
 .pl-skip {
-  position: absolute; z-index: 30; bottom: calc(var(--safe-bottom, 0px) + 96px); inset-inline-end: calc(var(--safe-right, 0px) + 24px);
-  padding: 12px 22px; border-radius: 10px; font-weight: 700; font-size: 15px; color: #fff;
-  background: rgba(20, 20, 26, .72); border: 1.5px solid rgba(255, 255, 255, .55);
+  position: absolute; z-index: 30; left: auto; right: calc(var(--safe-right, 0px) + 28px); bottom: calc(var(--safe-bottom, 0px) + 104px);
+  width: auto; padding: 10px 20px; border-radius: 8px; font-weight: 700; font-size: 15px; color: #fff; white-space: nowrap;
+  background: rgba(20, 20, 26, .72); border: 1.5px solid rgba(255, 255, 255, .6);
 }
 .pl-skip:hover, .pl-skip:focus-visible { background: #fff; color: #000; }
 

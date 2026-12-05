@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cuesToVtt, downloadId, isDownloadableSource, selectDownloadSource, supportsDownloads } from '../src/lib/downloads.ts';
+import { startSeasonDownload, cuesToVtt, downloadId, isDownloadableSource, selectDownloadSource, supportsDownloads } from '../src/lib/downloads.ts';
 import type { StreamInfo } from '../src/types.ts';
 
 const source = (overrides: Partial<StreamInfo> = {}): StreamInfo => ({
@@ -62,4 +62,20 @@ test('offline downloads prefer an H.264 copy over a smaller HEVC one', async () 
   const hevc = { url: 'https://x/a.mkv', name: 'Torrentio', title: 'Film.2001.1080p.BluRay.x265-GRP', quality: 1080, codec: 'HEVC', sizeBytes: 1.2e9 } as any;
   const avc = { url: 'https://x/b.mp4', name: 'Torrentio', title: 'Film.2001.1080p.BluRay.x264-GRP', quality: 1080, codec: 'H.264', sizeBytes: 2.4e9 } as any;
   assert.equal(selectDownloadSource([hevc, avc], 'Film')?.url, avc.url);
+});
+
+test('season downloads deduplicate, prepare sequentially and continue after a failed episode', async () => {
+  const calls: string[] = [];
+  let active = false;
+  const result = await startSeasonDownload(['one', 'two', 'one', 'three'].map(videoId => ({ type: 'series', id: 'show', videoId, title: 'Show' })), async request => {
+    assert.equal(active, false);
+    active = true;
+    calls.push(request.videoId);
+    await Promise.resolve();
+    active = false;
+    if (request.videoId === 'two') throw new Error('no source');
+    return {} as Awaited<ReturnType<typeof import('../src/lib/downloads.ts').startDownload>>;
+  });
+  assert.deepEqual(calls, ['one', 'two', 'three']);
+  assert.deepEqual(result, { started: 2, failed: 1 });
 });

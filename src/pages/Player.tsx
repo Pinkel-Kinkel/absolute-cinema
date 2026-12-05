@@ -3361,6 +3361,18 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     navigate(watchHref('movie', nextFilm.imdb, nextFilm.imdb), true);
   }, [nextFilm, save]);
 
+  const reportBadCopy = () => {
+    if (!current) return;
+    markBad(id, current);
+    const failed = current.url ? [...new Set([...failedUrlsRef.current, current.url])] : failedUrlsRef.current;
+    failedUrlsRef.current = failed;
+    const next = (streams ? nextBetter(current, streams, failed, badStreams(id), {}) : null) || engineFallback(streams, failed);
+    const at = getRealTime();
+    startAt.current = at > 1 ? at : startAt.current;
+    toast(t(next ? 'badCopySwitching' : 'badCopyNoOther'));
+    if (next) setCurrent(next);
+  };
+
   const goNext = useCallback(() => {
     if (!nextEp) return;
     save();
@@ -3910,6 +3922,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             <TimeDisplay videoRef={video} dur={dur} idle={idle && playing} getTime={getRealTime} remuxGen={remuxGen} previewSetterRef={previewSetterRef} />
             <div className="pl-grow" />
             {type === 'series' && meta ? <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'episodes' ? null : 'episodes')} title={t('episodes')} aria-label={t('episodes')} aria-expanded={menu === 'episodes'}><IconStack /></button> : null}
+            {current ? (
+              // CAM / burned-in subtitles the release name did not admit: never pick this copy again, play the next good one
+              <button className="icon-btn" onClick={reportBadCopy} title={t('reportBadCopy')} aria-label={t('reportBadCopy')}>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 22V4" /><path d="M4 4h12l-2 4 2 4H4" /></svg>
+              </button>
+            ) : null}
             {nextEp ? <button className="icon-btn" onClick={goNext} title={t('nextEpisode')} aria-label={t('nextEpisode')}><IconNext /></button> : null}
             {current?.torrentId ? (
               <button className="icon-btn engine-btn" data-menu-btn onClick={() => setMenu(menu === 'engine' ? null : 'engine')} title={t('engineStats')} aria-label={t('engineStats')}>

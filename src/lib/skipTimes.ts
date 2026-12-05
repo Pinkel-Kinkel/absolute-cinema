@@ -15,7 +15,10 @@ export interface SkipTimes {
 
 export interface Chapter { start: number; end: number; title: string }
 
-const INTRO_RE = /^(?:op|op\s*\d*|opening(?:\s+(?:credits|song|theme))?|intro(?:duction)?|title\s*sequence|オープニング)$/i;
+// 'Opening'/'OP' is the opening song; a chapter named only 'Intro' is often the cold open before it,
+// so it counts only when it is as long as an opening song (60-130 s) and no 'Opening' chapter exists
+const OPENING_RE = /^(?:op|op\s*\d*|opening(?:\s+(?:credits|song|theme))?|title\s*sequence|オープニング)$/i;
+const INTRO_WORD_RE = /^intro(?:duction)?$/i;
 const CREDITS_RE = /^(?:ed|ed\s*\d*|ending(?:\s+(?:credits|song|theme))?|end\s*credits|credits|outro|エンディング)$/i;
 const RECAP_RE = /^(?:recap|previously(?:\s+on)?|前回)$/i;
 
@@ -23,12 +26,14 @@ const RECAP_RE = /^(?:recap|previously(?:\s+on)?|前回)$/i;
 export function chaptersToSkips(chapters: Chapter[] | undefined, duration: number): SkipTimes {
   const out: SkipTimes = {};
   if (!chapters?.length || !(duration > 0)) return out;
+  const early = (c: Chapter) => c.start < Math.min(600, duration * 0.4);
+  const opening = chapters.find((c) => OPENING_RE.test(c.title.trim()) && early(c) && c.end - c.start >= 15 && c.end - c.start <= 200)
+    || chapters.find((c) => INTRO_WORD_RE.test(c.title.trim()) && early(c) && c.end - c.start >= 60 && c.end - c.start <= 130);
+  if (opening) out.intro = { start: opening.start, end: opening.end };
   for (const c of chapters) {
     const title = c.title.trim();
     const len = c.end - c.start;
-    if (!out.intro && INTRO_RE.test(title) && c.start < Math.min(600, duration * 0.4) && len >= 15 && len <= 200) {
-      out.intro = { start: c.start, end: c.end };
-    } else if (!out.recap && RECAP_RE.test(title) && c.start < 300 && len >= 5 && len <= 240) {
+    if (!out.recap && RECAP_RE.test(title) && c.start < 300 && len >= 5 && len <= 240) {
       out.recap = { start: c.start, end: c.end };
     } else if (out.credits === undefined && CREDITS_RE.test(title) && c.start > duration * 0.6) {
       out.credits = c.start;

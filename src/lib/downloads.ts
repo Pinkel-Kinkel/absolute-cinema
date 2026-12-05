@@ -163,3 +163,12 @@ export async function getDownloadPlayback(item: DownloadItem): Promise<{ url: st
   }
   return { url: media.streamUrl, subtitles };
 }
+
+/** Sequential preparation avoids flooding addons; existing downloads are reused on retry. */
+export async function startSeasonDownload(requests: DownloadMeta[], start = startDownload): Promise<{ started: number; failed: number }> {
+  let started = 0, failed = 0;
+  for (const request of new Map(requests.map(r => [r.videoId, r])).values()) {
+    try { await start(request); started++; } catch { failed++; }
+  }
+  return { started, failed };
+}

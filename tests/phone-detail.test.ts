@@ -12,7 +12,7 @@ test('phone detail i18n keys exist in both Hebrew and English dictionaries', () 
   const enBlock = src.slice(src.indexOf('const en: Dict = {'), src.indexOf('const dicts:'));
   assert.ok(heBlock.length > 100 && enBlock.length > 100);
 
-  const keys = ['showMore', 'showLess', 'share', 'download', 'rateAction', 'linkCopied'];
+  const keys = ['showMore', 'showLess', 'share', 'download', 'rateAction', 'linkCopied', 'downloadSeason', 'trailersMore', 'seasonOverview', 'reminder', 'reminderSaved', 'downloadEpisode'];
   for (const k of keys) {
     const heMatch = new RegExp(`\\b${k}:\\s*'([^']+)'`).exec(heBlock);
     const enMatch = new RegExp(`\\b${k}:\\s*'([^']+)'`).exec(enBlock);
@@ -52,7 +52,13 @@ test('Detail.tsx implements Netflix-like phone layout while preserving desktop/T
   assert.match(phoneBranch, /toggleMyList\(meta\)/);
   assert.match(phoneBranch, /className="dp-rate-pop"/);
   assert.match(phoneBranch, /openTrailer/);
-  assert.match(phoneBranch, /type === 'movie' && <DownloadButton/);
+  assert.match(phoneBranch, /variant="full-width"/);
+  assert.match(phoneBranch, /videoId: target.videoId/);
+  assert.match(phoneBranch, /activePhoneTab === 'trailers'/);
+  assert.match(phoneBranch, /checkReleaseAlertsNow/);
+  assert.doesNotMatch(src, /hasOrder: false/);
+  assert.match(src, /className="dp-season-row"/);
+  assert.match(src, /variant="season"/);
   assert.doesNotMatch(phoneBranch, /onClick={shareTitle}/); // share removed from the phone action row (user)
 
   // 75c: 3-line clamped description + 1-line collapsed director/cast with More/Less

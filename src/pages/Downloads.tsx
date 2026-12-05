@@ -2,7 +2,7 @@
 import { useT } from '../i18n';
 import './downloads.css';
 import { navigate } from '../router';
-import { supportsDownloads, startDownload, listDownloads, pauseDownload, deleteDownload, restartDownload, getDownloadPlayback, type DownloadItem } from '../lib/downloads';
+import { supportsDownloads, startSeasonDownload, startDownload, listDownloads, pauseDownload, deleteDownload, restartDownload, getDownloadPlayback, type DownloadItem } from '../lib/downloads';
 
 type Request = Parameters<typeof startDownload>[0];
 /** Download arrow, drawn like the app's other line icons. */
@@ -11,18 +11,26 @@ export function IconDownload() {
 }
 
 /** One action button like the title page's others; it starts the download and opens Downloads. */
-export function DownloadButton({ request, disabled = false, compact = false, action = false }: { request: Request; disabled?: boolean; compact?: boolean; action?: boolean }) {
+export function DownloadButton({ request, disabled = false, compact = false, action = false, variant, label, seasonRequests }: { request: Request; disabled?: boolean; compact?: boolean; action?: boolean; variant?: 'full-width' | 'icon-only' | 'season'; label?: string; seasonRequests?: Request[] }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   if (!supportsDownloads()) return null;
+  compact = compact || variant === 'icon-only' || variant === 'season';
+  const text = busy ? t('downloadPreparing') : error ? t('downloadFailed') : label || (variant === 'season' ? t('downloadSeason') : t('download'));
   return (
-    <button type="button" className={action ? 'dp-action dl-action' : compact ? 'icon-btn dl-icon-btn' : 'btn btn-glass'} disabled={disabled || busy} aria-label={t('download')} title={error ? t('downloadFailed') : t('download')} onClick={async () => {
+    <button type="button" className={action ? 'dp-action dl-action' : compact ? 'icon-btn dl-icon-btn' : `btn btn-glass${variant === 'full-width' ? ' dp-download-full' : ''}`}  disabled={disabled || busy} aria-label={text} title={text} aria-busy={busy} onClick={async () => {
       setBusy(true); setError(false);
-      try { await startDownload(request); navigate('/downloads'); }
+      try {
+        if (variant === 'season') {
+          const result = await startSeasonDownload(seasonRequests || []);
+          if (result.failed || !result.started) { setError(true); return; }
+        } else await startDownload(request);
+        navigate('/downloads');
+      }
       catch { setError(true); }
       finally { setBusy(false); }
-    }}>{action ? <span className="dp-action-icon"><IconDownload /></span> : <IconDownload />}{compact || action ? null : busy ? t('downloadPreparing') : error ? t('downloadFailed') : t('download')}</button>
+    }}>{action ? <span className="dp-action-icon"><IconDownload /></span> : <IconDownload />}{compact ? null : action ? <span className="dp-action-label">{text}</span> : text}</button>
   );
 }
 

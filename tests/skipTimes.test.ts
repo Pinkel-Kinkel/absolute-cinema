@@ -50,3 +50,13 @@ test('an episode maps to the MyAnimeList entry that was airing then, with its ow
   assert.equal(loc?.number, 1);
   assert.equal(locateMalEpisode(entries, all, all.find((e) => e.id === 's2e3'))?.number, 3);
 });
+
+test("a short 'Intro' chapter (cold open) is not the opening; the 'Opening' chapter is", () => {
+  const s = chaptersToSkips([
+    { start: 0, end: 34, title: 'Intro' },
+    { start: 34, end: 124, title: 'Opening' },
+    { start: 124, end: 1350, title: 'Episode' },
+  ], 1474);
+  assert.deepEqual(s.intro, { start: 34, end: 124 });
+  assert.equal(chaptersToSkips([{ start: 0, end: 34, title: 'Intro' }, { start: 34, end: 1474, title: 'Episode' }], 1474).intro, undefined);
+});
