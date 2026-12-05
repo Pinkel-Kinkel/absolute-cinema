@@ -440,8 +440,11 @@ export function createBackend(ctx: Ctx) {
   // ---------- film series and franchises (Wikidata): the next film, and spin-off shows as extra "seasons" ----------
   // Wikidata limits how fast it answers: one request at a time, and every answer kept for a week.
   let wdChain: Promise<unknown> = Promise.resolve();
+  // the title page's own lookups (film series, spin-offs) get a second lane, so they do not wait
+  // behind dozens of background name/poster lookups from the home screen
+  let wdFastChain: Promise<unknown> = Promise.resolve();
   let wdPauseUntil = 0;
-  const wdSlow = (params: string) => {
+  const wdSlow = (params: string, fast = false) => {
     const once = async () => {
       const r = await ctx.fetch(`https://www.wikidata.org/w/api.php?format=json&${params}`, {}, 20000);
       if (r.status === 429) {
@@ -452,7 +455,7 @@ export function createBackend(ctx: Ctx) {
       }
       return r.json();
     };
-    const p = wdChain.then(async () => {
+    const p = (fast ? wdFastChain : wdChain).then(async () => {
       for (let attempt = 0; ; attempt++) {
         try { if (wdPauseUntil > Date.now()) await new Promise((r) => setTimeout(r, wdPauseUntil - Date.now())); const j = await once(); await new Promise((r) => setTimeout(r, 150)); return j; }
         catch (e: any) {
@@ -460,7 +463,8 @@ export function createBackend(ctx: Ctx) {
         }
       }
     });
-    wdChain = p.catch(() => {});
+    if (fast) wdFastChain = p.catch(() => {});
+    else wdChain = p.catch(() => {});
     return p;
   };
   const FILM_CLASSES = new Set(['Q11424', 'Q24869', 'Q202866', 'Q506240', 'Q24862', 'Q20650540', 'Q17517379', 'Q226730']);
@@ -473,16 +477,16 @@ export function createBackend(ctx: Ctx) {
     year: dateOf(e).slice(0, 4) || null,
     date: dateOf(e),
   });
-  async function entities(ids: string[], props = 'claims|labels') {
+  async function entities(ids: string[], props = 'claims|labels', fast = false) {
     const out: Record<string, any> = {};
     for (let i = 0; i < ids.length; i += 50) {
-      const j = await wdSlow(`action=wbgetentities&ids=${ids.slice(i, i + 50).join('|')}&props=${props}&languages=he|en|mul`);
+      const j = await wdSlow(`action=wbgetentities&ids=${ids.slice(i, i + 50).join('|')}&props=${props}&languages=he|en|mul`, fast);
       Object.assign(out, j.entities || {});
     }
     return out;
   }
-  async function members(prop: string, q: string) {
-    const s = await wdSlow(`action=query&list=search&srlimit=60&srsearch=${encodeURIComponent(`haswbstatement:${prop}=${q}`)}`);
+  async function members(prop: string, q: string, fast = false) {
+    const s = await wdSlow(`action=query&list=search&srlimit=60&srsearch=${encodeURIComponent(`haswbstatement:${prop}=${q}`)}`, fast);
     return (s.query?.search || []).map((x: any) => x.title as string);
   }
 
@@ -495,11 +499,11 @@ export function createBackend(ctx: Ctx) {
     const cached = store[key];
     if (cached && cached.at > Date.now() - 7 * 24 * 3600 * 1000) return json(cached.v);
     try {
-      const s = await wdSlow(`action=query&list=search&srsearch=${encodeURIComponent('haswbstatement:P345=' + tt)}`);
+      const s = await wdSlow(`action=query&list=search&srsearch=${encodeURIComponent('haswbstatement:P345=' + tt)}`, true);
       const qid = s.query?.search?.[0]?.title;
       const result: any = { collection: [], related: [], next: null, prev: null };
       if (qid) {
-        const me = (await entities([qid]))[qid];
+        const me = (await entities([qid], undefined, true))[qid];
         const isShow = (e: any) => claimId(e, 'P31').some((c) => SERIES_CLASSES.has(c));
         const isFilm = (e: any) => claimId(e, 'P31').some((c) => FILM_CLASSES.has(c));
         const hasImdb = (e: any) => /^tt\d+$/.test(claimStr(e, 'P345') || '');
@@ -507,9 +511,9 @@ export function createBackend(ctx: Ctx) {
           // the smallest film series it belongs to (e.g. "Avengers", not the whole Marvel universe)
           let best: any[] = [];
           for (const sq of claimId(me, 'P179').slice(0, 4)) {
-            const ids = await members('P179', sq);
+            const ids = await members('P179', sq, true);
             if (ids.length > 40) continue;
-            const ents = await entities(ids);
+            const ents = await entities(ids, undefined, true);
             const films = Object.values<any>(ents).filter((e) => isFilm(e) && hasImdb(e)).map((e) => brief(e, 'movie')).filter((f) => f.date);
             if (films.length >= 2 && (!best.length || films.length < best.length)) best = films;
           }
@@ -520,15 +524,15 @@ export function createBackend(ctx: Ctx) {
           // a direct "followed by" link wins
           const nextQ = claimId(me, 'P156')[0];
           if (nextQ) {
-            const n = (await entities([nextQ]))[nextQ];
+            const n = (await entities([nextQ], undefined, true))[nextQ];
             if (n && hasImdb(n) && isFilm(n)) result.next = brief(n, 'movie');
           }
         } else {
           // shows that continue it or share its franchise (spin-offs, sequels): shown as extra "seasons"
           const ids = new Set<string>([...claimId(me, 'P156'), ...claimId(me, 'P155')]);
-          for (const fq of claimId(me, 'P8345').slice(0, 1)) (await members('P8345', fq)).forEach((x: string) => ids.add(x));
+          for (const fq of claimId(me, 'P8345').slice(0, 1)) (await members('P8345', fq, true)).forEach((x: string) => ids.add(x));
           ids.delete(qid);
-          const ents = await entities([...ids].slice(0, 80));
+          const ents = await entities([...ids].slice(0, 80), undefined, true);
           result.related = Object.values<any>(ents)
             .filter((e) => isShow(e) && hasImdb(e) && claimStr(e, 'P345') !== tt)
             .map((e) => brief(e, 'series'))
