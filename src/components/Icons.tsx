@@ -46,3 +46,12 @@ export function TomatoIcon({ fresh }: { fresh: boolean }) {
     <svg className="tomato" viewBox="0 0 24 24"><path d="M4 9c2-1 4 1 6 0s2-4 5-3 2 4 4 5-1 5-3 6-3 3-6 3-5-2-6-4 1-3 0-4-2-2 0-3Z" fill="#0fc755" /></svg>
   );
 }
+/** Anime: a cherry blossom (five notched petals), not a generic sparkle. */
+export const IconAnime = (p: P) => (
+  <svg {...base(p)} strokeWidth={1.7}>
+    {[0, 72, 144, 216, 288].map((a) => (
+      <path key={a} transform={`rotate(${a} 12 12)`} d="M12 10.2C9.9 8.6 9.5 5.4 10.9 3.2L12 4.5l1.1-1.3c1.4 2.2 1 5.4-1.1 7Z" />
+    ))}
+    <circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none" />
+  </svg>
+);

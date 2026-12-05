@@ -7,7 +7,7 @@ import { IconDownload } from '../pages/Downloads';
 import { listDownloads, supportsDownloads } from '../lib/downloads';
 import { getSearchIndex, useStore } from '../store';
 import type { Item, Settings } from '../types';
-import { IconBack, IconBookmark, IconCalendar, IconFilm, IconGear, IconHome, IconSearch, IconSpark, IconTv, IconX } from './Icons';
+import { IconBack, IconBookmark, IconCalendar, IconFilm, IconGear, IconHome, IconSearch, IconAnime, IconTv, IconX } from './Icons';
 import { back, navigate, titleHref } from '../router';
 import { BrandMarkSvg, isPrimaryPhoneRoute, phoneRouteTitleKey } from './MobileTabs';
 import { useDebounced } from './ui';
@@ -35,7 +35,7 @@ const LINKS = [
   { href: '/', key: 'home', icon: IconHome },
   { href: '/movies', key: 'movies', icon: IconFilm },
   { href: '/series', key: 'series', icon: IconTv },
-  { href: '/anime', key: 'anime', icon: IconSpark },
+  { href: '/anime', key: 'anime', icon: IconAnime },
   { href: '/list', key: 'myList', icon: IconBookmark },
   { href: '/diary', key: 'diary', icon: IconCalendar },
 ] as const;
@@ -399,7 +399,7 @@ const TV_RAIL = [
   { href: '/search', key: 'search', icon: IconSearch },
   { href: '/movies', key: 'movies', icon: IconFilm },
   { href: '/series', key: 'series', icon: IconTv },
-  { href: '/anime', key: 'anime', icon: IconSpark },
+  { href: '/anime', key: 'anime', icon: IconAnime },
   { href: '/list', key: 'myList', icon: IconBookmark },
   { href: '/settings', key: 'settings', icon: IconGear },
 ] as const;
