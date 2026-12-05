@@ -4,7 +4,7 @@ import { useLang, useT } from '../i18n';
 import { ProfileMenu } from './Profiles';
 import { NotificationsBell } from './NotificationsBoard';
 import { IconDownload } from '../pages/Downloads';
-import { supportsDownloads } from '../lib/downloads';
+import { listDownloads, supportsDownloads } from '../lib/downloads';
 import { getSearchIndex, useStore } from '../store';
 import type { Item, Settings } from '../types';
 import { IconBack, IconBookmark, IconCalendar, IconFilm, IconGear, IconHome, IconSearch, IconSpark, IconTv, IconX } from './Icons';
@@ -434,10 +434,28 @@ export function Nav({ path }: { path: string }) {
         ))}
       </div>
       <NavSearch path={path} />
-      {supportsDownloads() ? <a href="#/downloads" className="icon-btn nav-downloads" aria-label={t('downloads')} title={t('downloads')}><IconDownload /></a> : null}
+      {supportsDownloads() ? <DownloadsNavIcon label={t('downloads')} /> : null}
       <NotificationsBell />
       <a href="#/settings" className="icon-btn hide-sm" aria-label={t('settings')} title={t('settings')}><IconGear /></a>
       <ProfileMenu />
     </nav>
+  );
+}
+
+/** Top-bar downloads icon (Netflix-like) with a badge counting downloads still in progress. */
+function DownloadsNavIcon({ label }: { label: string }) {
+  const [active, setActive] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const tick = () => listDownloads().then((l) => live && setActive(l.filter((d) => d.status === 'downloading').length)).catch(() => {});
+    tick();
+    const id = window.setInterval(tick, 5000);
+    return () => { live = false; window.clearInterval(id); };
+  }, []);
+  return (
+    <a href="#/downloads" className="icon-btn nav-downloads notif-bell-btn" aria-label={label} title={label} style={{ position: 'relative' }}>
+      <IconDownload />
+      {active ? <span className="notif-badge" aria-hidden="true">{active}</span> : null}
+    </a>
   );
 }
