@@ -74,7 +74,7 @@
   .discover-grid .card-inner { border-radius: 9px; }
   .discover-grid .card-label { font-size: 12.5px; margin-top: 6px; }
   .discover-grid .card-year { font-size: 11px; }
-  .discover-grid .card-ratings { transform: scale(.78); transform-origin: bottom center; }
+  .discover-grid .card-ratings { transform: scale(.78); transform-origin: top left; }
   .discover-grid .card-badge, .discover-grid .card-check { transform: scale(.8); }
 }
 

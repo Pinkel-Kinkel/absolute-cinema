@@ -322,6 +322,8 @@ export function nextBetter(
   opts?: { preferEngSubs?: boolean; preferCompatibleAudio?: boolean; preferCached?: boolean },
 ): StreamInfo | null {
   const curKey = streamKey(current);
+  // the same file from another add-on fails the same way; a copy Real-Debrid does not store is played
+  // with the app's own torrent engine instead (Player's engineFallback), which is not this list
   const failedKeys = new Set(ranked.filter((s) => !!s.url && failedUrls.includes(s.url)).map(streamKey));
   let pool = ranked.filter((s) => s.url && s.url !== current.url && !failedUrls.includes(s.url)
     && streamKey(s) !== curKey && !failedKeys.has(streamKey(s)) && !bad.includes(streamKey(s))

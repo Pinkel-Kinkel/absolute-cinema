@@ -67,6 +67,20 @@ function withEngine(
   return { ...s, url, infoHash: hash, torrentId: hash, magnet, fileIdx };
 }
 
+/**
+ * The same torrent played by the app's own BitTorrent engine (PC only): the fallback when Real-Debrid
+ * has no stored copy, so a missing Real-Debrid copy never stops playback.
+ */
+export function engineStreamFor(s: StreamInfo): StreamInfo | null {
+  const hash = s.infoHash?.toLowerCase();
+  if (runMode !== 'server' || !hash || !/^[0-9a-f]{40}$/.test(hash)) return null;
+  const base = typeof location !== 'undefined' ? location.href : 'http://localhost/';
+  const dn = s.filename || s.title.split(String.fromCharCode(10))[0].trim() || hash;
+  const magnet = `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(dn)}${PUBLIC_TRACKERS.map((t) => '&tr=' + encodeURIComponent(t)).join('')}`;
+  const url = new URL(`./api/torrent/stream/${hash}${s.fileIdx !== undefined ? `?f=${s.fileIdx}` : ''}`, base).href;
+  return { ...s, url, infoHash: hash, torrentId: hash, magnet };
+}
+
 export interface Manifest {
   id: string;
   name: string;

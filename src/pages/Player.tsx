@@ -19,10 +19,11 @@ import {
   badStreams, beginRemuxClock, checkPlayable, chooseBestProbedCandidate, demoteBad,
   evaluateSilence, formatQualityBadge, hasCueDurationMismatch, hasEmbeddedEngSub,
   judgeProbe, markBad, markGood, preferGood, nextBetter, nextSmoothSource, pickProbeCandidates,
-  releaseFilename, scoreSubtitlesForRelease, settleRemuxClock, streamReleaseId,
+  releaseFilename, scoreSubtitlesForRelease, settleRemuxClock, streamKey, streamReleaseId,
   syncStorageKey,
   type ProbeLike, type ProbedCandidate, type RemuxClock, type SilenceWindow,
 } from '../lib/failover';
+import { engineStreamFor } from '../api/addons';
 import { chaptersToSkips, fetchAniSkip, mergeSkips, type Chapter, type SkipTimes } from '../lib/skipTimes';
 import { align, alignTimingCandidate, applyAlignment, worthApplying, pickTimingShift, type Alignment } from '../lib/subsync';
 import {
@@ -885,6 +886,17 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   };
   const failedUrlsRef = useRef<string[]>([]);
   const playbackFailuresRef = useRef(new Set<string>());
+  // Last resort before giving up (PC): play the best remaining torrent with the app's own engine, so a
+  // copy Real-Debrid does not store never stops playback. Ranked order = most peers / best copy first.
+  const engineFallback = (list: StreamInfo[] | null | undefined, failed: string[]): StreamInfo | null => {
+    const bad = badStreams(id);
+    for (const s of list || []) {
+      if (!s.infoHash || s.torrentId || bad.includes(streamKey(s)) || qualityGateReason(s, meta?.name || '', list || [])) continue;
+      const e = engineStreamFor(s);
+      if (e?.url && !failed.includes(e.url)) return e;
+    }
+    return null;
+  };
   // wrong copies (foreign audio, tiny picture, wrong length) skipped by themselves, at most 5 times per video
   const autoSwitchRef = useRef(0);
   const manualUrlRef = useRef<string | null>(null);
@@ -1551,6 +1563,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       );
       const first = readyPlayable[0]
         || (!rdAttempted ? activePlayable.find((s) => s.url && !failedUrlsRef.current.includes(s.url)) : undefined);
+      const viaEngine = !first ? engineFallback(ranked, failedUrlsRef.current) : null;
+      if (!first && viaEngine) {
+        commitCurrent(viaEngine);
+        return;
+      }
       if (!first) {
         setFatal(true);
         return;
@@ -1846,6 +1863,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       startAt.current = at > 1 ? at : startAt.current;
       if (!debridPreparing) toast(reason === 'slow' ? t('slowSource') : t('playError'));
       setCurrent(next);
+    } else if (engineFallback(streams, failed)) {
+      setCurrent(engineFallback(streams, failed)!);
     } else if (debridCandidateRef.current) {
       scheduleDebridRetry(debridCandidateRef.current);
     } else {
@@ -1953,7 +1972,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         }
         const wasManual = manualUrlRef.current === url;
         if (wasManual) toast(t('rdNotCached'));
-        const next = streams ? nextBetter(current, streams, failed, badStreams(id), { preferCached: true }) : null;
+        const next = (streams ? nextBetter(current, streams, failed, badStreams(id), { preferCached: true }) : null) || engineFallback(streams, failed);
         if (next) {
           if (approvedQualityCopy.current === url && next.url) approvedQualityCopy.current = next.url;
           setCurrent(next);

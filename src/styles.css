@@ -1829,7 +1829,7 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 /* Phone grids (search, browse, My List): 3 posters per row like Netflix, compact text */
 @media (max-width: 760px) {
   :root:not(.tv) .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 8px; }
-  :root:not(.tv) .grid .card-ratings { transform: scale(.78); transform-origin: bottom center; }
+  :root:not(.tv) .grid .card-ratings { transform: scale(.78); transform-origin: top left; }
   :root:not(.tv) .grid .card-badge { transform: scale(.8); transform-origin: top; }
   :root:not(.tv) .grid .card-label { font-size: 12.5px; }
   :root:not(.tv) .grid .card-year { font-size: 11px; }
@@ -1868,3 +1868,8 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   background: rgba(20, 20, 26, .72); border: 1.5px solid rgba(255, 255, 255, .55);
 }
 .pl-skip:hover, .pl-skip:focus-visible { background: #fff; color: #000; }
+
+/* ratings at the top of the poster (match % on one side, ratings on the other); 'watched' check moves down */
+.card-ratings, .card-ratings.up { inset: 6px 6px auto auto; justify-content: flex-end; max-width: calc(100% - 58px); }
+[dir='rtl'] .card-ratings, [dir='rtl'] .card-ratings.up { inset: 6px auto auto 6px; justify-content: flex-start; }
+.card-check { top: auto; bottom: 8px; }
