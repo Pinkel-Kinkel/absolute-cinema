@@ -1857,3 +1857,14 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   :root:not(.tv) .discover-filter-wrap { flex: 0 0 auto; }
   :root:not(.tv) .discover-filter-btn { height: 36px; padding: 0 10px; font-size: 13px; gap: 5px; }
 }
+
+/* next-episode countdown bar (CSS so it pauses with the video) */
+.pl-next .bar { animation-name: pl-next-count; animation-timing-function: linear; animation-fill-mode: both; transform: scaleX(0); }
+@keyframes pl-next-count { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+/* Skip intro / recap: bottom corner, above the controls */
+.pl-skip {
+  position: absolute; z-index: 30; bottom: calc(var(--safe-bottom, 0px) + 96px); inset-inline-end: calc(var(--safe-right, 0px) + 24px);
+  padding: 12px 22px; border-radius: 10px; font-weight: 700; font-size: 15px; color: #fff;
+  background: rgba(20, 20, 26, .72); border: 1.5px solid rgba(255, 255, 255, .55);
+}
+.pl-skip:hover, .pl-skip:focus-visible { background: #fff; color: #000; }

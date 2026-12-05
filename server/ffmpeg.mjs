@@ -136,7 +136,7 @@ async function resolveFinalUrl(url) {
 
 function runProbe(url) {
   return new Promise((resolve, reject) => {
-    const args = ['-v', 'error', ...INPUT, '-probesize', '5M', '-analyzeduration', '5M', '-print_format', 'json', '-show_format', '-show_streams', '-i', url];
+    const args = ['-v', 'error', ...INPUT, '-probesize', '5M', '-analyzeduration', '5M', '-print_format', 'json', '-show_format', '-show_streams', '-show_chapters', '-i', url];
     const p = spawn(FFPROBE, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     const chunks = [];
     let size = 0;
@@ -229,6 +229,11 @@ export function summarise(j) {
   if (j.format?.format_name) out.format = String(j.format.format_name).toLowerCase();
   if (video) out.video = video;
   if (dur.length) out.duration = Math.max(...dur);
+  // chapters of the file itself ('Opening', 'Ending'…): exact intro/credits times for this very copy
+  const chapters = (j.chapters || []).map((c) => ({
+    start: parseFloat(c.start_time), end: parseFloat(c.end_time), title: String(c.tags?.title || c.tags?.TITLE || ''),
+  })).filter((c) => Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start);
+  if (chapters.length) out.chapters = chapters.slice(0, 64);
   return out;
 }
 

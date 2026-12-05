@@ -23,6 +23,7 @@ import {
   syncStorageKey,
   type ProbeLike, type ProbedCandidate, type RemuxClock, type SilenceWindow,
 } from '../lib/failover';
+import { chaptersToSkips, fetchAniSkip, mergeSkips, type Chapter, type SkipTimes } from '../lib/skipTimes';
 import { align, alignTimingCandidate, applyAlignment, worthApplying, pickTimingShift, type Alignment } from '../lib/subsync';
 import {
   getState, toggleMyList, mergePlayedRanges, parseRuntimeSeconds, recordProgress,
@@ -81,6 +82,7 @@ type ProbeData = Omit<ProbeLike, 'video' | 'audio' | 'subtitles'> & {
   video?: VideoProbeInfo;
   audio?: ProbeAudio[];
   subtitles?: { index: number; lang?: string; title?: string; codec?: string; forced?: boolean; hearing_impaired?: boolean }[];
+  chapters?: Chapter[];
 };
 
 interface RemuxState {
@@ -1349,6 +1351,28 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     return playbackDuration(probedDurRef.current, directDur, knownDurRef.current, metaRuntimeRef.current);
   }, []);
 
+  // ---- skip intro / next episode at the credits (see lib/skipTimes: only times that match this copy) ----
+  const chaptersRef = useRef<Chapter[] | undefined>(undefined);
+  const [skips, setSkips] = useState<SkipTimes>({});
+  const [skipPrompt, setSkipPrompt] = useState<'intro' | 'recap' | null>(null);
+  const skipsRef = useRef<SkipTimes>({});
+  skipsRef.current = skips;
+  const nextDismissedRef = useRef(false);
+  useEffect(() => { setSkips({}); setSkipPrompt(null); nextDismissedRef.current = false; chaptersRef.current = undefined; }, [videoId]);
+  useEffect(() => {
+    // the real length of this file (not the catalogue runtime): AniSkip times are trusted only on a match
+    const el = video.current;
+    const fileDur = probedDurRef.current || (!remuxRef.current.active && el?.duration && isFinite(el.duration) ? el.duration : 0);
+    if (!fileDur) return;
+    let live = true;
+    const fromFile = chaptersToSkips(chaptersRef.current, fileDur);
+    setSkips(fromFile);
+    if (anime && type === 'series' && episode && meta?.episodes && /^tt\d+$/.test(id)) {
+      fetchAniSkip(id, meta.episodes, episode, fileDur).then((a) => { if (live) setSkips(mergeSkips(fromFile, a)); }).catch(() => {});
+    }
+    return () => { live = false; };
+  }, [videoId, dur, probeDoneGen, anime, type, episode, meta?.episodes, id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const syncDur = useCallback(() => {
     const d = getEffDuration();
     knownDurRef.current = d;
@@ -2105,6 +2129,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         }
 
         setProbedVideo(j.video || null);
+        chaptersRef.current = Array.isArray(j.chapters) ? j.chapters : undefined;
         probeContainerRef.current = {
           container: j.container,
           format: j.format,
@@ -3323,6 +3348,13 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     navigate(watchHref(type, id, nextEp.id), true);
   }, [nextEp, save, type, id]);
 
+  // the card counts down only while the video plays; at zero it moves on (Netflix-like)
+  useEffect(() => {
+    if (!nextOpen || !nextEp || !playing) return;
+    const timer = window.setTimeout(goNext, nextCountdown * 1000);
+    return () => window.clearTimeout(timer);
+  }, [nextOpen, nextEp, playing, nextCountdown, goNext]);
+
   const leave = useCallback(() => {
     save();
     if (isPhoneDevice()) exitPhoneImmersive();
@@ -3421,17 +3453,25 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const checkEndPrompts = useCallback(() => {
     const d = getEffDuration();
     if (!d) return;
-    const rem = d - getRealTime();
-    if (nextEp && settings.autoplayNext && d > 120 && rem < 30 && rem > 0 && !nextOpen) {
-      setNextCountdown(Math.max(1, rem));
+    const now = getRealTime();
+    const rem = d - now;
+    const sk = skipsRef.current;
+    // skip-intro / skip-recap button only while inside them (never skips by itself)
+    const inside = (r?: { start: number; end: number }) => !!r && now >= r.start - 0.5 && now < r.end - 3;
+    const want = inside(sk.recap) ? 'recap' : inside(sk.intro) ? 'intro' : null;
+    if (want !== skipPrompt) setSkipPrompt(want);
+    // next episode: from the moment the credits start (exact), else the last 30 s
+    const creditsAt = sk.credits !== undefined && sk.credits > d * 0.6 ? sk.credits : d - 30;
+    if (nextEp && settings.autoplayNext && d > 120 && now >= creditsAt && rem > 0 && !nextOpen && !nextDismissedRef.current) {
+      setNextCountdown(Math.max(1, Math.min(8, rem)));
       setNextOpen(true);
-    } else if (rem > 40 && nextOpen) {
+    } else if (nextOpen && now < creditsAt - 5) {
       setNextOpen(false);
     }
     const tail = Math.min(480, Math.max(120, d * 0.04));
     if (nextFilm && d > 1200 && rem < tail && rem > 0 && !filmOpen) setFilmOpen(true);
     else if (rem > tail + 30 && filmOpen) setFilmOpen(false);
-  }, [getEffDuration, getRealTime, nextEp, nextFilm, nextOpen, filmOpen, settings.autoplayNext]);
+  }, [getEffDuration, getRealTime, nextEp, nextFilm, nextOpen, filmOpen, settings.autoplayNext, skipPrompt]);
 
   // Safety-net silent-audio detector: if video plays > 8 s while webkitAudioDecodedByteCount stays 0,
   // escalate first to remux-AAC (on PC), then failover to the next source.
@@ -4006,16 +4046,29 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         )}
       </AnimatePresence>
       <AnimatePresence>
+        {skipPrompt && skips[skipPrompt] ? (
+          <motion.button
+            key={skipPrompt}
+            type="button"
+            className="pl-skip"
+            initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+            onClick={() => { const r = skips[skipPrompt]; if (r) seekTo(r.end); setSkipPrompt(null); }}
+          >
+            {skipPrompt === 'recap' ? t('skipRecap') : t('skipOpening')}
+          </motion.button>
+        ) : null}
+      </AnimatePresence>
+      <AnimatePresence>
         {nextOpen && nextEp && (
           <motion.div className="pl-next" initial={{ opacity: 0, x: 40 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 40 }} transition={{ type: 'spring', stiffness: 300, damping: 30 }}>
             {nextEp.thumbnail ? <img src={nextEp.thumbnail} alt="" /> : null}
-            <motion.div className="bar" initial={{ scaleX: 0 }} animate={{ scaleX: 1 }} transition={{ duration: nextCountdown, ease: 'linear' }} />
+            <div className="bar" style={{ animationDuration: `${nextCountdown}s`, animationPlayState: playing ? 'running' : 'paused' }} />
             <div className="in">
               <div className="muted" style={{ fontSize: 12.5 }}>{t('nextEpisode')}</div>
               <div style={{ fontWeight: 700, marginBottom: 10 }}>{t('season')} {nextEp.season} · {t('episode')} {nextEp.episode}{nextEp.title ? ' · ' + nextEp.title : ''}</div>
               <div style={{ display: 'flex', gap: 8 }}>
                 <button className="btn btn-primary btn-sm" onClick={goNext}><IconPlay />{t('play')}</button>
-                <button className="btn btn-glass btn-sm" onClick={() => setNextOpen(false)}>{t('back')}</button>
+                <button className="btn btn-glass btn-sm" onClick={() => { nextDismissedRef.current = true; setNextOpen(false); }}>{t('watchCredits')}</button>
               </div>
             </div>
           </motion.div>
