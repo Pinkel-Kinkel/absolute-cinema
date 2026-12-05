@@ -1842,3 +1842,6 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 .ep-mark-row .btn { gap: 6px; }
 .ep-mark-row svg { width: 16px; height: 16px; }
 .ep-mark-row .btn { min-height: 34px; height: 34px; padding: 0 12px; font-size: 13px; font-weight: 600; border-radius: 999px; }
+/* a film between seasons in the season row */
+.season-tabs .film-tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+.season-tabs .film-tab svg { width: 15px; height: 15px; opacity: .8; }

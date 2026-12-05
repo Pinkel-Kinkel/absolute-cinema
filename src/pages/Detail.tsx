@@ -34,6 +34,7 @@ import { SourcesSheet, rememberPick } from '../components/Sources';
 import { TrailerModal } from '../components/TrailerModal';
 import './detail.css';
 import { WatchOrder } from '../components/WatchOrder';
+import { buildWatchOrder } from '../lib/watchOrder';
 
 export type PhoneDetailTab = 'episodes' | 'order' | 'similar' | 'collection';
 
@@ -392,7 +393,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     hasSimilar: hasSimilarSection,
     hasCollection: hasCollectionSection,
     // spin-offs and films of a series live in their own 'watch order' tab, not under every season
-    hasOrder: type === 'series' && ((fr?.related?.length ?? 0) + specialsSplit.spinoffs.length + extraSpinoffs.length) > 0,
+    hasOrder: false, // films and spin-offs sit in the season row, in release order
   });
   const activePhoneTab = phoneTabIds.includes(phoneTab) ? phoneTab : phoneTabIds[0];
   const resumeProgress = getResumeProgress(type, target, history, spinHistory, !!spin);
@@ -418,6 +419,11 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     }
   };
 
+  // season row in release order: seasons, the franchise's films and spin-offs between them, specials last
+  const franchiseFilmItems = useMemo(() => [...(fr?.collection || []), ...(fr?.films || [])].filter((f) => f.type === 'movie'), [fr]);
+  const pillOrder = useMemo(() => (type === 'series' && meta
+    ? buildWatchOrder({ meta, franchise: fr, seasons: seasonInfo, lang }).map((e) => (e.season !== undefined && e.id === meta.id ? `s:${e.season}` : `${e.type}:${e.id}`))
+    : []), [type, meta, fr, seasonInfo, lang]);
   const watchOrder = <WatchOrder key={meta.id} meta={meta} franchise={fr} seasons={seasonInfo}
     visibleSeasons={visibleSeasons} realSpecials={specialsSplit.realSpecials}
     selectedSeason={spin || extraSpinOpen ? -1 : curSeason}
@@ -676,6 +682,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   realSpecials={specialsSplit.realSpecials}
                   seasonBackdrop={backdrop}
                   spinoffs={fr?.related || []}
+                  order={pillOrder}
+                  films={franchiseFilmItems}
                   extraSpinoffs={extraSpinoffs}
                   resolvedSpinoffs={resolvedSpinoffs}
                   onSpin={setSpin}
@@ -866,6 +874,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
             resolvedSpinoffs={resolvedSpinoffs}
             onSpin={setSpin}
             onSeason={setCurSeason}
+            order={pillOrder}
+            films={franchiseFilmItems}
             requestedSeason={watchSeason}
             onExtraSpin={setExtraSpinOpen}
             onPlay={(ep, showId) => navigate(watchHref(type, showId || id, ep.id))}
@@ -882,7 +892,6 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
           </div>
         ) : null}
 
-        {watchOrder}
 
         {hasSimilarSection && meta.similar ? (
           <div className="section" style={{ marginInline: 'calc(var(--gutter) * -1)' }}>
@@ -944,6 +953,8 @@ function Episodes({
   seasonBackdrop,
   onPlay,
   spinoffs = [],
+  order = [],
+  films: franchiseFilms = [],
   extraSpinoffs = [],
   resolvedSpinoffs = {},
   onSpin,
@@ -958,6 +969,9 @@ function Episodes({
   seasonBackdrop?: string;
   onPlay: (e: Episode, showId?: string) => void;
   spinoffs?: FItem[];
+  /** chronological keys: 's:<n>' for seasons, '<type>:<imdb>' for franchise films/shows */
+  order?: string[];
+  films?: FItem[];
   extraSpinoffs?: DetectedSpinoff[];
   resolvedSpinoffs?: Record<string, Item | null>;
   onSpin?: (m: Meta | null) => void;
@@ -1037,20 +1051,46 @@ function Episodes({
   }, [meta, season, spinTab, extraSpinTab, spinMeta, realSpecials]);
 
   const today = new Date().toISOString().slice(0, 10);
+  const franchiseById = new Map([...spinoffs, ...franchiseFilms].map((f) => [f.imdb, f] as const));
+  // chronological order when known; anything missing from it keeps its old place (seasons, then spin-offs)
+  const pillKeys = (() => {
+    const known = new Set([...seasons.map((n) => `s:${n}`), ...[...franchiseById.values()].map((f) => `${f.type}:${f.imdb}`)]);
+    const out = order.filter((k) => known.has(k));
+    for (const k of [...seasons.filter((n) => n > 0).map((n) => `s:${n}`), ...spinoffs.map((f) => `${f.type}:${f.imdb}`), ...seasons.filter((n) => n === 0).map((n) => `s:${n}`)]) {
+      if (!out.includes(k)) out.push(k);
+    }
+    // specials always last
+    return [...out.filter((k) => k !== 's:0'), ...out.filter((k) => k === 's:0')];
+  })();
   const seasonTabsEl = (
     <div className={phoneMode ? 'season-tabs dp-season-tabs' : 'season-tabs'}>
-      {seasons.map((s) => (
-        <button key={s} className={s === season && !spinTab && !extraSpinTab ? 'active' : ''} onClick={() => { setSeason(s); if (spinTab) openSpin(null); else if (extraSpinTab) setExtraSpinTab(null); }}>
-          {s === season && !spinTab && !extraSpinTab && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
-          <span>{s === 0 ? t('specials') : `${t('season')} ${s}`}</span>
-        </button>
-      ))}
-      {spinoffs.map((f) => (
-        <button key={f.imdb} className={`spin-tab ${spinTab?.imdb === f.imdb ? 'active' : ''}`} onClick={() => openSpin(f)}>
-          {spinTab?.imdb === f.imdb && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
-          <span dir="auto">{localSeasonLabel(fItemName(f, lang), t)}</span>
-        </button>
-      ))}
+      {pillKeys.map((key) => {
+        if (key.startsWith('s:')) {
+          const s = Number(key.slice(2));
+          return (
+            <button key={key} className={s === season && !spinTab && !extraSpinTab ? 'active' : ''} onClick={() => { setSeason(s); if (spinTab) openSpin(null); else if (extraSpinTab) setExtraSpinTab(null); }}>
+              {s === season && !spinTab && !extraSpinTab && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
+              <span>{s === 0 ? t('specials') : `${t('season')} ${s}`}</span>
+            </button>
+          );
+        }
+        const f = franchiseById.get(key.slice(key.indexOf(':') + 1));
+        if (!f) return null;
+        if (f.type === 'movie') {
+          // a film between seasons: opens its own page
+          return (
+            <a key={key} className="spin-tab film-tab" href={'#' + titleHref('movie', f.imdb)}>
+              <IconFilm /><span dir="auto">{fItemName(f, lang)}</span>
+            </a>
+          );
+        }
+        return (
+          <button key={key} className={`spin-tab ${spinTab?.imdb === f.imdb ? 'active' : ''}`} onClick={() => openSpin(f)}>
+            {spinTab?.imdb === f.imdb && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
+            <span dir="auto">{localSeasonLabel(fItemName(f, lang), t)}</span>
+          </button>
+        );
+      })}
       {extraSpinoffs.map((sp) => {
         const label = localSeasonLabel(resolvedSpinoffs[sp.key]?.name || sp.name, t);
         return (
