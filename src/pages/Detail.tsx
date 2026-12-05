@@ -36,6 +36,7 @@ import './detail.css';
 import { WatchOrder } from '../components/WatchOrder';
 import { trailerKeys } from '../lib/trailers';
 import { buildWatchOrder } from '../lib/watchOrder';
+import { pickSeasonTarget } from '../lib/playTarget';
 
 export type PhoneDetailTab = 'episodes' | 'order' | 'similar' | 'collection';
 
@@ -109,49 +110,6 @@ function lookupSpinoffItem(name: string, excludeIds: (string | undefined)[], lan
     spinoffSearchCache.set(k, p);
   }
   return spinoffSearchCache.get(k)!;
-}
-
-function pickSeasonTarget(
-  eps: Episode[],
-  h: HistoryEntry | undefined,
-  showId: string,
-  lang: Lang,
-  t: ReturnType<typeof useT>,
-) {
-  if (!eps.length) return null;
-  let ep: Episode = eps[0];
-  let inProgress = false;
-
-  if (h?.videos) {
-    // The most recent activity decides: a half-watched episode only wins when it is newer than the
-    // last finished one (an old abandoned episode 2 must not beat finishing episode 10).
-    const at = (e: Episode, i: number) => (e.id === h.lastVideoId ? Number.MAX_SAFE_INTEGER : (h.videos[e.id]?.updatedAt || i + 1));
-    let unfinished: { ep: Episode; at: number } | null = null;
-    let lastFin: { idx: number; at: number } | null = null;
-    eps.forEach((e, i) => {
-      const v = h.videos[e.id];
-      if (!v) return;
-      if (v.finished) { if (!lastFin || at(e, i) >= lastFin.at) lastFin = { idx: i, at: at(e, i) }; }
-      else if (v.position > 0 && (!unfinished || at(e, i) > unfinished.at)) unfinished = { ep: e, at: at(e, i) };
-    });
-    const u = unfinished as { ep: Episode; at: number } | null;
-    const f = lastFin as { idx: number; at: number } | null;
-    if (u && (!f || u.at > f.at)) {
-      ep = u.ep;
-      inProgress = true;
-    } else if (f && eps[f.idx + 1]) {
-      ep = eps[f.idx + 1];
-      inProgress = true;
-    }
-  }
-
-  const seasonPart = ep.season === 0 ? (lang === 'he' ? 'מיוחדים' : 'Specials') : `${t('season')} ${ep.season}`;
-  return {
-    showId,
-    videoId: ep.id,
-    label: inProgress ? t('resume') : t('play'),
-    sub: `${seasonPart} · ${t('episode')} ${ep.episode}`,
-  };
 }
 
 export function Detail({ type, id, autoplay }: { type: Kind; id: string; autoplay: boolean }) {
@@ -289,7 +247,11 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
       const seasonEps = activeSeason === 0
         ? specialsSplit.realSpecials
         : (meta.episodes || []).filter((e) => e.season === activeSeason);
-      if (seasonEps.length) return pickSeasonTarget(seasonEps, history, id, lang, t);
+      if (seasonEps.length) {
+        const r = pickSeasonTarget(seasonEps, history, id, lang, t);
+        // this season is all watched: continue with what is left in the series (or watch it again)
+        if (r?.label !== t('watchAgain')) return r;
+      }
     }
     const allEps = (meta.episodes || []).filter((e) => e.season > 0);
     return pickSeasonTarget(allEps, history, id, lang, t);

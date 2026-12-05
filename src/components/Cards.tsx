@@ -200,7 +200,8 @@ export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; 
         <div className="card-inner" ref={ref}>
           <Img src={poster} alt={shownName} loading="lazy" fallback={<div className="card-fallback">{shownName}</div>} />
           <div className="card-shine" />
-          {match && match >= 70 ? <span className="card-badge">{match}%</span> : null}
+          {/* same match as on the title page; low matches in a quieter colour */}
+          {match ? <span className={`card-badge${match < 70 ? ' low' : ''}`}>{match}%</span> : null}
           {r.imdb !== undefined || hasRt || showTmdb ? (
             <div className={`card-ratings ${progress > 0.02 ? 'up' : ''}`}>
               {r.imdb ? <span className="cr"><span className="imdb">IMDb</span>{r.imdb.toFixed(1)}</span>

@@ -129,11 +129,11 @@ export function getActiveSettingsGroup(
 
 /**
  * Effective state of 'חיפוש מקורות נוסף' (`settings.extraSources`).
- * Defaults to ON whenever a Real-Debrid key is configured, unless explicitly toggled by the user.
+ * ON by default for everyone (public sources, no keys), unless the user turned it off.
  */
 export function isExtraSourcesEnabled(s: Pick<Settings, 'extraSources' | 'rdKey'>): boolean {
   if (typeof s.extraSources === 'boolean') return s.extraSources;
-  return Boolean(s.rdKey && s.rdKey.trim().length > 0);
+  return true; // on for everyone by default (public sources, no keys)
 }
 
 /** Floating-point-safe slider step clamped to [min, max]. */

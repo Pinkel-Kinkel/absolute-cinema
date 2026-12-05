@@ -66,11 +66,11 @@ test('getActiveSettingsGroup shows iOS index on phone and defaults to account on
   assert.equal(mod.getActiveSettingsGroup('playback', false), 'playback');
 });
 
-test('isExtraSourcesEnabled defaults on when an RD key exists and respects explicit toggles', async () => {
+test('isExtraSourcesEnabled is on by default for everyone and respects explicit toggles', async () => {
   const mod = await loadSettingsGroupsModule();
-  assert.equal(mod.isExtraSourcesEnabled({ rdKey: '' }), false);
-  assert.equal(mod.isExtraSourcesEnabled({ rdKey: '   ' }), false);
-  assert.equal(mod.isExtraSourcesEnabled({}), false);
+  assert.equal(mod.isExtraSourcesEnabled({ rdKey: '' }), true);
+  assert.equal(mod.isExtraSourcesEnabled({ rdKey: '   ' }), true);
+  assert.equal(mod.isExtraSourcesEnabled({}), true);
   assert.equal(mod.isExtraSourcesEnabled({ rdKey: 'RD_TOKEN_123' }), true);
   assert.equal(mod.isExtraSourcesEnabled({ rdKey: 'RD_TOKEN_123', extraSources: false }), false);
   assert.equal(mod.isExtraSourcesEnabled({ rdKey: '', extraSources: true }), true);

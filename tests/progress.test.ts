@@ -237,3 +237,21 @@ test('marking a whole season watched marks every episode and can be undone', asy
   markManyWatched(show, eps, false);
   assert.ok(eps.every((e) => !getState().history[show.id]?.videos[e.id]));
 });
+
+test('Play button: a finished season never says continue; a finished series says watch again', async () => {
+  const { pickSeasonTarget } = await import('../src/lib/playTarget.ts');
+  const t = ((k: string) => k) as any;
+  const eps = [1, 2, 3, 4].map((e) => ({ id: `x:2:${e}`, season: 2, episode: e })) as any[];
+  const fin = (ids: string[], last: string, extra: Record<string, any> = {}) => ({
+    lastVideoId: last, videos: { ...Object.fromEntries(ids.map((id, i) => [id, { finished: true, position: 0, duration: 0, updatedAt: 100 + i }])), ...extra },
+  }) as any;
+  // all watched, last record on episode 3 -> watch again (not 'continue episode 4' when 4 is watched)
+  assert.equal(pickSeasonTarget(eps, fin(eps.map((e) => e.id), 'x:2:3'), 'x', 'he', t)!.label, 'watchAgain');
+  // watched 1-2 -> continue at 3
+  assert.equal(pickSeasonTarget(eps, fin(['x:2:1', 'x:2:2'], 'x:2:2'), 'x', 'he', t)!.videoId, 'x:2:3');
+  // watched 1,2,4 (skipped 3), last = 4 -> continue at 3
+  assert.equal(pickSeasonTarget(eps, fin(['x:2:1', 'x:2:2', 'x:2:4'], 'x:2:4'), 'x', 'he', t)!.videoId, 'x:2:3');
+  // half-way through 3 after finishing 2 -> resume 3
+  const h = fin(['x:2:1', 'x:2:2'], 'x:2:3', { 'x:2:3': { finished: false, position: 600, duration: 1400, updatedAt: 999 } });
+  assert.equal(pickSeasonTarget(eps, h, 'x', 'he', t)!.videoId, 'x:2:3');
+});

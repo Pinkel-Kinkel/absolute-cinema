@@ -1873,3 +1873,7 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 .card-ratings, .card-ratings.up { inset: 6px 6px auto auto; justify-content: flex-end; max-width: calc(100% - 58px); }
 [dir='rtl'] .card-ratings, [dir='rtl'] .card-ratings.up { inset: 6px auto auto 6px; justify-content: flex-start; }
 .card-check { top: auto; bottom: 8px; }
+.card-badge.low { color: #c9c9d2; }
+/* ratings sit with the same inset as the match badge */
+.card-ratings, .card-ratings.up { inset: 8px 8px auto auto; }
+[dir='rtl'] .card-ratings, [dir='rtl'] .card-ratings.up { inset: 8px auto auto 8px; }

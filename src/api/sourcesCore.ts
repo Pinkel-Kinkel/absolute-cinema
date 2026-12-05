@@ -33,11 +33,14 @@ export interface ExtraSourcesSettings {
   extraSources?: boolean;
 }
 
-/** Settings toggle 'חיפוש מקורות נוסף': default ON whenever an RD key is configured. */
+/**
+ * Settings toggle 'חיפוש מקורות נוסף' (the app's own public source search, no keys): ON by default for
+ * everyone, so a brand-new account has sources without installing anything.
+ */
 export function isExtraSourcesEnabled(settings?: ExtraSourcesSettings | null): boolean {
-  if (!settings) return false;
+  if (!settings) return true;
   if (typeof settings.extraSources === 'boolean') return settings.extraSources;
-  return Boolean(settings.rdKey?.trim());
+  return true;
 }
 
 /**

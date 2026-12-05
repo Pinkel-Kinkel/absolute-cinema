@@ -154,7 +154,8 @@ export async function getStreams(
 
   const extraPromise = extraEnabled
     ? fetchTorrentioStreams(type, videoId, ctx).then((list) =>
-        list.map((s) => withEngine({ infoHash: s.infoHash, fileIdx: s.fileIdx }, s, ep, rdKey, false)))
+        // without Real-Debrid the PC plays these with its own torrent engine
+        list.map((s) => withEngine({ infoHash: s.infoHash, fileIdx: s.fileIdx }, s, ep, rdKey, true)))
     : Promise.resolve([] as StreamInfo[]);
 
   const [lists, extraStreams] = await Promise.all([addonPromise, extraPromise]);

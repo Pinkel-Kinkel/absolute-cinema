@@ -66,9 +66,9 @@ test('torrentioStreamUrl builds public URLs with zero keys/tokens and supports I
   assert.equal(torrentioStreamUrl('movie', 'tt38121182?realdebrid=SECRET'), null);
 });
 
-test('isExtraSourcesEnabled defaults ON when rdKey exists and honours explicit toggle', () => {
-  assert.equal(isExtraSourcesEnabled({ rdKey: '' }), false);
-  assert.equal(isExtraSourcesEnabled({ rdKey: '   ' }), false);
+test('isExtraSourcesEnabled is on by default for everyone and honours explicit toggle', () => {
+  assert.equal(isExtraSourcesEnabled({ rdKey: '' }), true);
+  assert.equal(isExtraSourcesEnabled({ rdKey: '   ' }), true);
   assert.equal(isExtraSourcesEnabled({ rdKey: 'RD_TEST_TOKEN' }), true);
   assert.equal(isExtraSourcesEnabled({ rdKey: 'RD_TEST_TOKEN', extraSources: false }), false);
   assert.equal(isExtraSourcesEnabled({ rdKey: '', extraSources: true }), true);

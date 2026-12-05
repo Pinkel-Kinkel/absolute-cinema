@@ -61,11 +61,19 @@ jobs:
           Copy-Item desktop/bin/AbsoluteCinema.exe, desktop/bin/*.dll "$out/"
           Compress-Archive -Path "pkg/Absolute Cinema" -DestinationPath AbsoluteCinema-Windows.zip -CompressionLevel Optimal
 
+      - name: Build the installer (AbsoluteCinema-Setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /DAppVersion=1.0.${{ github.run_number }} desktop/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: Publish to the 'desktop' release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           gh release view desktop 2>$null
-          if ($LASTEXITCODE -ne 0) { gh release create desktop --latest=false --title "Absolute Cinema for Windows" --notes "Download AbsoluteCinema-Windows.zip, extract it, and run AbsoluteCinema.exe. Updates to the app arrive by themselves." }
-          gh release upload desktop AbsoluteCinema-Windows.zip --clobber
+          if ($LASTEXITCODE -ne 0) { gh release create desktop --latest=false --title "Absolute Cinema for Windows" --notes "Download AbsoluteCinema-Setup.exe and run it. Updates to the app arrive by themselves." }
+          gh release upload desktop out/AbsoluteCinema-Setup.exe AbsoluteCinema-Windows.zip --clobber
