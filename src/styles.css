@@ -1810,3 +1810,11 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   z-index: 4; padding: 6px 14px; border-radius: 999px; font-size: 14px; font-weight: 600;
   background: rgba(0, 0, 0, 0.55); color: rgba(255, 255, 255, 0.85); pointer-events: none;
 }
+
+/* My List: the 'Watched' section under the titles still to watch */
+.page-subtitle { font-size: 20px; font-weight: 700; margin: 0 0 14px; opacity: .85; }
+.set-advanced { margin-top: 18px; }
+.set-advanced > summary { cursor: pointer; opacity: .7; font-size: 14px; padding: 8px 2px; list-style: none; }
+.set-advanced > summary::before { content: '▸ '; }
+.set-advanced[open] > summary::before { content: '▾ '; }
+.native-update { position: fixed; z-index: 90; inset-inline: 12px; bottom: calc(var(--safe-bottom, 0px) + 84px); display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 14px; border-radius: 14px; background: #1b1b22; border: 1px solid rgba(255,255,255,.1); font-size: 14px; }

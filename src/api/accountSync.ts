@@ -1617,11 +1617,38 @@ export async function syncAccountNow(): Promise<boolean> {
   }
 }
 
+// Set right before a sign-out once everything is safely in the cloud: the device then forgets the
+// account's data, so a signed-out app never shows its history, list or add-ons.
+let wipeAfterSignOut = false;
+
+function wipeLocalAccountData() {
+  applyingRemote = true;
+  try {
+    const cur = getState();
+    const settings = { ...cur.settings, addons: [...DEFAULT_SETTINGS.addons], rdKey: '', rdEnabled: false, stremio: null, geminiKey: '' };
+    applyRemoteStoreState({
+      settings,
+      myList: [], history: {}, watchLog: [], ratings: {}, items: {}, seriesPrefs: {},
+      profiles: [{ id: 'p1', name: 'אני', color: '#e50914' }], activeProfile: 'p1', otherProfiles: {},
+    });
+    applyRemoteWatchedRanges({});
+    try { localStorage.removeItem('ac-release-alerts-v1'); } catch { /* ignore */ }
+    ledger = emptyLedger();
+    persistLedger(true);
+  } finally {
+    applyingRemote = false;
+  }
+}
+
 function handleAccountChange(next: AccountState) {
   if (next.status === 'signedIn' && next.accountUid) {
     attachSyncListener(next.accountUid);
   } else if (next.status === 'signedOut') {
     detachSyncListener();
+    if (wipeAfterSignOut) {
+      wipeAfterSignOut = false;
+      wipeLocalAccountData();
+    }
   }
 }
 
@@ -1711,6 +1738,8 @@ export function initAccountSystem(): void {
   onBeforeSignOut(async () => {
     scanPlayerLocalKeys();
     await flushAccountSync();
+    // forget the account's data on this device only when nothing is left unsaved
+    wipeAfterSignOut = !dirtyKeys.size && navigator.onLine !== false;
   });
 
   onAccountChange(handleAccountChange);

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { NativeUpdateBanner } from './components/NativeUpdate';
 import { MotionConfig } from 'framer-motion';
 import { PageGuard } from './components/PageGuard';
 import {
@@ -157,6 +158,7 @@ export function App({ introActive = false }: { introActive?: boolean }) {
         <PageGuard key={key}>{page}</PageGuard>
       </main>
       <MobileTabs path={path} />
+      <NativeUpdateBanner />
       <Toasts />
       {head !== 'pair' ? <AccountPrompt /> : null}
       {dropping ? <div className="drop-overlay"><div>{t('dropToPlay')}</div></div> : null}

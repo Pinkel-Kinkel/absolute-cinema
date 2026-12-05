@@ -115,16 +115,16 @@ test('never logs under 10 min even when duration is unknown/short', () => {
   assert.equal(isWatchFinished({ type: 'movie', position: 5900, duration: 6000, watchedSec: 0 }), false);
 });
 
-test('real movie watch (>= 70% watched) finishes and logs once to Diary', () => {
+test('real movie watch (>= 90% watched) finishes and logs once to Diary', () => {
   clearHistory();
   const joker = movie('tt7286456', 'Joker', '122 min');
   // Watch 90 min of 122 min (73.8%)
   recordProgress({
     item: joker,
     videoId: joker.id,
-    position: 5400,
+    position: 6700,
     duration: 7320,
-    playedRanges: makeTimeRanges([[0, 5400]]),
+    playedRanges: makeTimeRanges([[0, 6700]]),
   });
   assert.equal(getState().history[joker.id]?.finished, true);
   assert.equal(getState().watchLog.length, 1);
@@ -167,7 +167,7 @@ test('multi-session movie watch merges played ranges across sessions and finishe
   assert.equal(getState().watchLog.length, 1);
 });
 
-test('anime/series episode >= 70% watched finishes, logs to Diary and preserves epThumb', () => {
+test('anime/series episode >= 90% watched finishes, logs to Diary and preserves epThumb', () => {
   clearHistory();
   const jojo = series('tt2359704', "JoJo's Bizarre Adventure", '24 min'); // 1440s
   // 5-min test play on episode -> not logged
@@ -194,9 +194,9 @@ test('anime/series episode >= 70% watched finishes, logs to Diary and preserves 
     episode: 1,
     epTitle: 'Dio the Invader',
     epThumb: 'https://img/ep1.jpg',
-    position: 1140,
+    position: 1320,
     duration: 1440,
-    playedRanges: [[0, 1140]],
+    playedRanges: [[0, 1320]],
   });
   assert.equal(getState().history[jojo.id]?.videos['tt2359704:1:1']?.finished, true);
   assert.equal(getState().watchLog.length, 1);
@@ -219,4 +219,11 @@ test('streams: anime EN prefers EN-only dub when no ffmpeg, and ranks unsupporte
   assert.equal(isUndecodableCodec('truehd'), true);
   assert.equal(isUndecodableCodec('aac'), false);
   assert.equal(rankStreams([eac3, aac], { quality: 2160, hasFfmpeg: false })[0].url, aac.url);
+});
+
+test('a film counts as watched only when really watched (90%, or 80% with the credits reached)', () => {
+  assert.equal(isWatchFinished({ type: 'movie', position: 5400, duration: 7200, watchedSec: 5400 }), false); // 75%
+  assert.equal(isWatchFinished({ type: 'movie', position: 7100, duration: 7200, watchedSec: 1200 }), false); // jumped to the end
+  assert.equal(isWatchFinished({ type: 'movie', position: 6900, duration: 7200, watchedSec: 6000 }), true); // 83% + credits
+  assert.equal(isWatchFinished({ type: 'movie', position: 6600, duration: 7200, watchedSec: 6600 }), true); // 92%
 });

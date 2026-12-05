@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import type { HistoryEntry, Item } from '../types';
 import { titleHref, watchHref } from '../router';
-import { useStore } from '../store';
+import { isItemWatched, useStore } from '../store';
 import { useLang, useT } from '../i18n';
 import { localizeSaved } from '../api/meta';
 import { selectDisplayLogo } from '../api/tmdb';
@@ -170,7 +170,8 @@ export function MyListRow() {
   const [names, setNames] = useState<Record<string, string>>({});
 
   // Store keeps newest-added items at the front of myList.
-  const list = useMemo(() => rawList.slice(0, MAX_ROW_ITEMS), [rawList]);
+  // watched titles leave the list (they live under 'נצפו' on the My List page)
+  const list = useMemo(() => rawList.filter((x) => !isItemWatched({ history }, x.id)).slice(0, MAX_ROW_ITEMS), [rawList, history]);
   const listKey = useMemo(() => list.map((x) => x.id).join('|'), [list]);
 
   useEffect(() => {

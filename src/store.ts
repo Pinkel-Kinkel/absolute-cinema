@@ -9,11 +9,21 @@ async function getApi() {
 
 export const OPENSUBTITLES_ADDON = 'https://opensubtitles-v3.strem.io/manifest.json';
 
+// Keys built into the app at build time (GitHub secrets -> VITE_*), so nobody has to find API keys.
+// Real-Debrid is never built in: it is personal and stays the user's own.
+const env = ((import.meta as any).env || {}) as Record<string, string | undefined>;
+export const BUILT_IN_KEYS = {
+  tmdbKey: env.VITE_TMDB_KEY || '',
+  omdbKey: env.VITE_OMDB_KEY || '',
+  mdblistKey: env.VITE_MDBLIST_KEY || '',
+  geminiKey: env.VITE_GEMINI_KEY || '',
+} as const;
+
 export const DEFAULT_SETTINGS: Settings = {
   lang: 'he',
-  tmdbKey: '',
-  omdbKey: '',
-  mdblistKey: '',
+  tmdbKey: BUILT_IN_KEYS.tmdbKey,
+  omdbKey: BUILT_IN_KEYS.omdbKey,
+  mdblistKey: BUILT_IN_KEYS.mdblistKey,
   addons: [OPENSUBTITLES_ADDON],
   subtitleSize: 1,
   preferredSub: 'heb',
@@ -76,6 +86,10 @@ function merge(saved: Partial<AppState>): AppState {
   };
   // Migrate untouched legacy default box opacity (0.42) to transparent outline-only subtitles.
   if (out.settings.subBackground === 0.42) out.settings.subBackground = 0;
+  // an empty key falls back to the built-in one
+  for (const k of Object.keys(BUILT_IN_KEYS) as (keyof typeof BUILT_IN_KEYS)[]) {
+    if (!out.settings[k] && BUILT_IN_KEYS[k]) (out.settings as any)[k] = BUILT_IN_KEYS[k];
+  }
   delete (out as any).searchIndex; // older copies kept the index here
   return out;
 }
@@ -183,6 +197,11 @@ export function rememberItem(item: Item) {
   setState((s) => ({ ...s, items: { ...s.items, [item.id]: snapshot(item) } }));
 }
 
+/** A saved title the user has really watched (a film played to the end; series stay until marked). */
+export function isItemWatched(s: Pick<AppState, 'history'>, id: string): boolean {
+  return !!s.history[id]?.finished;
+}
+
 export function toggleMyList(item: Item) {
   setState((s) => {
     const has = s.myList.some((x) => x.id === item.id);
@@ -265,25 +284,26 @@ export function sumPlayedRanges(
 }
 
 const MIN_WATCH_SEC = 600; // 10 minutes
-const MIN_WATCH_RATIO = 0.2; // 20%
-const FINISHED_WATCH_RATIO = 0.7; // 70%
-const MOVIE_CREDITS_TAIL = 600; // last 10 minutes
+const FINISHED_WATCH_RATIO = 0.9; // really watched: 90% of it actually played
+const CREDITS_WATCH_RATIO = 0.8; // or most of it played and the end credits reached
 
-/** True only when real watched time proves the viewer actually watched the movie/episode. */
+/** Watched = really watched: 90% played, or 80% played and the credits reached. Peeks and seeking never count. */
 export function isWatchFinished(args: {
   type: Item['type'];
   position: number;
   duration: number;
   watchedSec: number;
 }): boolean {
-  const { type, duration, watchedSec } = args;
+  const { type, position, duration, watchedSec } = args;
   if (!Number.isFinite(duration) || duration <= 0) return false;
   if (!Number.isFinite(watchedSec) || watchedSec <= 0) return false;
   const watched = Math.min(watchedSec, duration);
-  if (watched < MIN_WATCH_SEC || watched / duration < MIN_WATCH_RATIO) return false;
-  if (watched / duration >= FINISHED_WATCH_RATIO) return true;
-  if (type === 'movie' && duration > MOVIE_CREDITS_TAIL && watched >= duration - MOVIE_CREDITS_TAIL) return true;
-  return false;
+  if (watched < MIN_WATCH_SEC) return false;
+  const ratio = watched / duration;
+  if (ratio >= FINISHED_WATCH_RATIO) return true;
+  // credits: last ~8% of a film (at least 5 min), last 3 min of an episode
+  const tail = type === 'movie' ? Math.max(300, duration * 0.08) : Math.min(180, duration * 0.1);
+  return ratio >= CREDITS_WATCH_RATIO && Number.isFinite(position) && position >= duration - tail;
 }
 
 // Per-video played ranges merged across sessions so multi-session watches still finish accurately

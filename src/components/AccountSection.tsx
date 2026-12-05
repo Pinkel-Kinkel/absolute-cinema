@@ -559,7 +559,9 @@ export function BrowserSignInWait() {
   useEffect(() => {
     fetch('./version.json', { cache: 'no-store' }).then((r) => r.json()).then((v) => setBuild(String(v?.commit || '').slice(0, 7))).catch(() => {});
   }, []);
-  const trace = steps.length ? (
+  // the step-by-step trace is for debugging only (?debug=1), never shown to users
+  const debug = /[?&]debug=1/.test(location.search + location.hash);
+  const trace = debug && steps.length ? (
     <pre dir="ltr" style={{ fontSize: 11, opacity: 0.75, whiteSpace: 'pre-wrap', margin: '10px 0 0' }}>{[`build ${build}`, ...steps].join(' · ')}</pre>
   ) : null;
   if (st.status !== 'waiting' && st.status !== 'starting') return trace;

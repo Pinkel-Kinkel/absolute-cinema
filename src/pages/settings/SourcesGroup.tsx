@@ -155,6 +155,9 @@ export function SourcesGroup() {
         </div>
       </SettingsCard>
 
+      {/* keys come built in; replacing them is an advanced, optional step */}
+      <details className="set-advanced">
+        <summary>{t('advancedKeys')}</summary>
       <SettingsCard title={t('cardMetadataKeys')} description={t('cardMetadataKeysHint')}>
         <KeyFieldRow
           label={t('tmdbKey')}
@@ -178,6 +181,7 @@ export function SourcesGroup() {
           onSave={(v) => updateSettings({ omdbKey: v })}
         />
       </SettingsCard>
+      </details>
     </>
   );
 }
