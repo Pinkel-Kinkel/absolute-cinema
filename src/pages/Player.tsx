@@ -2983,8 +2983,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       if (settled || audioSyncKey.current !== key) return;
       settled = true;
       const cands = await familyCands;
-      const r = samples ? bestSpeechShift(samples, cuesRef.current, 25, viaServer ? [] : (cands.length > 1 ? cands : [])) : null;
-      console.info('[audio-sync]', viaServer ? 'server' : 'live', samples?.length || 0, 'samples ->', JSON.stringify(r), JSON.stringify(lastSpeechDebug));
+      // choosing between the files' timings is reliable; a free search only when there is no choice
+      const r = samples ? bestSpeechShift(samples, cuesRef.current, 25, cands.length > 1 ? cands : []) : null;
+      (window as any).__acSync = { via: viaServer ? 'server' : 'live', samples: samples?.length || 0, cands, r, debug: lastSpeechDebug };
       if (audioSyncKey.current === key && r && Math.abs(r.offset) >= 0.3) {
         setCues((c) => applyAlignment(c, { offset: r.offset, ratio: 1, matched: 0, confidence: 1 }));
         setSyncNote({ offset: r.offset, ratio: 1 });
@@ -2994,14 +2995,23 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     };
     setSubSyncPending(true);
     // never keep the lines hidden for long if the sound cannot be read
-    const giveUp = window.setTimeout(() => { void finish(null); }, viaServer ? 30000 : 150000);
+    const got: { t: number; e: number }[] = [];
+    // the server windows take ~10-25 s while the film also streams; use whatever arrived by then
+    const giveUp = window.setTimeout(() => { void finish(got.length ? got : null); }, viaServer ? 50000 : 150000);
     if (viaServer) {
-      const from = Math.max(30, Math.round(getRealTime()));
+      // three stretches of the film at once: one stretch can be music-heavy and undecided
       const a = remuxRef.current.active ? remuxRef.current.audioIdx : (audioTrack || 0);
-      fetch(`/api/speech?url=${encodeURIComponent(current!.url!)}&from=${from}&dur=150&a=${a}`)
+      const dur = getEffDuration() || 0;
+      const here = Math.max(30, Math.round(getRealTime()));
+      const starts = [here, here + 700, here + 1400].map((x) => (dur > 400 ? Math.min(x, dur - 200) : x)).filter((x, i, l) => l.indexOf(x) === i);
+      Promise.all(starts.map((from) => fetch(`/api/speech?url=${encodeURIComponent(current!.url!)}&from=${from}&dur=150&a=${a}`)
         .then((r) => (r.ok ? r.json() : null))
-        .then((j) => { window.clearTimeout(giveUp); void finish(Array.isArray(j?.samples) ? j.samples.map(([tt, e]: [number, number]) => ({ t: tt, e })) : null); })
-        .catch(() => { window.clearTimeout(giveUp); void finish(null); });
+        .then((j) => { if (Array.isArray(j?.samples)) for (const [tt, e] of j.samples as [number, number][]) got.push({ t: tt, e }); })
+        .catch(() => null)))
+        .then(() => {
+          window.clearTimeout(giveUp);
+          void finish(got.length ? got : null);
+        });
       audioStopRef.current = () => window.clearTimeout(giveUp);
     } else {
       const stop = listenForSpeech(el, 120, (samples) => { window.clearTimeout(giveUp); void finish(samples); });
