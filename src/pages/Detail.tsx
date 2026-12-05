@@ -1100,9 +1100,46 @@ function Episodes({
     // specials always last
     return [...out.filter((k) => k !== 's:0'), ...out.filter((k) => k === 's:0')];
   })();
+  // the year each season started (from its episodes), to slot extra spin-offs in by release year
+  const seasonYear = (n: number) => {
+    const ys = (meta.episodes || []).filter((e) => e.season === n && e.released).map((e) => e.released!.slice(0, 4)).sort();
+    return ys[0];
+  };
+  const keyYear = (key: string): string | undefined => {
+    if (key.startsWith('s:')) return seasonYear(Number(key.slice(2)));
+    const f = franchiseById.get(key.slice(key.indexOf(':') + 1));
+    return f?.year || undefined;
+  };
+  const orderedPills: ({ key: string } | { sp: DetectedSpinoff })[] = (() => {
+    const main = pillKeys.filter((k) => k !== 's:0');
+    const out: ({ key: string } | { sp: DetectedSpinoff })[] = main.map((key) => ({ key }));
+    for (const sp of extraSpinoffs) {
+      const y = resolvedSpinoffs[sp.key]?.year || sp.year;
+      // after the last entry that started in or before its year; unknown year: before the specials
+      let at = out.length;
+      if (y) {
+        at = 0;
+        out.forEach((e, i) => { const ey = 'key' in e ? keyYear(e.key) : (resolvedSpinoffs[e.sp.key]?.year || e.sp.year); if (ey && ey <= y) at = i + 1; });
+      }
+      out.splice(at, 0, { sp });
+    }
+    if (pillKeys.includes('s:0')) out.push({ key: 's:0' }); // specials always last
+    return out;
+  })();
   const seasonTabsEl = (
     <div className={phoneMode ? 'season-tabs dp-season-tabs' : 'season-tabs'}>
-      {pillKeys.map((key) => {
+      {orderedPills.map((entry) => {
+        if ('sp' in entry) {
+          const sp = entry.sp;
+          const label = localSeasonLabel(resolvedSpinoffs[sp.key]?.name || sp.name, t);
+          return (
+            <button key={sp.key} className={`spin-tab ${extraSpinTab?.key === sp.key ? 'active' : ''}`} onClick={() => openExtraSpin(sp)}>
+              {extraSpinTab?.key === sp.key && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
+              <span dir="auto">{label}</span>
+            </button>
+          );
+        }
+        const key = entry.key;
         if (key.startsWith('s:')) {
           const s = Number(key.slice(2));
           return (
@@ -1126,15 +1163,6 @@ function Episodes({
           <button key={key} className={`spin-tab ${spinTab?.imdb === f.imdb ? 'active' : ''}`} onClick={() => openSpin(f)}>
             {spinTab?.imdb === f.imdb && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
             <span dir="auto">{localSeasonLabel(fItemName(f, lang), t)}</span>
-          </button>
-        );
-      })}
-      {extraSpinoffs.map((sp) => {
-        const label = localSeasonLabel(resolvedSpinoffs[sp.key]?.name || sp.name, t);
-        return (
-          <button key={sp.key} className={`spin-tab ${extraSpinTab?.key === sp.key ? 'active' : ''}`} onClick={() => openExtraSpin(sp)}>
-            {extraSpinTab?.key === sp.key && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
-            <span dir="auto">{label}</span>
           </button>
         );
       })}
