@@ -17,3 +17,7 @@
 .dl-player { margin-block: 8px 22px; display: flex; flex-direction: column; gap: 10px; }
 .dl-player h2 { margin: 0; font-size: 18px; }
 .dl-player video { width: 100%; max-height: 75vh; background: #000; border-radius: 12px; }
+/* episode rows: a quiet download icon at the row's end, like Netflix */
+.dl-icon-btn { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: transparent; color: var(--text, #fff); opacity: .85; }
+.dl-icon-btn:disabled { opacity: .3; }
+.dl-icon-btn:active { transform: scale(.92); }

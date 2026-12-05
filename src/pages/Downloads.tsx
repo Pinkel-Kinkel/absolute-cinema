@@ -11,18 +11,18 @@ export function IconDownload() {
 }
 
 /** One action button like the title page's others; it starts the download and opens Downloads. */
-export function DownloadButton({ request, disabled = false }: { request: Request; disabled?: boolean }) {
+export function DownloadButton({ request, disabled = false, compact = false }: { request: Request; disabled?: boolean; compact?: boolean }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   if (!supportsDownloads()) return null;
   return (
-    <button type="button" className="btn btn-glass" disabled={disabled || busy} title={error ? t('downloadFailed') : undefined} onClick={async () => {
+    <button type="button" className={compact ? 'icon-btn dl-icon-btn' : 'btn btn-glass'} disabled={disabled || busy} aria-label={t('download')} title={error ? t('downloadFailed') : t('download')} onClick={async () => {
       setBusy(true); setError(false);
       try { await startDownload(request); navigate('/downloads'); }
       catch { setError(true); }
       finally { setBusy(false); }
-    }}><IconDownload />{busy ? t('downloadPreparing') : error ? t('downloadFailed') : t('download')}</button>
+    }}><IconDownload />{compact ? null : busy ? t('downloadPreparing') : error ? t('downloadFailed') : t('download')}</button>
   );
 }
 

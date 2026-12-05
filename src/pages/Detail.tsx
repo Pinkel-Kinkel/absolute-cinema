@@ -1104,8 +1104,8 @@ function Episodes({
                     >
                       <IconCheck />
                     </button>
+                    <DownloadButton compact disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster }} />
                   </div>
-                  <DownloadButton disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster }} />
                   {ep.overview && !hasCjk(ep.overview) ? <div className="dp-ep-over" dir="auto">{ep.overview}</div> : null}
                 </div>
               );
@@ -1160,7 +1160,7 @@ function Episodes({
                     <div className="ep-title" dir="auto">{(ep.title && !hasCjk(ep.title) ? ep.title : cleanCjkText(ep.title, lang)) || `${t('episode')} ${ep.episode}`}</div>
                     {ep.overview && !hasCjk(ep.overview) ? <div className="ep-over" dir="auto">{ep.overview}</div> : null}
                   </div>
-                  <DownloadButton disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster }} />
+                  <DownloadButton compact disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster }} />
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }} className="hide-sm">
                     {ep.released ? <span className="ep-date">{new Date(ep.released).toLocaleDateString(lang === 'he' ? 'he-IL' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' })}</span> : null}
                     <button className={`ep-watched ${p?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}
