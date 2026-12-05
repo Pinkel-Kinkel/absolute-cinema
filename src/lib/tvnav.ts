@@ -92,6 +92,17 @@ function pickHorizontal(dir: 'left' | 'right', a: DOMRect, ca: { x: number; y: n
     const score = along + Math.abs(cb.y - ca.y) * 3;
     if (score < bestScore) { bestScore = score; best = el; }
   }
+  if (best) return best;
+  // into or out of the side rail: the nearest item on that side, whatever its height
+  const inRail = !!document.activeElement?.closest('.tv-rail');
+  for (const { el, r: b } of all) {
+    const cb = center(b);
+    const dx = cb.x - ca.x;
+    if (dir === 'right' ? dx <= 4 : dx >= -4) continue;
+    if (!!el.closest('.tv-rail') === inRail) continue;
+    const score = Math.abs(cb.y - ca.y) + Math.abs(dx) * 0.2 + (b.top < 0 || b.bottom > innerHeight ? 5000 : 0);
+    if (score < bestScore) { bestScore = score; best = el; }
+  }
   return best;
 }
 
@@ -162,17 +173,21 @@ export function startTvNav() {
     if (isTextField(t) && t.dataset.tvLock) { delete t.dataset.tvLock; t.readOnly = false; }
   }, true);
   // a new screen starts on its main action (Play on a title page), like Stremio and Netflix
-  window.addEventListener('hashchange', () => {
+  const focusMain = () => {
     let tries = 0;
     const pick = () => {
       const cur = document.activeElement as HTMLElement | null;
       if (cur && cur !== document.body && cur.offsetParent !== null && !cur.closest('.tv-rail')) return;
-      const target = document.querySelector<HTMLElement>('.detail-actions .btn-primary, .hero .btn-primary, .row-track .card');
+      // Play first; a row's first title only when the screen has no main action (after ~3 s)
+      const target = document.querySelector<HTMLElement>('.detail-actions .btn-primary') || document.querySelector<HTMLElement>('.hero .btn-primary')
+        || (tries >= 12 ? document.querySelector<HTMLElement>('.row-track .card') : null);
       if (target) { target.focus({ preventScroll: true }); return; }
-      if (++tries < 12) window.setTimeout(pick, 250);
+      if (++tries < 40) window.setTimeout(pick, 250);
     };
     window.setTimeout(pick, 300);
-  });
+  };
+  window.addEventListener('hashchange', focusMain);
+  window.setTimeout(focusMain, 1500);
   window.addEventListener('keydown', (e) => {
     const t = e.target as HTMLElement;
     if (isTextField(t) && t.dataset.tvLock && (e.key === 'Enter' || e.key === ' ')) {
