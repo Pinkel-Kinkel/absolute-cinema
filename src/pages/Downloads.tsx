@@ -1,5 +1,6 @@
 ﻿import { useEffect, useState } from 'react';
 import { useT } from '../i18n';
+import './downloads.css';
 import { navigate } from '../router';
 import { supportsDownloads, startDownload, listDownloads, pauseDownload, deleteDownload, restartDownload, getDownloadPlayback, type DownloadItem } from '../lib/downloads';
 
@@ -52,39 +53,46 @@ export function Downloads() {
     finally { setBusy(null); }
   };
   const size = (bytes: number) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(0, bytes / 1024 ** 2).toFixed(0)} MB`;
-  return <section style={{ maxWidth: 1000, margin: 'auto', padding: '32px 20px 100px' }}>
-    <h1>{t('downloads')}</h1>
-    {!supported ? <p>{t('downloadsUnsupported')}</p> : <>
-      <p>{t('downloadSubtitlesHint')}</p>
-      <p>{t('downloadPauseHint')}</p>
-      {error && <p role="alert">{t('downloadError')}</p>}
-      {playback && <div style={{ marginBlock: 24 }}>
-        <button className="btn btn-glass" onClick={() => setPlayback(null)}>{t('back')}</button>
+  return <div className="page-pad dl-page">
+    <h1 className="page-title">{t('downloads')}</h1>
+    {!supported ? <p className="dl-muted">{t('downloadsUnsupported')}</p> : <>
+      {error && <p className="dl-error" role="alert">{t('downloadError')}</p>}
+      {playback && <div className="dl-player">
+        <button className="btn btn-glass btn-sm" onClick={() => setPlayback(null)}>{t('back')}</button>
         <h2 dir="auto">{playback.name}</h2>
-        <video key={playback.url} src={playback.url} controls autoPlay playsInline crossOrigin="anonymous" style={{ width: '100%', maxHeight: '75vh', background: '#000' }} onError={() => setError(true)}>
+        <video key={playback.url} src={playback.url} controls autoPlay playsInline crossOrigin="anonymous" onError={() => setError(true)}>
           {playback.tracks.map((track, i) => <track key={track.lang} kind="subtitles" src={track.url} srcLang={track.lang === 'heb' ? 'he' : 'en'} label={track.lang === 'heb' ? t('hebrew') : t('english')} default={i === 0} />)}
         </video>
       </div>}
-      {!items.length && <p>{t('downloadsEmpty')}</p>}
-      {items.map(item => <article key={item.id} style={{ display: 'flex', gap: 16, paddingBlock: 20, borderBottom: '1px solid #444' }}>
-        {item.posterUrl && <img src={item.posterUrl} alt="" style={{ width: 80, height: 120, objectFit: 'cover', borderRadius: 8 }} />}
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <h2 dir="auto" style={{ fontSize: 20 }}>{item.meta.title}</h2>
-          <p>{item.status === 'completed' ? t('downloadReady') : item.status === 'paused' ? t('downloadPaused') : item.status === 'failed' ? t('downloadFailed') : t('download')} · <span dir="ltr">{size(item.downloadedBytes)}{item.totalBytes > 0 ? ` / ${size(item.totalBytes)}` : ''}</span></p>
-          {item.status === 'downloading' && <progress aria-label={t('download')} max={1} value={item.totalBytes > 0 ? item.progress : undefined} style={{ width: '100%' }} />}
-          {item.status === 'completed' && !item.subtitleLanguages.length && <p>{t('downloadNoSubtitles')}</p>}
-          {item.subtitleLanguages.length > 0 && <p>{t('subtitles')}: {item.subtitleLanguages.map(lang => lang === 'heb' ? t('hebrew') : t('english')).join(' · ')}</p>}
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {item.status === 'completed' && <button className="btn btn-primary" disabled={busy !== null} onClick={() => void action(item, async () => {
-              const media = await getDownloadPlayback(item);
-              setPlayback({ url: media.url, name: item.meta.title, tracks: media.subtitles.map(sub => ({ lang: sub.lang, url: URL.createObjectURL(new Blob([sub.content], { type: 'text/vtt' })) })) });
-            })}>{t('play')}</button>}
-            {item.status === 'downloading' && <button className="btn btn-glass" disabled={busy !== null} onClick={() => void action(item, () => pauseDownload(item.id))}>{t('downloadPause')}</button>}
-            {(item.status === 'paused' || item.status === 'failed') && <button className="btn btn-glass" disabled={busy !== null} onClick={() => void action(item, () => restartDownload(item))}>{t('downloadRestart')}</button>}
-            <button className="btn btn-glass" disabled={busy !== null} onClick={() => void action(item, async () => { if (playback?.name === item.meta.title) setPlayback(null); await deleteDownload(item.id); })}>{item.status === 'completed' ? t('downloadDelete') : t('downloadCancel')}</button>
-          </div>
-        </div>
-      </article>)}
+      {!items.length && <div className="empty dl-empty">
+        <IconDownload />
+        <p>{t('downloadsEmpty')}</p>
+        <a className="btn btn-primary btn-sm" href="#/">{t('home')}</a>
+      </div>}
+      <div className="dl-list">
+        {items.map(item => {
+          const status = item.status === 'completed' ? t('downloadReady') : item.status === 'paused' ? t('downloadPaused') : item.status === 'failed' ? t('downloadFailed') : t('download');
+          return <article key={item.id} className={`dl-item ${item.status}`}>
+            <div className="dl-poster">{item.posterUrl ? <img src={item.posterUrl} alt="" /> : null}</div>
+            <div className="dl-body">
+              <h2 dir="auto">{item.meta.title}</h2>
+              <p className="dl-status">{status} · <span dir="ltr">{size(item.downloadedBytes)}{item.totalBytes > 0 ? ` / ${size(item.totalBytes)}` : ''}</span></p>
+              {item.status === 'downloading' && <div className="dl-bar" role="progressbar" aria-label={t('download')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((item.progress || 0) * 100)}><span style={{ width: `${Math.round((item.progress || 0) * 100)}%` }} /></div>}
+              {item.status === 'completed' && <p className="dl-muted">{item.subtitleLanguages.length ? `${t('subtitles')}: ${item.subtitleLanguages.map(lang => lang === 'heb' ? t('hebrew') : t('english')).join(' · ')}` : t('downloadNoSubtitles')}</p>}
+              <div className="dl-actions">
+                {item.status === 'completed' && <button className="btn btn-primary btn-sm" disabled={busy !== null} onClick={() => void action(item, async () => {
+                  const media = await getDownloadPlayback(item);
+                  setPlayback({ url: media.url, name: item.meta.title, tracks: media.subtitles.map(sub => ({ lang: sub.lang, url: URL.createObjectURL(new Blob([sub.content], { type: 'text/vtt' })) })) });
+                })}>{t('play')}</button>}
+                {item.status === 'downloading' && <button className="btn btn-glass btn-sm" disabled={busy !== null} onClick={() => void action(item, () => pauseDownload(item.id))}>{t('downloadPause')}</button>}
+                {(item.status === 'paused' || item.status === 'failed') && <button className="btn btn-glass btn-sm" disabled={busy !== null} onClick={() => void action(item, () => restartDownload(item))}>{t('downloadRestart')}</button>}
+                <button className="btn btn-glass btn-sm" disabled={busy !== null} onClick={() => void action(item, async () => { if (playback?.name === item.meta.title) setPlayback(null); await deleteDownload(item.id); })}>{item.status === 'completed' ? t('downloadDelete') : t('downloadCancel')}</button>
+              </div>
+            </div>
+          </article>;
+        })}
+      </div>
+      {items.length ? <p className="dl-muted dl-foot">{t('downloadSubtitlesHint')} {t('downloadPauseHint')}</p> : null}
     </>}
-  </section>;
+  </div>;
 }
