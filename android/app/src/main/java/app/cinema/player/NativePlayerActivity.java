@@ -5,10 +5,12 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ResultReceiver;
 import android.view.Gravity;
+import android.view.Display;
 import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -21,6 +23,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.media3.common.C;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.MimeTypes;
@@ -32,6 +35,10 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.ExoPlaybackException;
+import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.DecoderReuseEvaluation;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.PlayerView;
@@ -67,6 +74,12 @@ public class NativePlayerActivity extends AppCompatActivity {
     private boolean resultSent;
     private int subtitleIndex = -1;
     private String error;
+    private String errorCode;
+    private Tracks lastTracks = Tracks.EMPTY;
+    private boolean audioRetryAttempted;
+    private TrackSelectionOverride recoveredAudio;
+    private int originalDisplayModeId;
+    private boolean displayModeChanged;
 
     private final Runnable progress = new Runnable() {
         @Override
@@ -79,6 +92,9 @@ public class NativePlayerActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            originalDisplayModeId = getWindow().getAttributes().preferredDisplayModeId;
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         hideSystemBars();
@@ -103,6 +119,7 @@ public class NativePlayerActivity extends AppCompatActivity {
                 positionMs = savedInstanceState.getLong("positionMs", positionMs);
                 durationMs = savedInstanceState.getLong("durationMs", 0);
                 playWhenReady = savedInstanceState.getBoolean("playWhenReady", true);
+                audioRetryAttempted = savedInstanceState.getBoolean("audioRetryAttempted", false);
             }
             prepareSubtitles();
             createPlayerView();
@@ -193,6 +210,9 @@ public class NativePlayerActivity extends AppCompatActivity {
             DefaultRenderersFactory renderers = new DefaultRenderersFactory(this).setEnableDecoderFallback(true);
             player = new ExoPlayer.Builder(this, renderers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(data))
+                .setLoadControl(new DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(30000, 120000, 2500, 5000)
+                    .setPrioritizeTimeOverSizeThresholds(true).build())
                 .setSeekBackIncrementMs(10000)
                 .setSeekForwardIncrementMs(10000)
                 .build();
@@ -203,9 +223,22 @@ public class NativePlayerActivity extends AppCompatActivity {
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .setPreferredAudioLanguage(request.optString("audioLang", ""))
                 .build());
+            if (recoveredAudio != null) {
+                player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                    .setOverrideForType(recoveredAudio).build());
+            }
+            // Leave Media3's surface frame-rate strategy at its default.
+            player.addAnalyticsListener(new AnalyticsListener() {
+                @Override
+                public void onVideoInputFormatChanged(EventTime eventTime, Format format,
+                        DecoderReuseEvaluation decoderReuseEvaluation) {
+                    matchDisplayFrameRate(format.frameRate);
+                }
+            });
             player.addListener(new Player.Listener() {
                 @Override
                 public void onTracksChanged(Tracks tracks) {
+                    if (!tracks.getGroups().isEmpty()) lastTracks = tracks;
                     selectSubtitle(tracks);
                 }
 
@@ -219,7 +252,9 @@ public class NativePlayerActivity extends AppCompatActivity {
 
                 @Override
                 public void onPlayerError(PlaybackException failure) {
-                    error = "native_playback_error_" + failure.errorCode;
+                    if (retryAudio(failure)) return;
+                    errorCode = failure.getErrorCodeName();
+                    error = "native_playback_error_" + errorCode;
                     finish();
                 }
             });
@@ -239,6 +274,91 @@ public class NativePlayerActivity extends AppCompatActivity {
         } catch (Exception ignored) {
             error = "native_player_initialization_failed";
             finish();
+        }
+    }
+
+    private boolean retryAudio(PlaybackException failure) {
+        if (player == null || audioRetryAttempted || !(failure instanceof ExoPlaybackException)) return false;
+        ExoPlaybackException rendererFailure = (ExoPlaybackException) failure;
+        if (rendererFailure.type != ExoPlaybackException.TYPE_RENDERER) return false;
+        Format failedFormat = rendererFailure.rendererFormat;
+        boolean audio = failedFormat != null && MimeTypes.isAudio(failedFormat.sampleMimeType);
+        if (!audio && rendererFailure.rendererName != null) {
+            audio = rendererFailure.rendererName.contains("Audio");
+        }
+        if (!audio) return false;
+        audioRetryAttempted = true;
+        capturePosition();
+        for (Tracks.Group group : lastTracks.getGroups()) {
+            if (group.getType() != C.TRACK_TYPE_AUDIO) continue;
+            for (int i = 0; i < group.length; i++) {
+                if (group.isTrackSelected(i) || !group.isTrackSupported(i)
+                        || group.getTrackFormat(i).equals(failedFormat)) continue;
+                try {
+                    recoveredAudio = new TrackSelectionOverride(group.getMediaTrackGroup(), i);
+                    player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                        .setOverrideForType(recoveredAudio).build());
+                    player.seekTo(positionMs);
+                    player.prepare();
+                    player.setPlayWhenReady(playWhenReady);
+                    return true;
+                } catch (RuntimeException ignored) {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void matchDisplayFrameRate(float fps) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || isFinishing()
+                || fps <= 0 || Float.isNaN(fps) || Float.isInfinite(fps)) return;
+        try {
+            Display display = getWindowManager().getDefaultDisplay();
+            if (display == null) return;
+            Display.Mode current = display.getMode();
+            if (isFrameRateMultiple(current.getRefreshRate(), fps)) return;
+            Display.Mode best = null;
+            Display.Mode cadenceFallback = null;
+            for (Display.Mode mode : display.getSupportedModes()) {
+                if (mode.getPhysicalWidth() != current.getPhysicalWidth()
+                        || mode.getPhysicalHeight() != current.getPhysicalHeight()) continue;
+                if (isFrameRateMultiple(mode.getRefreshRate(), fps)) {
+                    if (best == null || mode.getRefreshRate() < best.getRefreshRate()) best = mode;
+                } else if (Math.abs(fps - 24000f / 1001f) < 0.005f
+                        && Math.abs(mode.getRefreshRate() - 60000f / 1001f) < 0.01f) {
+                    // Requested 59.94 fallback uses 3:2 cadence, not an integer multiple.
+                    cadenceFallback = mode;
+                }
+            }
+            if (best == null) best = cadenceFallback;
+            if (best == null || best.getModeId() == current.getModeId()) return;
+            WindowManager.LayoutParams attributes = getWindow().getAttributes();
+            if (attributes.preferredDisplayModeId == best.getModeId()) return;
+            attributes.preferredDisplayModeId = best.getModeId();
+            getWindow().setAttributes(attributes);
+            displayModeChanged = true;
+        } catch (RuntimeException ignored) {
+            // Some TV firmware refuses a mode change. Continue in the current mode.
+        }
+    }
+
+    private static boolean isFrameRateMultiple(float refreshRate, float fps) {
+        int multiple = Math.round(refreshRate / fps);
+        // Compare the implied fps so fractional and integer rates remain distinct.
+        return multiple >= 1 && Math.abs(refreshRate / multiple - fps) < 0.005f;
+    }
+
+    private void restoreDisplayMode() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || !displayModeChanged) return;
+        try {
+            WindowManager.LayoutParams attributes = getWindow().getAttributes();
+            attributes.preferredDisplayModeId = originalDisplayModeId;
+            getWindow().setAttributes(attributes);
+            displayModeChanged = false;
+        } catch (RuntimeException ignored) {
+            // Destroying this window also removes its mode preference.
         }
     }
 
@@ -311,8 +431,10 @@ public class NativePlayerActivity extends AppCompatActivity {
                 .putExtra("durationMs", durationMs)
                 .putExtra("ended", ended);
             if (error != null) result.putExtra("error", error);
+            if (errorCode != null) result.putExtra("errorCode", errorCode);
             setResult(RESULT_OK, result);
         }
+        restoreDisplayMode();
         super.finish();
     }
 
@@ -322,6 +444,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         state.putLong("positionMs", positionMs);
         state.putLong("durationMs", durationMs);
         state.putBoolean("playWhenReady", playWhenReady);
+        state.putBoolean("audioRetryAttempted", audioRetryAttempted);
         super.onSaveInstanceState(state);
     }
 
@@ -334,6 +457,7 @@ public class NativePlayerActivity extends AppCompatActivity {
             player.release();
             player = null;
         }
+        restoreDisplayMode();
         super.onStop();
     }
 

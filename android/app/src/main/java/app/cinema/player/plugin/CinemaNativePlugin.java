@@ -196,7 +196,14 @@ public class CinemaNativePlugin extends Plugin {
             return;
         }
         if (data.hasExtra("error")) {
-            call.reject(data.getStringExtra("error"));
+            String message = data.getStringExtra("error");
+            String code = data.getStringExtra("errorCode");
+            if (code == null) code = message;
+            JSObject details = new JSObject();
+            details.put("positionMs", data.getLongExtra("positionMs", 0L));
+            details.put("durationMs", data.getLongExtra("durationMs", 0L));
+            details.put("code", code);
+            call.reject(message, code, details);
             return;
         }
         JSObject out = new JSObject();

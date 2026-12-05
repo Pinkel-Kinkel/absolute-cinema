@@ -51,6 +51,47 @@ function unlockField(el: HTMLInputElement | HTMLTextAreaElement) {
 
 function center(r: DOMRect) { return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
 
+// Like Stremio: up / down go to the next row and keep the same column (remembered across short rows),
+// left / right stay in the row.
+let stickyX: number | null = null;
+
+function pickVertical(dir: 'up' | 'down', a: DOMRect, ca: { x: number; y: number }, all: { el: HTMLElement; r: DOMRect }[]): HTMLElement | null {
+  const gapOf = (b: DOMRect) => (dir === 'down' ? b.top - a.bottom : a.top - b.bottom);
+  // only items fully past this one (an item beside it, e.g. the side rail, is not the next row)
+  const inRail = !!document.activeElement?.closest('.tv-rail');
+  const ahead = all.filter(({ el, r: b }) => !!el.closest('.tv-rail') === inRail && (dir === 'down' ? b.top >= a.bottom - 8 : b.bottom <= a.top + 8));
+  if (!ahead.length) return null;
+  const nearest = Math.min(...ahead.map(({ r }) => Math.max(0, gapOf(r))));
+  // the next line: everything starting within a short distance of the nearest item
+  const line = ahead.filter(({ r }) => Math.max(0, gapOf(r)) <= nearest + 40);
+  const x = stickyX ?? ca.x;
+  let best: HTMLElement | null = null, bestD = Infinity;
+  for (const { el, r } of line) {
+    const d = r.left <= x && x <= r.right ? 0 : Math.min(Math.abs(r.left - x), Math.abs(r.right - x));
+    if (d < bestD) { bestD = d; best = el; }
+  }
+  stickyX = x;
+  return best;
+}
+
+function pickHorizontal(dir: 'left' | 'right', a: DOMRect, ca: { x: number; y: number }, all: { el: HTMLElement; r: DOMRect }[]): HTMLElement | null {
+  let best: HTMLElement | null = null, bestScore = Infinity;
+  for (const { el, r: b } of all) {
+    const cb = center(b);
+    const dx = cb.x - ca.x;
+    if (dir === 'right' ? (b.left < a.right - 4 && dx <= 4) : (b.right > a.left + 4 && dx >= -4)) continue;
+    const along = Math.abs(dx);
+    // same row first: items overlapping this one vertically
+    const overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+    const sameRow = overlap > Math.min(a.height, b.height) * 0.4;
+    // the end of a row is the end: never jump to another row sideways
+    if (!sameRow) continue;
+    const score = along + Math.abs(cb.y - ca.y) * 3;
+    if (score < bestScore) { bestScore = score; best = el; }
+  }
+  return best;
+}
+
 export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNode = document): boolean {
   const cur = document.activeElement as HTMLElement | null;
   // only items within about two screens of here are candidates (measured once each)
@@ -58,6 +99,7 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNo
   const all: { el: HTMLElement; r: DOMRect }[] = [];
   for (const el of scope.querySelectorAll<HTMLElement>(FOCUSABLE)) {
     if (el === cur || el.tabIndex < 0) continue;
+    if (el.tagName === 'BUTTON' && el.closest('.wcard, .card')) continue;
     const r = el.getBoundingClientRect();
     if (r.bottom < -margin || r.top > innerHeight + margin) continue;
     if (visible(el, r)) all.push({ el, r });
@@ -70,22 +112,8 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNo
   }
   const a = cur.getBoundingClientRect();
   const ca = center(a);
-  let best: HTMLElement | null = null;
-  let bestScore = Infinity;
-  for (const { el, r: b } of all) {
-    const cb = center(b);
-    const dx = cb.x - ca.x;
-    const dy = cb.y - ca.y;
-    let along: number, across: number;
-    if (dir === 'right') { if (b.left < a.right - 4 && dx <= 4) continue; along = dx; across = Math.abs(dy); }
-    else if (dir === 'left') { if (b.right > a.left + 4 && dx >= -4) continue; along = -dx; across = Math.abs(dy); }
-    else if (dir === 'down') { if (b.top < a.bottom - 4 && dy <= 4) continue; along = dy; across = Math.abs(dx); }
-    else { if (b.bottom > a.top + 4 && dy >= -4) continue; along = -dy; across = Math.abs(dx); }
-    if (along <= 0) continue;
-    // stay in the same row / column when possible
-    const score = along + across * (dir === 'left' || dir === 'right' ? 3 : 1.2);
-    if (score < bestScore) { bestScore = score; best = el; }
-  }
+  const best = dir === 'up' || dir === 'down' ? pickVertical(dir, a, ca, all) : pickHorizontal(dir, a, ca, all);
+  if (dir === 'left' || dir === 'right') stickyX = null;
   if (!best) return false;
   focusItem(best);
   // instant scrolling: smooth scrolling on a TV piles up frames and feels laggy
@@ -113,7 +141,14 @@ export function startTvNav() {
     return;
   }
   document.documentElement.classList.add('tv');
+  // APK 1.6+: lay the page out 1600 px wide through the viewport (no CSS zoom needed). Older APKs
+  // ignore it and keep innerWidth small, so fitTvScreen still zooms there.
+  if (window.innerWidth < 1500) {
+    const meta = document.querySelector('meta[name="viewport"]');
+    meta?.setAttribute('content', 'width=1600, viewport-fit=cover');
+  }
   fitTvScreen();
+  window.setTimeout(fitTvScreen, 300);
   window.addEventListener('resize', fitTvScreen);
   // a locked field gets its own state back when the remote leaves it
   document.addEventListener('focusout', (e) => {

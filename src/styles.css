@@ -1912,3 +1912,15 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 .tv-search-bar .nav-search-wrap { max-width: 760px; }
 /* the player covers the whole screen, rail included */
 :root.tv .player { z-index: 200; }
+/* TV: flat and quiet like Stremio — no pills, glows or glass; one clear white focus everywhere */
+:root.tv .hero { min-height: 0; height: 58vh; }
+:root.tv .hero-dots, :root.tv .hero-edge { display: none !important; }
+:root.tv .hero-meta .chip { background: none; border: 0; padding: 0; color: rgba(255, 255, 255, .7); font-weight: 500; }
+:root.tv .hero-meta .chip + .chip::before { content: '·'; margin-inline-end: 8px; color: rgba(255, 255, 255, .4); }
+:root.tv .hero-desc { -webkit-line-clamp: 2; display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; max-width: 46ch; }
+:root.tv .hero-actions .btn { box-shadow: none; border: 0; background: rgba(255, 255, 255, .12); color: #fff; }
+:root.tv .hero-actions .btn-primary { background: rgba(255, 255, 255, .9); color: #000; }
+:root.tv .hero-actions .btn:focus { outline: none; background: #fff; color: #000; transform: scale(1.06); }
+:root.tv .card:focus .card-inner { transform: scale(1.06); box-shadow: 0 0 0 3px #fff; }
+:root.tv .card .card-inner { box-shadow: none; }
+:root.tv .row-title, :root.tv .row h2 { font-size: 20px; font-weight: 700; letter-spacing: 0; }

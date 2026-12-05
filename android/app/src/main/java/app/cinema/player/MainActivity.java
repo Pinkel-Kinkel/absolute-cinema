@@ -34,6 +34,10 @@ public class MainActivity extends BridgeActivity {
         web.setBackgroundColor(Color.BLACK);
         // no yellow system focus frame on TV remotes: the app draws its own focus ring
         if (android.os.Build.VERSION.SDK_INT >= 26) web.setDefaultFocusHighlightEnabled(false);
+        // the page may ask for a wider layout (TV: <meta viewport width=1600>) instead of CSS zoom,
+        // which old TV web views draw slowly and which leaves video small in a corner
+        web.getSettings().setUseWideViewPort(true);
+        web.getSettings().setLoadWithOverviewMode(true);
         // The phone's back button/gesture goes back inside the app (closes an open panel first, then the
         // previous screen) and only leaves the app from the first screen, like any normal Android app.
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
