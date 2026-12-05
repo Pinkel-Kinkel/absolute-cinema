@@ -33,3 +33,11 @@ export function parseRoute(path: string) {
 export const titleHref = (type: string, id: string) => `/title/${type}/${encodeURIComponent(id)}`;
 export const watchHref = (type: string, id: string, videoId: string, extra = '') =>
   `/watch/${type}/${encodeURIComponent(id)}/${encodeURIComponent(videoId)}${extra}`;
+
+/**
+ * The Android back button/gesture asks here first (MainActivity). Open panels listen for 'ac-back' and
+ * call preventDefault() to close themselves; returning true means handled, false lets Android go back.
+ */
+if (typeof window !== 'undefined') {
+  (window as any).__acBack = () => !window.dispatchEvent(new CustomEvent('ac-back', { cancelable: true }));
+}

@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -30,6 +31,22 @@ public class MainActivity extends BridgeActivity {
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView()).setAppearanceLightStatusBars(false);
         WebView web = getBridge().getWebView();
+        // The phone's back button/gesture goes back inside the app (closes an open panel first, then the
+        // previous screen) and only leaves the app from the first screen, like any normal Android app.
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView w = getBridge() != null ? getBridge().getWebView() : null;
+                if (w == null) { moveTaskToBack(true); return; }
+                // in-app screens are #hash routes: go back through them; from Home, leave the app
+                w.evaluateJavascript("(function(){try{if(window.__acBack&&window.__acBack())return true;"
+                    + "var h=location.hash||'#/';if(h==='#/'||h==='#'||h==='')return false;"
+                    + "var before=location.href;history.back();"
+                    + "setTimeout(function(){if(location.href===before)location.hash='#/';},250);return true;}catch(e){return false;}})()", (handled) -> {
+                    if (!"true".equals(handled)) moveTaskToBack(true);
+                });
+            }
+        });
         ViewCompat.setOnApplyWindowInsetsListener(web, (v, insets) -> {
             Insets b = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             float d = getResources().getDisplayMetrics().density;

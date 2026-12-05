@@ -323,9 +323,13 @@ export function NotificationsBell() {
         btnRef.current?.focus();
       }
     };
+    // the phone's back gesture closes the board instead of leaving the screen
+    const onBack = (e: Event) => { e.preventDefault(); setOpen(false); };
     document.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('ac-back', onBack);
     return () => {
+      window.removeEventListener('ac-back', onBack);
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };

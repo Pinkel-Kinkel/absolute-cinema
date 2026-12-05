@@ -5,7 +5,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { useT } from '../i18n';
 
 /** Raise this (and publish a new APK + public/native-version.json) only when the web app needs new native code. */
-export const MIN_NATIVE_VERSION = 3;
+export const MIN_NATIVE_VERSION = 4; // 4: the phone's back gesture goes back inside the app
 
 interface NativeInfo { versionCode: number }
 const CinemaNative = registerPlugin<{
