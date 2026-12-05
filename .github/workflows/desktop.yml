@@ -67,5 +67,5 @@ jobs:
         shell: pwsh
         run: |
           gh release view desktop 2>$null
-          if ($LASTEXITCODE -ne 0) { gh release create desktop --title "Absolute Cinema for Windows" --notes "Download AbsoluteCinema-Windows.zip, extract it, and run AbsoluteCinema.exe. Updates to the app arrive by themselves." }
+          if ($LASTEXITCODE -ne 0) { gh release create desktop --latest=false --title "Absolute Cinema for Windows" --notes "Download AbsoluteCinema-Windows.zip, extract it, and run AbsoluteCinema.exe. Updates to the app arrive by themselves." }
           gh release upload desktop AbsoluteCinema-Windows.zip --clobber
