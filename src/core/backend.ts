@@ -1,7 +1,7 @@
 // Everything the app needs from outside, written once. It runs in three places:
 // the computer's server (Node), inside the Android app (native HTTP, no CORS), and for iPhone
 // behind a small online proxy. Only the `fetch` and the storage differ.
-import { subtitleCues, osHashFromBuffers } from './subtitles.ts';
+import { subtitleCues, osHashFromBuffers, fixHebrewPunctuation } from './subtitles.ts';
 import { gunzipSync } from 'fflate';
 
 export interface Resp {
@@ -254,7 +254,9 @@ export function createBackend(ctx: Ctx) {
   async function person(q: URLSearchParams): Promise<Out> {
     const name = (q.get('name') || '').trim().slice(0, 100);
     if (!name) return json({ error: 'no name' }, 400);
-    const key = 'person|' + name;
+    const savedLang = q.has('lang') ? null : (await ctx.load('state').catch(() => null))?.settings?.lang;
+    const displayLang = (q.get('lang') || savedLang) === 'en' ? 'en' : 'he';
+    const key = 'person|' + displayLang + '|' + name;
     const h = hit(key);
     if (h) return h;
     try {
@@ -271,7 +273,7 @@ export function createBackend(ctx: Ctx) {
         id: pid,
         he: p.labels?.he?.value || null,
         en: p.labels?.en?.value || p.labels?.mul?.value || name,
-        description: p.descriptions?.he?.value || p.descriptions?.en?.value || null,
+        description: (displayLang === 'he' ? p.descriptions?.he?.value : null) || p.descriptions?.en?.value || null,
         photo: photoFile ? `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(photoFile)}?width=400` : null,
       };
       const roles = new Map<string, string[]>();
@@ -1014,61 +1016,57 @@ export function createBackend(ctx: Ctx) {
   async function googleTranslateBatchServer(texts: string[], from: string, to: string): Promise<string[]> {
     const sl = subTrGoogleLang(from);
     const tl = subTrGoogleLang(to || 'he');
+    // Keep this preparation in step with autoTranslateCore. The packaged server
+    // ships core/ only, so importing the browser lib would break desktop startup.
     const out = [...texts];
-    const jobs: Array<{ idx: number; prepared: string }> = [];
-    for (let i = 0; i < texts.length; i++) {
-      const stripped = texts[i].replace(/<\/?[ibu]>/gi, '').trim();
-      if (!/\p{L}/u.test(stripped)) continue;
-      jobs.push({ idx: i, prepared: stripped });
-    }
-    const splitSentinels = (txt: string, prefix: string, count: number): string[] | null => {
-      if (count === 1) return [txt.trim()];
-      const re = new RegExp(`\\s*${prefix}(\\d{3})\\s*`, 'g');
-      const marks: Array<{ idx: number; start: number; end: number }> = [];
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(txt))) marks.push({ idx: Number(m[1]), start: m.index, end: m.index + m[0].length });
-      if (marks.length !== count - 1) return null;
-      for (let i = 0; i < marks.length; i++) if (marks[i].idx !== i + 1) return null;
-      const parts: string[] = [];
-      let pos = 0;
-      for (const mk of marks) { parts.push(txt.slice(pos, mk.start).trim()); pos = mk.end; }
-      parts.push(txt.slice(pos).trim());
-      return parts;
+    const jobs = texts.flatMap((text, idx) => {
+      const stripped = text.replace(/<\/?[ibu]>/gi, '').trim();
+      if (!/\p{L}/u.test(stripped)) return [];
+      const lines = stripped.split(/\r?\n/);
+      const dialogue = lines.filter(line => /^\s*[-–—]\s*\S/.test(line)).length >= 2;
+      return [{ idx, prepared: dialogue ? lines.join('\n') : lines.join(' ') }];
+    });
+    const apply = (idx: number, translated: string) => {
+      if (!translated.trim()) return;
+      // The player restores the complete cue style; preserve outer styling here too.
+      const outer = /^(<([ibu])>)([\s\S]*)(<\/\2>)$/i.exec(texts[idx].trim());
+      let value = translated.trim();
+      if (outer && !value.startsWith(outer[1])) value = outer[1] + value + outer[4];
+      out[idx] = fixHebrewPunctuation([{ s: 0, e: 1, t: value }])[0].t;
     };
     const runSlice = async (slice: typeof jobs): Promise<void> => {
       if (!slice.length) return;
       if (slice.length === 1) {
-        const t = await googleTranslateSingle(slice[0].prepared, sl, tl);
-        if (t) out[slice[0].idx] = t;
+        apply(slice[0].idx, await googleTranslateSingle(slice[0].prepared, sl, tl));
         return;
       }
-      const combined = slice.map((x) => x.prepared).join('\n');
-      let prefix = '907';
-      for (let b = 907; b < 999; b++) if (!combined.includes(`${b}0`)) { prefix = String(b); break; }
-      const joined = slice.map((x, i) => (i === 0 ? x.prepared : `\n\n${prefix}${String(i).padStart(3, '0')}\n\n${x.prepared}`)).join('');
+      const combined = slice.map(x => x.prepared).join('\n');
+      let prefix = '99173';
+      for (let b = 907; b < 999; b++) if (!combined.includes(String(b) + '0')) { prefix = String(b); break; }
+      const joined = slice.map((x, i) => i === 0 ? x.prepared : '\n\n' + prefix + String(i).padStart(3, '0') + '\n\n' + x.prepared).join('');
       const translated = await googleTranslateSingle(joined, sl, tl);
-      const parts = splitSentinels(translated, prefix, slice.length);
-      if (parts && parts.length === slice.length && parts.every(Boolean)) {
-        for (let i = 0; i < slice.length; i++) out[slice[i].idx] = parts[i];
-        return;
+      const re = new RegExp('\\s*' + prefix + '(\\d{3})\\s*', 'g');
+      const marks = Array.from(translated.matchAll(re));
+      if (marks.length === slice.length - 1 && marks.every((m, i) => Number(m[1]) === i + 1)) {
+        let pos = 0;
+        const parts = marks.map(m => { const part = translated.slice(pos, m.index).trim(); pos = m.index! + m[0].length; return part; });
+        parts.push(translated.slice(pos).trim());
+        if (parts.every(Boolean)) { parts.forEach((part, i) => apply(slice[i].idx, part)); return; }
       }
       const mid = Math.floor(slice.length / 2);
       await runSlice(slice.slice(0, mid));
       await runSlice(slice.slice(mid));
     };
-    let cur: typeof jobs = [];
-    let curLen = 0;
+    let chunk: typeof jobs = [];
+    let length = 0;
     for (const job of jobs) {
-      const addLen = job.prepared.length + 14;
-      if (cur.length && (cur.length >= 18 || curLen + addLen > 1100)) {
-        await runSlice(cur);
-        cur = [];
-        curLen = 0;
+      const extra = job.prepared.length + 14;
+      if (chunk.length && (chunk.length >= 18 || length + extra > 1100)) {
+        await runSlice(chunk); chunk = []; length = 0;
       }
-      cur.push(job);
-      curLen += addLen;
+      chunk.push(job); length += extra;
     }
-    if (cur.length) await runSlice(cur);
+    await runSlice(chunk);
     return out;
   }
 
@@ -1243,7 +1241,7 @@ export function createBackend(ctx: Ctx) {
                 missingIdx.forEach((idx, k) => { if (sub[k]) filled[idx] = sub[k]; });
               } catch { /* keep source for missing lines */ }
             }
-            return json({ texts: filled, engine: 'gemini' });
+            return json({ texts: filled, engine: missingIdx.length ? 'google' : 'gemini' });
           }
           geminiStatus = gRes.status;
         }

@@ -24,7 +24,7 @@ const {
   selectDisplayLogo,
 } = await import('../src/api/tmdb.ts');
 
-test('pickLogo: Hebrew logo first, then English/textless, never another script', () => {
+test('pickLogo: official TMDB logos only (Hebrew in he, English in en, else plain text)', () => {
   // Exact TMDB /tv/291507 ("The Body" 2026) logo payload shape: en appears before he
   const theBodyLogos = [
     { iso_639_1: 'en', file_path: '/c7PCh5wDlXODksBXElQHiotV9M5.png' },
@@ -39,14 +39,17 @@ test('pickLogo: Hebrew logo first, then English/textless, never another script',
     'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/c7PCh5wDlXODksBXElQHiotV9M5.png',
   );
 
-  // No Hebrew logo -> the English one in Hebrew mode too; never a Japanese one
+  // No Hebrew logo -> undefined in Hebrew mode (render clean plain-text Hebrew title, never English/textless/CJK)
   const enOnly = [
     { iso_639_1: 'en', file_path: '/eng.png' },
     { iso_639_1: null, file_path: '/nolang.png' },
   ];
-  assert.equal(pickLogo(enOnly, 'he'), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/eng.png');
+  assert.equal(pickLogo(enOnly, 'he'), undefined);
   assert.equal(pickLogo([{ iso_639_1: 'ja', file_path: '/ja.png' }], 'he'), undefined);
   assert.equal(pickLogo(enOnly, 'en'), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/eng.png');
+  // In English mode only official 'en' logos are used (no untagged/foreign logos)
+  assert.equal(pickLogo([{ iso_639_1: null, file_path: '/nolang.png' }], 'en'), undefined);
+  assert.equal(pickLogo([{ iso_639_1: 'ja', file_path: '/ja.png' }], 'en'), undefined);
 
   // Legacy 'iw' Hebrew code and PNG-over-SVG preference
   assert.equal(
@@ -121,21 +124,26 @@ test('pickFindResult: picks real 2026 series over empty stub movie for tt8014982
   assert.equal(pickFindResult(bothReal, 'series')?.type, 'series');
 });
 
-test('selectDisplayLogo: the Hebrew logo when there is one, otherwise the official English logo (as Stremio shows)', () => {
+test('selectDisplayLogo: official TMDB logos only (Hebrew in he, English in en), never metahub/generated', () => {
   const heTmdbLogo = 'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/zU1dbNF4fZTDWDvFlAnokTz1vva.png';
   const metahubLogo = 'https://images.metahub.space/logo/medium/tt8014982/img';
   const addonEnTmdbLogo = 'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/c7PCh5wDlXODksBXElQHiotV9M5.png';
+  const unverifiedTmdbLogo = 'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/addon-unverified.png';
 
   assert.equal(isTmdbImageUrl(heTmdbLogo), true);
   assert.equal(isTmdbImageUrl('https://image.tmdb.org/t/p/w500/abc.png'), true);
   assert.equal(isTmdbImageUrl(metahubLogo), false);
 
-  // The TMDB logo (Hebrew when TMDB has one) wins over the addon's logo
+  // Verified Hebrew TMDB logo wins in Hebrew mode
   assert.equal(selectDisplayLogo({ lang: 'he', hasTmdbKey: true, metaLogo: heTmdbLogo, itemLogo: metahubLogo }), heTmdbLogo);
-  // No TMDB logo yet / none at all -> the addon's official logo
-  assert.equal(selectDisplayLogo({ lang: 'he', hasTmdbKey: true, metaLogo: undefined, itemLogo: metahubLogo }), metahubLogo);
-  assert.equal(selectDisplayLogo({ lang: 'he', hasTmdbKey: false, metaLogo: undefined, itemLogo: addonEnTmdbLogo }), addonEnTmdbLogo);
+  // Metahub/addon/English logos are NEVER shown in Hebrew mode -> undefined (plain text)
+  assert.equal(selectDisplayLogo({ lang: 'he', hasTmdbKey: true, metaLogo: undefined, itemLogo: metahubLogo }), undefined);
+  assert.equal(selectDisplayLogo({ lang: 'he', hasTmdbKey: true, metaLogo: addonEnTmdbLogo, itemLogo: metahubLogo }), undefined);
+  assert.equal(selectDisplayLogo({ lang: 'he', hasTmdbKey: false, metaLogo: undefined, itemLogo: unverifiedTmdbLogo }), undefined);
   // A logo that failed to load is skipped
   assert.equal(selectDisplayLogo({ lang: 'he', hasTmdbKey: true, metaLogo: heTmdbLogo, failed: { [heTmdbLogo]: true } }), undefined);
+  // In English mode: official English TMDB logo is allowed; metahub and Hebrew logos are rejected
   assert.equal(selectDisplayLogo({ lang: 'en', hasTmdbKey: true, metaLogo: addonEnTmdbLogo, itemLogo: metahubLogo }), addonEnTmdbLogo);
+  assert.equal(selectDisplayLogo({ lang: 'en', hasTmdbKey: true, metaLogo: undefined, itemLogo: metahubLogo }), undefined);
+  assert.equal(selectDisplayLogo({ lang: 'en', hasTmdbKey: true, metaLogo: heTmdbLogo, itemLogo: metahubLogo }), undefined);
 });

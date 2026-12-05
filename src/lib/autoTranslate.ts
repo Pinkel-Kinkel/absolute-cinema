@@ -232,6 +232,7 @@ export function createDirectGeminiBatchTranslator(
             prevContext: undefined,
             nextContext: undefined,
           });
+          input.reportEngine?.('google');
           missing.forEach((idx, k) => { if (filled[k]) out[idx] = filled[k]; });
         } catch { /* keep source text for rare missing cue */ }
       }
@@ -270,6 +271,7 @@ function createServerBatchTranslator(apiKey: string): BatchTranslator {
     if (!Array.isArray(j?.texts) || j.texts.length !== input.texts.length) {
       throw new Error('translate-subs bad response');
     }
+    if (j.engine === 'google' || j.engine === 'gemini') input.reportEngine?.(j.engine);
     return j.texts;
   };
 }
@@ -400,6 +402,8 @@ export function useAutoTranslate(input: UseAutoTranslateInput): UseAutoTranslate
     error: null,
   });
 
+  const titleRef = useRef(title);
+  titleRef.current = title;
   const priorityRef = useRef({ priorityTime, getPriorityTime });
   priorityRef.current = { priorityTime, getPriorityTime };
 
@@ -443,11 +447,10 @@ export function useAutoTranslate(input: UseAutoTranslateInput): UseAutoTranslate
     translateCues(sourceCues, {
       from,
       to,
-      title,
+      title: titleRef.current,
       titleId,
       release,
       sourceTrackId,
-      cacheKey,
       geminiKey,
       priorityTime: priorityRef.current.priorityTime,
       getPriorityTime: () => priorityRef.current.getPriorityTime?.() ?? priorityRef.current.priorityTime,
@@ -486,7 +489,7 @@ export function useAutoTranslate(input: UseAutoTranslateInput): UseAutoTranslate
     });
 
     return () => { ctrl.abort(); };
-  }, [enabled, cacheKey, from, to, title, titleId, release, sourceTrackId, geminiKey, nonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enabled, cacheKey, from, to, titleId, release, sourceTrackId, geminiKey, nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return { ...state, retry };
 }

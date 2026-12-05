@@ -110,7 +110,7 @@ function acceptableAudioLangs(opts: { originalLang?: string; anime?: boolean }):
  * zero audio streams, no audio track in the original language / English (Japanese for anime; Hebrew is fine too),
  * picture under 480p, length more than 25% away from expected runtime,
  * or anime with neither embedded text English subtitles nor addon English subtitles.
- * Tracks with an unknown language never fail the audio language check.
+ * Unknown-only tracks remain eligible; unknown secondary tracks do not excuse a known foreign default.
  */
 export function judgeProbe(p: ProbeLike, opts: JudgeProbeOpts): BadCopy | null {
   if (Array.isArray(p.audio) && p.audio.length === 0) return 'audio';
@@ -119,7 +119,11 @@ export function judgeProbe(p: ProbeLike, opts: JudgeProbeOpts): BadCopy | null {
   const nonComm = raw.filter((a) => !isCommentaryAudio({ commentary: a.commentary, label: a.title }));
   const tracks = nonComm.length ? nonComm : raw;
   const langs = tracks.map((a) => audioLangCode(a.lang, a.title));
-  if (tracks.length && langs.every(Boolean) && !langs.some((l) => ok.has(l!))) return 'audio';
+  const known = langs.filter((l): l is string => !!l);
+  const defaultTrack = tracks.find((a) => a.default) || tracks[0];
+  const defaultLang = defaultTrack && audioLangCode(defaultTrack.lang, defaultTrack.title);
+  if (known.length && !known.some((l) => ok.has(l))
+    && (known.length === tracks.length || (defaultLang && !ok.has(defaultLang)))) return 'audio';
   const h = p.video?.height;
   if (h && h > 0 && h < 480) return 'resolution';
   const dur = p.duration;
@@ -315,11 +319,14 @@ export function nextBetter(
   ranked: StreamInfo[],
   failedUrls: string[],
   bad: string[],
-  opts?: { preferEngSubs?: boolean; preferCompatibleAudio?: boolean },
+  opts?: { preferEngSubs?: boolean; preferCompatibleAudio?: boolean; preferCached?: boolean },
 ): StreamInfo | null {
   const curKey = streamKey(current);
-  const pool = ranked.filter((s) => s.url && s.url !== current.url && !failedUrls.includes(s.url)
-    && streamKey(s) !== curKey && !bad.includes(streamKey(s)));
+  const failedKeys = new Set(ranked.filter((s) => !!s.url && failedUrls.includes(s.url)).map(streamKey));
+  let pool = ranked.filter((s) => s.url && s.url !== current.url && !failedUrls.includes(s.url)
+    && streamKey(s) !== curKey && !failedKeys.has(streamKey(s)) && !bad.includes(streamKey(s))
+    && !isDisqualifiedCopy(s) && !isDebridPlaceholderUrl(s.url));
+  if (opts?.preferCached && pool.some(isRdCached)) pool = pool.filter(isRdCached);
   if (!pool.length) return null;
   if (opts?.preferEngSubs) {
     const subbed = pool.find((s) => likelyHasEnglishSubs(s));
@@ -398,7 +405,7 @@ function isDisqualifiedCopy(s: StreamInfo): boolean {
 
 /**
  * Picks up to `max` (default 3) top non-HLS streams to probe in parallel before playback on PC:
- * always includes the top ranked copy, plus the best H.264-likely same-or-higher-resolution alternatives
+ * always includes the top ranked copy, plus H.264-likely alternatives (1080p is allowed for hard 4K)
  * so an HEVC/10-bit/AV1 top choice is replaced by a smooth H.264 copy before the first frame.
  */
 export function pickProbeCandidates(
@@ -418,12 +425,13 @@ export function pickProbeCandidates(
   const seenKeys = new Set<string>([streamKey(first)]);
   const firstCached = isRdCached(first);
   const minQ = first.quality || 0;
+  const smoothFloor = minQ >= 2160 && isLikelyHardVideo(first) ? 1080 : minQ;
 
   const rest = eligible.slice(1).filter((s) => {
     if (s.isHls || !s.url || seenUrls.has(s.url) || seenKeys.has(streamKey(s))) return false;
     if (isDisqualifiedCopy(s)) return false;
     if (firstCached && isUncachedRd(s)) return false;
-    if (minQ > 0 && s.quality > 0 && s.quality < minQ) return false;
+    if (smoothFloor > 0 && s.quality > 0 && s.quality < smoothFloor) return false;
     return true;
   });
 
@@ -446,6 +454,7 @@ export function pickProbeCandidates(
 
   for (const s of ordered) {
     if (chosen.length >= max) break;
+    if (seenUrls.has(s.url!) || seenKeys.has(streamKey(s))) continue;
     seenUrls.add(s.url!);
     seenKeys.add(streamKey(s));
     chosen.push(s);
@@ -467,7 +476,7 @@ export interface ChosenProbedCandidate {
 
 /**
  * Feeds parallel /api/probe results (video.codec, video.pix_fmt, audio, duration, placeholder) back into stream selection:
- * prefers a playable smooth H.264 8-bit copy at the same or higher resolution over an HEVC/AV1/10-bit copy,
+ * prefers a playable smooth H.264 8-bit copy (1080p minimum for a hard 4K top choice),
  * and falls back to the best playable copy only when no good H.264 copy exists.
  */
 export function chooseBestProbedCandidate(
@@ -495,8 +504,9 @@ export function chooseBestProbedCandidate(
     return { ...c, idx, playable, smooth, placeholder, effQ };
   });
 
+  const smoothFloor = minQ >= 2160 && isHardVideoProbe(first.probe?.video, first.stream) ? 1080 : minQ;
   const validSmoothSameOrHigher = evals.filter((e) =>
-    e.smooth && !isDisqualifiedCopy(e.stream) && (minQ <= 0 || e.effQ >= minQ));
+    e.smooth && !isDisqualifiedCopy(e.stream) && (smoothFloor <= 0 || e.effQ >= smoothFloor));
   if (validSmoothSameOrHigher.length) {
     validSmoothSameOrHigher.sort((a, b) => {
       const cacheDiff = Number(isRdCached(b.stream)) - Number(isRdCached(a.stream));
@@ -625,6 +635,8 @@ export function beginRemuxClock(requestedStart: number, duration = 0): RemuxCloc
 /**
  * Normalizes the fragmented MP4's first buffered timestamp (origin = el.buffered.start(0)) exactly once
  * so that realFilmTime(origin) === requestedStart for both the player HUD and subtitle cues.
+ * (Checked live 2026-12-05: buffered starts where the transcoded audio starts, i.e. at the requested
+ * time, even when the copied video begins at an earlier keyframe; -copyts does not keep source times.)
  */
 export function settleRemuxClock(
   clock: RemuxClock,

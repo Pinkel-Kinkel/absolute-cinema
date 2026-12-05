@@ -35,6 +35,11 @@ jobs:
 
       - name: Build web bundle
         run: npx vite build
+        env:
+          VITE_TMDB_KEY: ${{ secrets.VITE_TMDB_KEY }}
+          VITE_OMDB_KEY: ${{ secrets.VITE_OMDB_KEY }}
+          VITE_MDBLIST_KEY: ${{ secrets.VITE_MDBLIST_KEY }}
+          VITE_GEMINI_KEY: ${{ secrets.VITE_GEMINI_KEY }}
 
       - name: Configure Pages
         uses: actions/configure-pages@v5

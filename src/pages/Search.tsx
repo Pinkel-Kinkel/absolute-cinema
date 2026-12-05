@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { searchTitles } from '../api/meta';
 import { imdbVotes } from '../api/ratings';
@@ -8,34 +8,65 @@ import type { Item } from '../types';
 import { PosterCard } from '../components/Cards';
 import { DiscoverView } from '../components/discover/DiscoverView';
 import { IconSearch, IconX } from '../components/Icons';
+import { RECENT_SEARCH_KEY, SearchSuggestMenu, saveRecentSearch, useSearchSuggestions } from '../components/Nav';
 import { Spinner, useDebounced } from '../components/ui';
-import { bestMatches, similarity } from '../lib/fuzzy';
-import { navigate } from '../router';
+import { bestMatches } from '../lib/fuzzy';
+import {
+  dedupeSearchItems,
+  filterObscureSearchResults,
+  flipKeyboardLayout,
+  itemCloseness,
+  normalizeEq,
+  pickDidYouMean,
+  rankSearchResults,
+  spellingVariants,
+  typoFallbackQueries,
+} from '../lib/searchRank';
+import { navigate, titleHref } from '../router';
 import { FOCUS_SEARCH_EVENT } from '../components/MobileTabs';
-
-const RECENT_KEY = 'ac-recent-searches';
 
 export function Search({ initial, autoFocus = false }: { initial: string; autoFocus?: boolean }) {
   const t = useT();
   const lang = useLang();
+  const listId = useId();
   const tmdbKey = useStore((s) => s.settings.tmdbKey);
   const [q, setQ] = useState(initial);
-  const dq = useDebounced(q.trim(), 380);
+  const dq = useDebounced(q.trim(), 320);
   const [results, setResults] = useState<Item[] | null>(null);
   const [corrected, setCorrected] = useState<string | null>(null);
   const [exact, setExact] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
-  const recent: string[] = useMemo(() => { try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); } catch { return []; } }, [dq]);
+  const mobileWrap = useRef<HTMLDivElement>(null);
+  const recent: string[] = useMemo(() => {
+    try { return JSON.parse(localStorage.getItem(RECENT_SEARCH_KEY) || '[]'); } catch { return []; }
+  }, [dq]);
+
+  const { items: suggestions, didYouMean: suggestDym } = useSearchSuggestions(q, suggestOpen);
+  const totalOpts = (suggestDym ? 1 : 0) + suggestions.length + (suggestions.length || suggestDym ? 1 : 0);
+
+  useEffect(() => { setActiveIdx(-1); }, [q, suggestions.length, suggestDym]);
 
   // the query is typed in the top bar's search field on desktop, or in the inline phone search box
   useEffect(() => { if (initial !== q.trim()) setQ(initial); }, [initial]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const updateQuery = (v: string) => {
+  const updateQuery = (v: string, openMenu = false) => {
     setQ(v);
     setExact(false);
+    setSuggestOpen(openMenu && v.trim().length >= 2);
     navigate('/search' + (v.trim() ? '?q=' + encodeURIComponent(v.trim()) : ''), true);
   };
+
+  useEffect(() => {
+    if (!suggestOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (mobileWrap.current && !mobileWrap.current.contains(e.target as Node)) setSuggestOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [suggestOpen]);
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -69,61 +100,126 @@ export function Search({ initial, autoFocus = false }: { initial: string; autoFo
     let live = true;
     setLoading(true);
     (async () => {
-      const direct = exact
-        ? { items: await searchTitles(dq).catch(() => [] as Item[]), corrected: null }
-        : await smartSearch(dq);
+      const res = exact ? await exactSearch(dq) : await smartSearch(dq);
       if (!live) return;
-      setResults(direct.items);
-      setCorrected(direct.corrected);
+      setResults(res.items);
+      setCorrected(res.corrected);
       setLoading(false);
-      if (direct.items.length) {
-        const list = [dq, ...recent.filter((x) => x !== dq)].slice(0, 8);
-        localStorage.setItem(RECENT_KEY, JSON.stringify(list));
-      }
+      if (res.items.length) saveRecentSearch(dq);
     })();
     return () => { live = false; };
   }, [dq, exact, lang, tmdbKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const onMobileKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      if (suggestOpen) { e.preventDefault(); setSuggestOpen(false); setActiveIdx(-1); }
+      return;
+    }
+    if (!suggestOpen || !totalOpts) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIdx((i) => (i + 1) % totalOpts);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIdx((i) => (i <= 0 ? totalOpts - 1 : i - 1));
+    } else if (e.key === 'Enter' && activeIdx >= 0) {
+      e.preventDefault();
+      const offset = suggestDym ? 1 : 0;
+      if (suggestDym && activeIdx === 0) {
+        updateQuery(suggestDym, false);
+        input.current?.blur();
+      } else if (activeIdx >= offset && activeIdx < offset + suggestions.length) {
+        const picked = suggestions[activeIdx - offset];
+        saveRecentSearch(q);
+        setSuggestOpen(false);
+        navigate(titleHref(picked.type, picked.id));
+      } else {
+        setSuggestOpen(false);
+        input.current?.blur();
+      }
+    }
+  };
+
   return (
     <div className="page-pad">
-      <form
-        className="mobile-search-box"
-        role="search"
-        onSubmit={(e) => {
-          e.preventDefault();
-          input.current?.blur();
+      <div
+        className="mobile-search-wrap"
+        ref={mobileWrap}
+        onBlur={(e) => {
+          if (!mobileWrap.current?.contains(e.relatedTarget as Node | null)) setSuggestOpen(false);
         }}
       >
-        <IconSearch />
-        <input
-          ref={input}
-          type="search"
-          className="mobile-search-input"
-          value={q}
-          onChange={(e) => updateQuery(e.target.value)}
-          placeholder={t('searchPlaceholder')}
-          aria-label={t('search')}
-          enterKeyHint="search"
-          autoComplete="off"
-          autoCorrect="off"
-          spellCheck={false}
-        />
-        {q ? (
-          <button
-            type="button"
-            className="mobile-search-clear"
-            onClick={() => { updateQuery(''); input.current?.focus(); }}
-            aria-label={t('clear')}
-          >
-            <IconX />
-          </button>
+        <form
+          className="mobile-search-box"
+          role="search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setSuggestOpen(false);
+            input.current?.blur();
+          }}
+        >
+          <IconSearch />
+          <input
+            ref={input}
+            type="search"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={suggestOpen && totalOpts > 0}
+            aria-controls={listId}
+            aria-activedescendant={suggestOpen && activeIdx >= 0 ? `${listId}-opt-${activeIdx}` : undefined}
+            className="mobile-search-input"
+            value={q}
+            onChange={(e) => updateQuery(e.target.value, true)}
+            onFocus={() => { if (q.trim().length >= 2) setSuggestOpen(true); }}
+            onKeyDown={onMobileKeyDown}
+            placeholder={t('searchPlaceholder')}
+            aria-label={t('search')}
+            enterKeyHint="search"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+          />
+          {q ? (
+            <button
+              type="button"
+              className="mobile-search-clear"
+              onClick={() => { updateQuery('', false); input.current?.focus(); }}
+              aria-label={t('clear')}
+            >
+              <IconX />
+            </button>
+          ) : null}
+        </form>
+        {suggestOpen ? (
+          <SearchSuggestMenu
+            id={listId}
+            query={q}
+            items={suggestions}
+            didYouMean={suggestDym}
+            activeIdx={activeIdx}
+            onHoverIdx={setActiveIdx}
+            onPickItem={(it) => {
+              saveRecentSearch(q);
+              setSuggestOpen(false);
+              navigate(titleHref(it.type, it.id));
+            }}
+            onPickDidYouMean={(c) => {
+              updateQuery(c, false);
+              input.current?.blur();
+            }}
+            onSearchAll={() => {
+              setSuggestOpen(false);
+              input.current?.blur();
+            }}
+            onClose={() => { setSuggestOpen(false); setActiveIdx(-1); input.current?.focus(); }}
+          />
         ) : null}
-      </form>
+      </div>
 
       <AnimatePresence>
         {corrected && !exact ? (
           <motion.div className="correction" initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
-            {t('showingFor')} <b>{corrected}</b>. {t('searchInstead')} <button onClick={() => setExact(true)}>{dq}</button>
+            {t('showingFor')} <b dir="auto">{corrected}</b>. {t('searchInstead')} <button onClick={() => setExact(true)}>{dq}</button>
           </motion.div>
         ) : null}
       </AnimatePresence>
@@ -132,7 +228,7 @@ export function Search({ initial, autoFocus = false }: { initial: string; autoFo
         <>
           {recent.length ? (
             <div className="suggests">
-              {recent.map((r) => <button key={r} className="chip" onClick={() => updateQuery(r)}>{r}</button>)}
+              {recent.map((r) => <button key={r} className="chip" onClick={() => updateQuery(r, false)}>{r}</button>)}
             </div>
           ) : null}
           <DiscoverView />
@@ -148,110 +244,76 @@ export function Search({ initial, autoFocus = false }: { initial: string; autoFo
   );
 }
 
-/**
- * Search that forgives typos: asks the catalog, and when the answer is empty or far from what
- * was typed, looks for the closest known title and searches that instead.
- */
-/**
- * Spellings people mix up in English titles ("parasite" for "Parasyte", "kaos" for "chaos"): each variant is one
- * extra search, and only titles that read almost the same as what was typed are kept from it.
- */
-function spellingVariants(q: string): string[] {
-  const s = q.trim().toLowerCase();
-  if (s.length < 4 || /[֐-׿]/.test(s)) return [];
-  const out = new Set<string>();
-  const swap = (re: RegExp, to: string) => { const v = s.replace(re, to); if (v !== s) out.add(v); };
-  swap(/i(?=[^aeiouy]?e?$)/, 'y'); // last i of the word ending: parasite → parasyte
-  swap(/y/g, 'i');
-  swap(/c(?=[aou])/g, 'k');
-  swap(/k/g, 'c');
-  swap(/ph/g, 'f');
-  swap(/f/g, 'ph');
-  return [...out].slice(0, 3);
+/** Explicit opt-out search ("Search instead for..."): ranks raw matches without typo correction or obscure filtering. */
+async function exactSearch(q: string): Promise<{ items: Item[]; corrected: string | null }> {
+  const raw = dedupeSearchItems(await searchTitles(q).catch(() => [] as Item[]));
+  const votes = await imdbVotes(raw.map((x) => x.imdbId || x.id)).catch(() => new Map<string, number>());
+  return { items: rankSearchResults(q, raw, votes), corrected: null };
 }
 
+/**
+ * Typo-tolerant, popularity-ranked search that drops obscure low-vote titles (unless matched exactly).
+ * Combines direct search, spelling swaps, local fuzzy index, and prefix/word/keyboard-layout recovery.
+ */
 async function smartSearch(q: string): Promise<{ items: Item[]; corrected: string | null }> {
   const variants = spellingVariants(q);
   const [direct, ...more] = await Promise.all([q, ...variants].map((x) => searchTitles(x).catch(() => [] as Item[])));
-  const near = more.flat().filter((it) => Math.max(closeness(q, it.name), closeness(q, it.originalName), closeness(q, it.searchName)) >= 0.8);
-  const items = dedupe([...direct, ...near]);
-  await known(items);
-  const best = items.reduce((m, it) => Math.max(m, similarity(q, it.name), it.originalName ? similarity(q, it.originalName) : 0), 0);
-  if (items.length && best >= 0.72) return { items: rank(q, items), corrected: null };
+  const near = more.flat().filter((it) => itemCloseness(q, it) >= 0.72);
+  const combined = dedupeSearchItems([...direct, ...near]);
+  const votes = await imdbVotes(combined.map((x) => x.imdbId || x.id)).catch(() => new Map<string, number>());
 
+  const filteredDirect = filterObscureSearchResults(q, dedupeSearchItems(direct), votes);
+  const bestDirect = filteredDirect.reduce((m, it) => Math.max(m, itemCloseness(q, it)), 0);
+  const filtered = filterObscureSearchResults(q, combined, votes);
+  const best = filtered.reduce((m, it) => Math.max(m, itemCloseness(q, it)), 0);
+
+  if (filtered.length && best >= 0.72) {
+    const ranked = rankSearchResults(q, filtered, votes);
+    const corrected = bestDirect < 0.72 ? pickDidYouMean(q, ranked) : null;
+    return { items: ranked, corrected };
+  }
+
+  // 1. Check local search index (both original query and flipped keyboard layout)
+  const flipped = flipKeyboardLayout(q);
   const index = getSearchIndex();
-  const guesses = bestMatches(q, index, 6, 0.58);
-  const top = guesses[0];
-  if (top && top.s > best + 0.05) {
+  const guesses = bestMatches(q, index, 6, 0.56);
+  const flippedGuesses = flipped ? bestMatches(flipped, index, 4, 0.62) : [];
+  const top = [guesses[0], flippedGuesses[0]]
+    .filter((g): g is NonNullable<typeof g> => Boolean(g))
+    .sort((a, b) => b.s - a.s)[0];
+
+  if (top && top.s > best + 0.05 && top.s >= 0.6) {
     const name = top.e.n;
     let fixed = await searchTitles(name).catch(() => [] as Item[]);
-    await known(fixed);
+    const fixedVotes = await imdbVotes(fixed.map((x) => x.imdbId || x.id)).catch(() => votes);
     if (!fixed.length) {
-      // the index itself knows these titles: show them directly
       fixed = guesses.map((g) => ({ id: g.e.id, type: g.e.t, name: g.e.n, year: g.e.y, poster: g.e.p } as Item));
     }
-    const merged = dedupe([...rank(name, fixed), ...items]);
-    if (normalizeEq(name, q)) return { items: merged, corrected: null };
-    return { items: merged, corrected: name };
+    const cleanFixed = filterObscureSearchResults(name, dedupeSearchItems(fixed), fixedVotes);
+    const merged = dedupeSearchItems([...rankSearchResults(name, cleanFixed, fixedVotes), ...filtered]);
+    return { items: merged, corrected: normalizeEq(name, q) ? null : name };
   }
-  if (!items.length && /\s/.test(q)) {
-    // try the longest word alone (e.g. a misspelt first word)
-    const word = q.split(/\s+/).sort((a, b) => b.length - a.length)[0];
-    if (word.length >= 4) {
-      const alt = await searchTitles(word).catch(() => [] as Item[]);
-      await known(alt);
-      const scored = rank(q, alt).filter((x) => similarity(q, x.name) > 0.45);
-      if (scored.length) return { items: scored, corrected: scored[0].name };
+
+  // 2. Cold-cache typo recovery: prefix / individual words / keyboard-layout flip
+  const fallbacks = typoFallbackQueries(q);
+  if (fallbacks.length) {
+    const altLists = await Promise.all(fallbacks.map((fq) => searchTitles(fq).catch(() => [] as Item[])));
+    const altItems = dedupeSearchItems(altLists.flat());
+    const altVotes = await imdbVotes(altItems.map((x) => x.imdbId || x.id)).catch(() => votes);
+    const altFiltered = altItems.filter((it) => {
+      const closeOrig = itemCloseness(q, it);
+      const closeFlip = flipped ? itemCloseness(flipped, it) : 0;
+      const keepFlip = flipped ? filterObscureSearchResults(flipped, [it], altVotes).length > 0 : false;
+      const notObscure = filterObscureSearchResults(q, [it], altVotes).length > 0 || keepFlip;
+      return notObscure && (closeOrig >= 0.5 || closeFlip >= 0.65);
+    });
+    if (altFiltered.length) {
+      const rankQ = flipped && altFiltered.some((it) => itemCloseness(flipped, it) > itemCloseness(q, it) + 0.25) ? flipped : q;
+      const ranked = rankSearchResults(rankQ, altFiltered, altVotes);
+      const dym = pickDidYouMean(q, ranked, flipped);
+      return { items: dedupeSearchItems([...ranked, ...filtered]), corrected: dym };
     }
   }
-  return { items: rank(q, items), corrected: null };
-}
 
-// how well known each title is (IMDb votes), filled before ranking
-let VOTES = new Map<string, number>();
-const known = async (items: Item[]) => { VOTES = await imdbVotes(items.map((x) => x.imdbId || x.id)).catch(() => VOTES); };
-// "monsters" finds "Monster", "batmans" finds "Batman"
-const stem = (s: string) => s.trim().toLowerCase().replace(/(?<=\w{3})(es|s)$/, '');
-// a query that is the title's first word(s) ("jojo" for "JoJo's Bizarre Adventure") is nearly as good as the whole
-// title, so how well known each one is decides between them, as a person would mean it
-const words = (s: string) => s.toLowerCase().replace(/['’]s\b/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-const leadsWith = (q: string, name: string) => {
-  const a = words(q), b = words(name);
-  return a.length > 0 && a.length < b.length && a.every((w, i) => b[i] === w || (i === a.length - 1 && w.length >= 3 && b[i].startsWith(w)));
-};
-const closeness = (q: string, name?: string) => (name
-  ? Math.max(similarity(q, name), similarity(stem(q), stem(name)), leadsWith(q, name) ? 0.9 : 0)
-  : 0);
-
-/**
- * How well known a title is: IMDb votes when known; TMDB's popularity otherwise, since TMDB search results carry no
- * IMDb id and every one of them used to count as unknown (so an obscure "Parasite" outranked the famous one).
- */
-function fame(it: Item) {
-  const votes = VOTES.get(it.imdbId || it.id) || 0;
-  if (votes) return Math.log10(votes + 1) * 0.3;
-  return Math.log10((it.popularity || 0) + 1) * 0.75;
+  return { items: rankSearchResults(q, filtered, votes), corrected: null };
 }
-
-/** Like a search engine: how close the title is to what was typed, plus how well known it is. */
-function rank(q: string, items: Item[]) {
-  return [...items]
-    .map((it, i) => ({ it, s: Math.max(closeness(q, it.name), closeness(q, it.originalName), closeness(q, it.searchName)) * 2 - i * 0.003 + fame(it) }))
-    .sort((a, b) => b.s - a.s)
-    .map((x) => x.it);
-}
-function dedupe(items: Item[]) {
-  // the same film can come from TMDB (no IMDb id) and from Cinemeta: also match on its English name and year
-  const seen = new Set<string>();
-  const nameKey = (x: Item) => {
-    const n = [x.searchName, x.originalName, x.name].find((s) => s && !/[֐-׿]/.test(s));
-    return n && x.year ? `${x.type}|${n.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')}|${x.year}` : '';
-  };
-  return items.filter((x) => {
-    const keys = [x.imdbId || x.id, nameKey(x)].filter(Boolean);
-    if (keys.some((k) => seen.has(k))) return false;
-    keys.forEach((k) => seen.add(k));
-    return true;
-  });
-}
-function normalizeEq(a: string, b: string) { return a.trim().toLowerCase() === b.trim().toLowerCase(); }

@@ -1,13 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useT } from '../i18n';
 import './intro.css';
 
 export const INTRO_SEEN_KEY = 'ac-intro-seen';
-export const INTRO_EXIT_START_MS = 1800; // ~2.2s total with 400ms fade
-export const INTRO_FADE_MS = 400;
+export const INTRO_EXIT_START_MS = 1600; // >= 1.4s theatrical reveal; ~1.98s total with fade
+export const INTRO_FADE_MS = 380;
 export const INTRO_MAX_MS = 2500; // hard ceiling across all devices
-export const INTRO_REDUCED_EXIT_MS = 850;
-export const INTRO_SKIP_FADE_MS = 180;
+export const INTRO_REDUCED_EXIT_MS = 800;
+export const INTRO_SKIP_FADE_MS = 160;
+
+const WORDMARK = 'ABSOLUTE CINEMA';
+const WORDMARK_CHARS = Array.from(WORDMARK);
+const WORDMARK_MID = (WORDMARK_CHARS.length - 1) / 2;
 
 /** Plays once per app launch, skipping direct deep-links (QR pair / watch). */
 export function shouldPlayIntro(hash = ''): boolean {
@@ -57,6 +61,9 @@ export function IntroSplash({ ready, reduced = false, onDone }: IntroSplashProps
   const isReduced = reduced || prefersReducedMotion();
   const [phase, setPhase] = useState<'play' | 'exiting' | 'skipping'>('play');
   const overlayRef = useRef<HTMLDivElement>(null);
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
+
   const startedAtRef = useRef(Date.now());
   const exitingRef = useRef(false);
   const doneRef = useRef(false);
@@ -66,8 +73,8 @@ export function IntroSplash({ ready, reduced = false, onDone }: IntroSplashProps
     if (doneRef.current) return;
     doneRef.current = true;
     markIntroSeen();
-    onDone();
-  }, [onDone]);
+    onDoneRef.current();
+  }, []);
 
   const beginExit = useCallback(
     (skip = false) => {
@@ -89,7 +96,7 @@ export function IntroSplash({ ready, reduced = false, onDone }: IntroSplashProps
     };
   }, []);
 
-  // Hard 2.5s ceiling even if bootstrap is slow
+  // Hard ceiling even if bootstrap is slow
   useEffect(() => {
     const hardExitAt = Math.max(200, INTRO_MAX_MS - (isReduced ? 280 : INTRO_FADE_MS));
     const hardTimer = window.setTimeout(() => beginExit(false), hardExitAt);
@@ -100,7 +107,7 @@ export function IntroSplash({ ready, reduced = false, onDone }: IntroSplashProps
     };
   }, [beginExit, finish, isReduced]);
 
-  // Normal completion once app is ready (~2.2s total, or ~1.15s with reduced motion)
+  // End as soon as the app is ready once the minimum reveal beat has landed
   useEffect(() => {
     if (!ready || exitingRef.current) return;
     const targetExitAt = isReduced ? INTRO_REDUCED_EXIT_MS : INTRO_EXIT_START_MS;
@@ -131,8 +138,15 @@ export function IntroSplash({ ready, reduced = false, onDone }: IntroSplashProps
       tabIndex={-1}
       onClick={() => beginExit(true)}
     >
+      <div className="intro-beam-wrap" aria-hidden="true">
+        <div className="intro-aperture" />
+        <div className="intro-beam" />
+        <div className="intro-beam-core" />
+      </div>
+      <div className="intro-vignette" aria-hidden="true" />
+      <div className="intro-grain" aria-hidden="true" />
+
       <div className="intro-stage">
-        <div className="intro-glow" aria-hidden="true" />
         <div className="intro-figure-stage">
           <div className="intro-figure-mask">
             <img
@@ -145,17 +159,62 @@ export function IntroSplash({ ready, reduced = false, onDone }: IntroSplashProps
               draggable={false}
             />
           </div>
-          <div className="intro-figure-rim" aria-hidden="true" />
+          <div className="intro-figure-veil" aria-hidden="true" />
+          <div className="intro-lens-glint" aria-hidden="true" />
         </div>
+
+        <div className="intro-rule" aria-hidden="true" />
+
         <div className="intro-wordmark-block" dir="ltr">
           <div className="intro-wordmark-clip">
-            <span className="intro-wordmark">ABSOLUTE CINEMA</span>
-            <span className="intro-sweep" aria-hidden="true" />
+            <span className="intro-wordmark" aria-label={WORDMARK}>
+              {WORDMARK_CHARS.map((ch, i) =>
+                ch === ' ' ? (
+                  <span key={i} className="intro-space" aria-hidden="true">
+                    {'\u00A0'}
+                  </span>
+                ) : (
+                  <span
+                    key={i}
+                    className="intro-ch"
+                    style={
+                      {
+                        '--d': `${Math.round(Math.abs(i - WORDMARK_MID) * 26)}ms`,
+                      } as CSSProperties
+                    }
+                  >
+                    {ch}
+                  </span>
+                ),
+              )}
+            </span>
+
+            <span className="intro-sweep-layer" aria-hidden="true">
+              <span className="intro-sweep-text">
+                {WORDMARK_CHARS.map((ch, i) =>
+                  ch === ' ' ? (
+                    <span key={i} className="intro-space">
+                      {'\u00A0'}
+                    </span>
+                  ) : (
+                    <span key={i} className="intro-ch-mask">
+                      {ch}
+                    </span>
+                  ),
+                )}
+              </span>
+              <span className="intro-sweep" />
+            </span>
           </div>
+
           <div className="intro-reflection-wrap" aria-hidden="true">
-            <span className="intro-reflection-text">ABSOLUTE CINEMA</span>
+            <span className="intro-reflection-text">{WORDMARK}</span>
             <div className="intro-floor" />
           </div>
+        </div>
+
+        <div className={`intro-progress${ready ? ' ready' : ''}`} aria-hidden="true">
+          <div className="intro-progress-bar" />
         </div>
       </div>
     </div>

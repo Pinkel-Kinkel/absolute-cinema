@@ -559,9 +559,9 @@ export function nextSource(current: StreamInfo, ranked: StreamInfo[], failed: st
   // a foreign dub, a burnt-in Arabic subtitle or a trailer is never the next choice while a proper copy is left
   const wrong = (s: StreamInfo) => {
     const txt = `${s.name} ${s.title} ${s.filename || ''}`;
-    return hasUnwantedAudio(s) || isForeignHardSub(txt) || isExtra(txt);
+    return s.qualityLabel === 'CAM' || hasUnwantedAudio(s) || isForeignHardSub(txt) || isExtra(txt);
   };
-  const okBase = open.some((s) => !wrong(s)) ? open.filter((s) => !wrong(s)) : open;
+  const okBase = open.filter((s) => !wrong(s));
   const ok = okBase.some((s) => !isKnownNotCachedRd(s)) ? okBase.filter((s) => !isKnownNotCachedRd(s)) : okBase;
   const sameAudio = (s: StreamInfo) => s.audioLangs.join() === current.audioLangs.join();
   const pickFrom = (pool: StreamInfo[]) =>

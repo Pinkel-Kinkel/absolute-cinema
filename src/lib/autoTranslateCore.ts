@@ -3,6 +3,7 @@
 // Gemini prompt/response handling, and sentinel-aligned Google Translate chunking.
 // Zero React/DOM/Vite dependencies so unit tests run directly in Node.
 import type { Cue } from '../types.ts';
+import { fixHebrewPunctuation } from '../core/subtitles.ts';
 
 export type TranslationEngine = 'gemini' | 'google' | 'custom';
 
@@ -14,6 +15,7 @@ export interface TranslateBatchInput {
   to: string;
   title?: string;
   signal?: AbortSignal;
+  reportEngine?: (engine: TranslationEngine) => void;
 }
 
 export type BatchTranslator = (input: TranslateBatchInput) => Promise<string[]>;
@@ -47,6 +49,7 @@ export interface TranslationCache {
 }
 
 export interface CacheKeyInput {
+  engine?: TranslationEngine;
   titleId?: string;
   release?: string;
   sourceTrackId?: string;
@@ -185,10 +188,10 @@ export function buildTranslationCacheKey(input: CacheKeyInput): string {
   const release = (input.release || '').trim().toLowerCase();
   const sourceTrackId = (input.sourceTrackId || '').trim();
   const contentHash = hashSourceCues(input.cues);
-  const combined = [titleId, release, sourceTrackId, from, to, contentHash].join('|');
+  const combined = [titleId, release, sourceTrackId, from, to, input.engine || 'custom', contentHash].join('|');
   const digest = hashString64(combined);
   const safeTitle = titleId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 32) || 'track';
-  return `v1_${to}_${safeTitle}_${digest}`;
+  return `v2_${to}_${safeTitle}_${digest}`;
 }
 
 // ---------- formatting & HTML tag preservation ----------
@@ -340,7 +343,8 @@ export function wrapSubtitleLine(line: string, maxChars = 44): string {
 }
 
 export function restoreCueFormatting(sourceText: string, translatedText: string): string {
-  const cleaned = sanitizeSubtitleHtml(translatedText);
+  const punctuated = fixHebrewPunctuation([{ s: 0, e: 1, t: translatedText }])[0].t;
+  const cleaned = sanitizeSubtitleHtml(punctuated);
   if (!cleaned) return sourceText;
   const style = extractCueFormatting(sourceText);
 
@@ -693,14 +697,13 @@ export async function runAutoTranslate(
   const batchSize = Math.max(1, Math.min(80, Math.round(opts.batchSize ?? DEFAULT_BATCH_SIZE)));
   const contextSize = Math.max(0, Math.min(10, Math.round(opts.contextSize ?? DEFAULT_CONTEXT_SIZE)));
   const concurrency = Math.max(1, Math.min(4, Math.round(opts.concurrency ?? DEFAULT_CONCURRENCY)));
-  const cacheKey = opts.cacheKey || buildTranslationCacheKey({
-    titleId: opts.titleId,
-    release: opts.release,
-    sourceTrackId: opts.sourceTrackId,
-    from,
-    to,
-    cues,
-  });
+  const keyForEngine = (engine: TranslationEngine) => opts.cacheKey
+    ? `${opts.cacheKey}_${engine}`
+    : buildTranslationCacheKey({
+      titleId: opts.titleId, release: opts.release, sourceTrackId: opts.sourceTrackId,
+      from, to, cues, engine,
+    });
+  const cacheKey = keyForEngine(opts.engineName || 'custom');
 
   const result: Cue[] = cues.map((c) => ({ s: c.s, e: c.e, t: c.t }));
   const translated = new Uint8Array(cues.length);
@@ -713,7 +716,7 @@ export async function runAutoTranslate(
     try {
       const hit = await opts.cache.get(cacheKey);
       if (opts.signal?.aborted) throw makeAbortError();
-      if (hit && Array.isArray(hit.cues) && hit.cues.length === cues.length) {
+      if (hit && hit.engine === activeEngine && Array.isArray(hit.cues) && hit.cues.length === cues.length) {
         if (hit.complete) {
           const cachedCues = hit.cues.map((c, i) => ({ s: cues[i].s, e: cues[i].e, t: c.t }));
           opts.onProgress?.({
@@ -771,7 +774,7 @@ export async function runAutoTranslate(
       : Array.from({ length: cues.length }, (_, i) => i).filter((i) => translated[i] === 1);
     try {
       await opts.cache.set({
-        key: cacheKey,
+        key: keyForEngine(activeEngine),
         cues: result.map((c) => ({ ...c })),
         from,
         to,
@@ -829,6 +832,10 @@ export async function runAutoTranslate(
       to,
       title: opts.title,
       signal: opts.signal,
+      reportEngine: (engine) => {
+        // A track containing fallback batches must never be cached as Gemini-quality.
+        if (engine === 'google' || activeEngine !== 'google') activeEngine = engine;
+      },
     };
 
     let outTexts: string[];
@@ -839,8 +846,8 @@ export async function runAutoTranslate(
         if (isAbortError(err) || opts.signal?.aborted) throw makeAbortError();
         if (!opts.fallbackTranslateBatch) throw err;
         useFallback = true;
-        activeEngine = opts.fallbackEngineName || 'google';
         outTexts = await opts.fallbackTranslateBatch(input);
+        activeEngine = opts.fallbackEngineName || 'google';
       }
     } else {
       outTexts = await opts.fallbackTranslateBatch!(input);

@@ -76,7 +76,7 @@ test('failover skips foreign dubs and known bad copies', () => {
   const en = mk('Film 1080p WEB-DL Dual Audio\n👤 5', 'c.mkv');
   const ranked = [cur, ar, en];
   assert.equal(nextSource(cur, ranked, [])?.url, en.url);
-  assert.equal(nextBetter(cur, [cur, en, ar], [], [streamKey(en)])?.url, ar.url);
+  assert.equal(nextBetter(cur, [cur, en, ar], [], [streamKey(en)]), null, 'never fall back to a known foreign dub');
   assert.deepEqual(demoteBad([cur, en], [streamKey(cur)]).map((s) => s.url), [en.url, cur.url]);
   assert.ok(!streamKey({ url: 'https://addon/SECRET-TOKEN/play', title: 'x' }).includes('SECRET'));
 });

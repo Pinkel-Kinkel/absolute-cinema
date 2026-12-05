@@ -23,6 +23,15 @@ function sample<T>(list: T[], n: number) {
   return Array.from({ length: n }, (_, i) => list[Math.floor(i * step)]);
 }
 
+function lowerBound(sorted: number[], x: number) {
+  let lo = 0, hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid] < x) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
 export function align(target: Cue[], reference: Cue[]): Alignment | null {
   if (target.length < 20 || reference.length < 20) return null;
   const ref = reference.map((c) => c.s).sort((a, b) => a - b);
@@ -37,9 +46,9 @@ export function align(target: Cue[], reference: Cue[]): Alignment | null {
     const votes = new Map<number, number>();
     for (const t0 of tgt) {
       const t = t0 * ratio + base;
-      for (const r of ref) {
+      for (let i = lowerBound(ref, t - 300); i < ref.length; i++) {
+        const r = ref[i];
         const d = r - t;
-        if (d < -300) continue;
         if (d > 300) break;
         const bin = Math.round(d * 10);
         votes.set(bin, (votes.get(bin) || 0) + 1);
@@ -93,15 +102,20 @@ export function applyAlignment(cues: Cue[], a: Alignment): Cue[] {
  * and the family with the best release match (then the most members) wins. Returns the shift to apply
  * to `target`, or null when it already sits in the winning family or nothing is conclusive.
  */
-export function pickTimingShift(target: Cue[], candidates: { cues: Cue[]; release: number }[]): Alignment | null {
+export function alignTimingCandidate(target: Cue[], reference: Cue[]): Alignment | null {
+  if (!reference.length) return null;
+  const lo = reference[0].s - 400, hi = reference[reference.length - 1].e + 400;
+  const part = target.filter((x) => x.s >= lo && x.s <= hi);
+  return align(part.length >= 20 ? part : target, reference);
+}
+
+export function pickTimingShift(target: Cue[], candidates: { cues: Cue[]; release: number; alignment?: Alignment | null }[]): Alignment | null {
   const votes: { a: Alignment; release: number }[] = [];
   for (const c of candidates) {
     if (!c.cues.length) continue;
     // a partial reference (the first minutes of an embedded track still being extracted) is compared
     // with the same stretch of the target only, give or take a few minutes of shift
-    const lo = c.cues[0].s - 400, hi = c.cues[c.cues.length - 1].e + 400;
-    const part = target.filter((x) => x.s >= lo && x.s <= hi);
-    const a = align(part.length >= 20 ? part : target, c.cues);
+    const a = c.alignment === undefined ? alignTimingCandidate(target, c.cues) : c.alignment;
     if (a && a.confidence >= 0.3 && a.matched >= 25) votes.push({ a, release: c.release });
   }
   if (!votes.length) return null;

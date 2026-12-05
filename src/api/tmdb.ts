@@ -84,6 +84,8 @@ export function img(path: string | null | undefined, size: string) {
 
 const HE_LANGS = new Set(['he', 'iw']);
 const hePosterUrls = new Set<string>();
+const heLogoUrls = new Set<string>();
+const enLogoUrls = new Set<string>();
 const HAS_HEB = /[\u0590-\u05FF]/;
 const HAS_LATIN = /[A-Za-z]/;
 const PURE_LATIN = /^[A-Za-z\u00C0-\u024F\u1E00-\u1EFF0-9\s.'’\-:,!&()]+$/;
@@ -424,6 +426,20 @@ function markHebrewPoster(url?: string) {
   hePosterUrls.add(url);
 }
 
+function markHebrewLogo(url?: string) {
+  if (!url) return;
+  if (heLogoUrls.size > 2000) heLogoUrls.delete(heLogoUrls.values().next().value!);
+  enLogoUrls.delete(url);
+  heLogoUrls.add(url);
+}
+
+function markEnglishLogo(url?: string) {
+  if (!url) return;
+  if (enLogoUrls.size > 2000) enLogoUrls.delete(enLogoUrls.values().next().value!);
+  heLogoUrls.delete(url);
+  enLogoUrls.add(url);
+}
+
 /** True when a URL points at TMDB's image host (directly or via the wsrv.nl proxy). */
 export function isTmdbImageUrl(url?: string | null): boolean {
   return !!url && /(?:^|\/\/|url=)image\.tmdb\.org\//i.test(url);
@@ -434,14 +450,24 @@ export function isHebrewPosterUrl(url?: string | null): boolean {
   return !!url && hePosterUrls.has(url);
 }
 
+/** True when pickLogo verified this TMDB logo as Hebrew (iso_639_1 = he/iw). */
+export function isHebrewLogoUrl(url?: string | null): boolean {
+  return !!url && heLogoUrls.has(url);
+}
+
+/** True when pickLogo verified this TMDB logo as English (iso_639_1 = en). */
+export function isEnglishLogoUrl(url?: string | null): boolean {
+  return !!url && enLogoUrls.has(url);
+}
+
 function isHeIso(iso: unknown): boolean {
   return typeof iso === 'string' && HE_LANGS.has(iso.toLowerCase());
 }
 
 /**
  * Choose which logo URL (if any) to display for a title.
- * In Hebrew mode ONLY a verified Hebrew TMDB logo is allowed — never a metahub/Cinemeta/TVmaze/addon
- * English logo (callers render the Hebrew title as styled text when this returns undefined).
+ * Only official TMDB logos are allowed (Hebrew in he, English in en) — never metahub/Cinemeta/TVmaze/addon
+ * or generated logos. Callers render clean plain-text title typography when this returns undefined.
  */
 export function selectDisplayLogo(opts: {
   lang: Lang;
@@ -451,11 +477,17 @@ export function selectDisplayLogo(opts: {
   failed?: Record<string, true>;
 }): string | undefined {
   const { lang, hasTmdbKey, metaLogo, itemLogo, failed } = opts;
-  const ok = (u?: string) => (u && !failed?.[u] ? u : undefined);
-  // Hebrew pages prefer the Hebrew logo TMDB picked (pickLogo); without one the official English logo is used,
-  // which reads better than plain text over the art.
-  void lang; void hasTmdbKey;
-  return ok(metaLogo) || ok(itemLogo);
+  const okTmdb = (u?: string) => (u && isTmdbImageUrl(u) && !failed?.[u] ? u : undefined);
+  const m = okTmdb(metaLogo);
+  const it = okTmdb(itemLogo);
+  if (lang === 'he') {
+    if (m && (isHebrewLogoUrl(m) || (hasTmdbKey && !isEnglishLogoUrl(m)))) return m;
+    if (it && isHebrewLogoUrl(it)) return it;
+    return undefined;
+  }
+  if (m && !isHebrewLogoUrl(m)) return m;
+  if (it && !isHebrewLogoUrl(it)) return it;
+  return undefined;
 }
 
 export function fromTmdb(r: any, type: Kind): Item {
@@ -626,16 +658,15 @@ export function pickLogo(logos: any[] | undefined, lang: Lang): string | undefin
     const size = /\.svg$/i.test(String(hit.file_path)) ? 'original' : 'w500';
     return img(hit.file_path, size);
   };
-  // Hebrew first, then the official English/textless logo (as Stremio shows it); never a Japanese/other-script one.
+  // Strictly official TMDB logos in the active language (Hebrew in he, English in en); else plain text typography.
   if (lang === 'he') {
     const he = pickFrom(usable.filter((x) => isHeIso(x.iso_639_1)));
-    if (he) return he;
+    if (he) markHebrewLogo(he);
+    return he;
   }
-  for (const l of ['en', null] as const) {
-    const chosen = pickFrom(usable.filter((x) => (x.iso_639_1 || null) === l));
-    if (chosen) return chosen;
-  }
-  return undefined;
+  const en = pickFrom(usable.filter((x) => typeof x.iso_639_1 === 'string' && x.iso_639_1.toLowerCase() === 'en'));
+  if (en) markEnglishLogo(en);
+  return en;
 }
 
 export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: number): Promise<Meta> {
@@ -963,6 +994,53 @@ export async function tmdbSeason(key: string, lang: Lang, tmdbId: number, season
   return tmdbSeasonDetailed(key, lang, tmdbId, season, imdbId);
 }
 
+const suggestCache = new Map<string, Promise<Item[]>>();
+
+function mapTmdbSearchResult(r: any, englishName: Map<string, string>): Item {
+  const it = fromTmdb(r, r.media_type === 'tv' ? 'series' : 'movie');
+  const en = r.english || englishName.get(r.media_type + r.id);
+  if (en && isReadableText(en, 'en')) {
+    if (hasCjk(it.name)) it.name = en;
+    if (hasCjk(it.originalName)) it.originalName = en;
+    return { ...it, searchName: en };
+  }
+  if (hasCjk(it.name)) {
+    const clean = cleanCjkText(it.name, 'en');
+    if (clean) it.name = clean;
+  }
+  return it;
+}
+
+/** Fast, cached TMDB autocomplete search (no per-item detail lookups) for as-you-type suggestions. */
+export function tmdbSuggest(key: string, lang: Lang, q: string): Promise<Item[]> {
+  const trimmed = q.trim();
+  if (!key || trimmed.length < 2) return Promise.resolve([]);
+  const cacheKey = `${key.slice(-6)}|${lang}|${trimmed.toLowerCase()}`;
+  const hit = suggestCache.get(cacheKey);
+  if (hit) return hit;
+
+  const page = (language: string) => req('/search/multi', key, { query: trimmed, language, include_adult: 'false' })
+    .then((j: any) => (j.results || []).filter((r: any) => (r.media_type === 'movie' || r.media_type === 'tv') && r.poster_path))
+    .catch(() => [] as any[]);
+
+  const latin = lang === 'he' && /[a-z]/i.test(trimmed) && !/[֐-׿]/.test(trimmed);
+  const p = Promise.all([page(tmdbLang(lang)), latin ? page('en-US') : Promise.resolve([] as any[])])
+    .then(([local, english]) => {
+      const seen = new Set(local.map((r: any) => r.media_type + r.id));
+      const extra = english.filter((r: any) => !seen.has(r.media_type + r.id));
+      const englishName = new Map<string, string>(english.map((r: any) => [r.media_type + r.id, r.title || r.name]));
+      return [...local, ...extra].map((r: any) => mapTmdbSearchResult(r, englishName));
+    })
+    .catch(() => {
+      suggestCache.delete(cacheKey);
+      return [] as Item[];
+    });
+
+  if (suggestCache.size > 80) suggestCache.delete(suggestCache.keys().next().value!);
+  suggestCache.set(cacheKey, p);
+  return p;
+}
+
 export async function tmdbSearch(key: string, lang: Lang, q: string): Promise<Item[]> {
   const page = (language: string) => req('/search/multi', key, { query: q, language, include_adult: 'false' })
     .then((j: any) => (j.results || []).filter((r: any) => (r.media_type === 'movie' || r.media_type === 'tv') && r.poster_path))
@@ -972,7 +1050,10 @@ export async function tmdbSearch(key: string, lang: Lang, q: string): Promise<It
   const latin = lang === 'he' && /[a-z]/i.test(q) && !/[֐-׿]/.test(q);
   const [local, english] = await Promise.all([page(tmdbLang(lang)), latin ? page('en-US') : Promise.resolve([] as any[])]);
   const seen = new Set(local.map((r: any) => r.media_type + r.id));
-  const extra = english.filter((r: any) => !seen.has(r.media_type + r.id));
+  // Localize the most popular English-only hits first so famous titles always get their Hebrew names.
+  const extra = english
+    .filter((r: any) => !seen.has(r.media_type + r.id))
+    .sort((a: any, b: any) => ((b.popularity || 0) + Math.log10((b.vote_count || 0) + 1) * 10) - ((a.popularity || 0) + Math.log10((a.vote_count || 0) + 1) * 10));
   const named = await Promise.all(extra.slice(0, 8).map(async (r: any) => {
     const t = r.media_type === 'tv' ? 'tv' : 'movie';
     const he = await req(`/${t}/${r.id}`, key, { language: 'he-IL' }).catch(() => null);
@@ -980,17 +1061,8 @@ export async function tmdbSearch(key: string, lang: Lang, q: string): Promise<It
     return name && /[֐-׿]/.test(name) ? { ...r, title: r.title && name, name: r.name && name, overview: he.overview || r.overview, english: r.title || r.name } : r;
   }));
   // the English name stays as the search name, so the title still ranks for what was typed ("טפיל" for "parasyte")
-  const englishName = new Map(english.map((r: any) => [r.media_type + r.id, r.title || r.name]));
-  return [...local, ...named, ...extra.slice(8)].map((r: any) => {
-    const it = fromTmdb(r, r.media_type === 'tv' ? 'series' : 'movie');
-    const en = r.english || englishName.get(r.media_type + r.id);
-    if (en && isReadableText(en, 'en')) {
-      if (hasCjk(it.name)) it.name = en;
-      if (hasCjk(it.originalName)) it.originalName = en;
-      return { ...it, searchName: en };
-    }
-    return it;
-  });
+  const englishName = new Map<string, string>(english.map((r: any) => [r.media_type + r.id, r.title || r.name]));
+  return [...local, ...named, ...extra.slice(8)].map((r: any) => mapTmdbSearchResult(r, englishName));
 }
 
 export async function tmdbRecommendations(key: string, lang: Lang, type: Kind, tmdbId: number): Promise<Item[]> {

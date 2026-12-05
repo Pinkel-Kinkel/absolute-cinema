@@ -42,7 +42,9 @@ export async function translateTextGoogle(
   const sl = toGoogleLangCode(opts.from || 'auto');
   const tl = toGoogleLangCode(opts.to || 'he');
   const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
-  const r = await api(`/api/fetch?url=${encodeURIComponent(url)}&ttl=${7 * 86400}`);
+  // api forwards RequestInit to fetch on PC; native transports cannot cancel in-flight I/O.
+  const requestInit = { method: 'GET', signal: opts.signal };
+  const r = await api(`/api/fetch?url=${encodeURIComponent(url)}&ttl=${7 * 86400}`, requestInit);
   if (opts.signal?.aborted) throw makeAbortError();
   if (!r.ok) throw new Error(`translate ${r.status}`);
   const j = await r.json();

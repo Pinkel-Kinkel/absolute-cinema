@@ -1,12 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { motion } from 'framer-motion';
-import { useT } from '../i18n';
+import { useLang, useT } from '../i18n';
 import { ProfileMenu } from './Profiles';
-import { useStore } from '../store';
-import type { Settings } from '../types';
+import { NotificationsBell } from './NotificationsBoard';
+import { getSearchIndex, useStore } from '../store';
+import type { Item, Settings } from '../types';
 import { IconBack, IconBookmark, IconCalendar, IconFilm, IconGear, IconHome, IconSearch, IconSpark, IconTv, IconX } from './Icons';
-import { back, navigate } from '../router';
+import { back, navigate, titleHref } from '../router';
 import { BrandMarkSvg, isPrimaryPhoneRoute, phoneRouteTitleKey } from './MobileTabs';
+import { useDebounced } from './ui';
+import { searchTitles } from '../api/meta';
+import { tmdbSuggest } from '../api/tmdb';
+import { imdbVotes } from '../api/ratings';
+import { bestMatches } from '../lib/fuzzy';
+import {
+  dedupeSearchItems,
+  filterObscureSearchResults,
+  flipKeyboardLayout,
+  itemCloseness,
+  pickDidYouMean,
+  rankSearchResults,
+  spellingVariants,
+  suggestFromLocalIndex,
+  typoFallbackQueries,
+} from '../lib/searchRank';
+import './searchSuggest.css';
 
 /** The app's name is fixed; the top bar shows only the A mark. Older saved branding settings are ignored. */
 export const brandOf = (_s?: Settings) => ({ name: 'Absolute Cinema', logo: '', color: 'gradient' as const, font: 'sans' as const });
@@ -20,35 +38,354 @@ const LINKS = [
   { href: '/diary', key: 'diary', icon: IconCalendar },
 ] as const;
 
-/** The search field lives in the top bar on every page: typing there opens the search page and fills it as you go. */
+export const RECENT_SEARCH_KEY = 'ac-recent-searches';
+
+export function saveRecentSearch(q: string) {
+  const clean = q.trim();
+  if (clean.length < 2) return;
+  try {
+    const cur: string[] = JSON.parse(localStorage.getItem(RECENT_SEARCH_KEY) || '[]');
+    const next = [clean, ...cur.filter((x) => x !== clean)].slice(0, 8);
+    localStorage.setItem(RECENT_SEARCH_KEY, JSON.stringify(next));
+  } catch { /* ignore */ }
+}
+
+/** Fast as-you-type autocomplete suggestions: instant local index hits + debounced TMDB/Cinemeta lookup with typo recovery. */
+export function useSearchSuggestions(rawQuery: string, enabled: boolean) {
+  const lang = useLang();
+  const tmdbKey = useStore((s) => s.settings.tmdbKey);
+  const trimmed = rawQuery.trim();
+  const dq = useDebounced(trimmed, 180);
+  const local = useMemo(
+    () => (enabled && trimmed.length >= 2 ? suggestFromLocalIndex(trimmed, getSearchIndex(), 6) : []),
+    [enabled, trimmed],
+  );
+  const [remote, setRemote] = useState<{ q: string; items: Item[]; didYouMean: string | null }>({ q: '', items: [], didYouMean: null });
+
+  useEffect(() => {
+    if (!enabled || dq.length < 2) {
+      setRemote({ q: '', items: [], didYouMean: null });
+      return;
+    }
+    let live = true;
+    const fetchRaw = (query: string) => (
+      tmdbKey
+        ? tmdbSuggest(tmdbKey, lang, query).catch(() => [] as Item[])
+        : searchTitles(query).catch(() => [] as Item[])
+    );
+
+    (async () => {
+      const direct = await fetchRaw(dq);
+      if (!live) return;
+      const dedupedDirect = dedupeSearchItems(direct);
+      const votes = await imdbVotes(dedupedDirect.map((x) => x.imdbId || x.id)).catch(() => new Map<string, number>());
+      if (!live) return;
+      const filteredDirect = filterObscureSearchResults(dq, dedupedDirect, votes);
+      const bestDirect = filteredDirect.reduce((m, it) => Math.max(m, itemCloseness(dq, it)), 0);
+
+      if (filteredDirect.length && bestDirect >= 0.72) {
+        const ranked = rankSearchResults(dq, filteredDirect, votes).slice(0, 6);
+        setRemote({ q: dq, items: ranked, didYouMean: null });
+        return;
+      }
+
+      // Typo-tolerant fallback for autocomplete (at most 1-2 lightweight queries)
+      const flipped = flipKeyboardLayout(dq);
+      const indexGuess = bestMatches(dq, getSearchIndex(), 2, 0.6)[0];
+      const fallbackQs = [
+        ...(indexGuess && indexGuess.s > bestDirect + 0.05 ? [indexGuess.e.n] : []),
+        ...spellingVariants(dq).slice(0, 1),
+        ...typoFallbackQueries(dq).slice(0, 1),
+      ].filter((v, i, arr) => arr.indexOf(v) === i).slice(0, 2);
+
+      const extraLists = fallbackQs.length
+        ? await Promise.all(fallbackQs.map(fetchRaw))
+        : [];
+      if (!live) return;
+
+      const combined = dedupeSearchItems([...dedupedDirect, ...extraLists.flat()]);
+      const allVotes = await imdbVotes(combined.map((x) => x.imdbId || x.id)).catch(() => votes);
+      if (!live) return;
+      const filtered = filterObscureSearchResults(dq, combined, allVotes);
+      const rankQ = flipped && filtered.some((it) => itemCloseness(flipped, it) > itemCloseness(dq, it) + 0.25) ? flipped : dq;
+      const scored = rankSearchResults(rankQ, filtered, allVotes)
+        .filter((it) => Math.max(itemCloseness(dq, it), flipped ? itemCloseness(flipped, it) : 0) >= 0.48)
+        .slice(0, 6);
+      const finalItems = scored.length ? scored : rankSearchResults(dq, filteredDirect, allVotes).slice(0, 6);
+      const dym = scored.length ? pickDidYouMean(dq, scored, flipped) : null;
+      setRemote({ q: dq, items: finalItems, didYouMean: dym });
+    })();
+
+    return () => { live = false; };
+  }, [dq, enabled, lang, tmdbKey]);
+
+  const items = remote.q === trimmed ? remote.items : (remote.q && trimmed.toLowerCase().startsWith(remote.q.toLowerCase()) && remote.items.length ? remote.items : local);
+  const didYouMean = remote.q === trimmed ? remote.didYouMean : null;
+  return { items, didYouMean };
+}
+
+export function SearchSuggestMenu({
+  id,
+  query,
+  items,
+  didYouMean,
+  activeIdx,
+  onHoverIdx,
+  onPickItem,
+  onPickDidYouMean,
+  onSearchAll,
+  onClose,
+}: {
+  id: string;
+  query: string;
+  items: Item[];
+  didYouMean: string | null;
+  activeIdx: number;
+  onHoverIdx: (idx: number) => void;
+  onPickItem: (item: Item) => void;
+  onPickDidYouMean: (corrected: string) => void;
+  onSearchAll: () => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const lang = useLang();
+  const q = query.trim();
+  if (q.length < 2 || (!items.length && !didYouMean)) return null;
+
+  const offset = didYouMean ? 1 : 0;
+  const allIdx = offset + items.length;
+  const kindLabel = (it: Item) => (it.anime ? t('anime') : it.type === 'series' ? t('seriesSingle') : t('movieSingle'));
+  const onBtnKey = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+  };
+
+  return (
+    <div id={id} className="search-suggest-menu" role="listbox" aria-label={t('searchSuggestions')}>
+      {didYouMean ? (
+        <button
+          id={`${id}-opt-0`}
+          type="button"
+          role="option"
+          aria-selected={activeIdx === 0}
+          className={`search-suggest-dym${activeIdx === 0 ? ' active' : ''}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onMouseEnter={() => onHoverIdx(0)}
+          onKeyDown={onBtnKey}
+          onClick={() => onPickDidYouMean(didYouMean)}
+        >
+          <span>{t('didYouMean')}</span>
+          <b dir="auto">{didYouMean}?</b>
+        </button>
+      ) : null}
+      {items.map((it, idx) => {
+        const rowIdx = offset + idx;
+        const score = it.imdbRating || it.tmdbRating;
+        const subName = lang === 'he' && it.searchName && it.searchName.toLowerCase() !== it.name.toLowerCase()
+          ? it.searchName
+          : (it.originalName && it.originalName.toLowerCase() !== it.name.toLowerCase() && !/[\u3040-\u9FFF\uAC00-\uD7AF]/.test(it.originalName) ? it.originalName : '');
+        return (
+          <button
+            key={it.id}
+            id={`${id}-opt-${rowIdx}`}
+            type="button"
+            role="option"
+            aria-selected={activeIdx === rowIdx}
+            className={`search-suggest-item${activeIdx === rowIdx ? ' active' : ''}`}
+            onMouseDown={(e) => e.preventDefault()}
+            onMouseEnter={() => onHoverIdx(rowIdx)}
+            onKeyDown={onBtnKey}
+            onClick={() => onPickItem(it)}
+          >
+            <span className="search-suggest-thumb" aria-hidden="true">
+              {it.poster ? <img src={it.poster} alt="" loading="lazy" /> : (it.name?.[0] || '?').toUpperCase()}
+            </span>
+            <span className="search-suggest-info">
+              <span className="search-suggest-title" dir="auto">{it.name}</span>
+              <span className="search-suggest-meta">
+                <span className="search-suggest-kind">{kindLabel(it)}</span>
+                {it.year ? <span>{it.year}</span> : null}
+                {subName ? <span className="search-suggest-sub" dir="auto">· {subName}</span> : null}
+              </span>
+            </span>
+            {score && score > 0 ? <span className="search-suggest-rating">★ {score.toFixed(1)}</span> : null}
+          </button>
+        );
+      })}
+      <button
+        id={`${id}-opt-${allIdx}`}
+        type="button"
+        role="option"
+        aria-selected={activeIdx === allIdx}
+        className={`search-suggest-all${activeIdx === allIdx ? ' active' : ''}`}
+        onMouseDown={(e) => e.preventDefault()}
+        onMouseEnter={() => onHoverIdx(allIdx)}
+        onKeyDown={onBtnKey}
+        onClick={onSearchAll}
+      >
+        <IconSearch />
+        <span>{t('searchAllResults')}</span>
+        <b dir="auto">"{q}"</b>
+      </button>
+    </div>
+  );
+}
+
+/** The search field lives in the top bar on every page: typing there opens the search page and shows live autocomplete. */
 function NavSearch({ path }: { path: string }) {
   const t = useT();
+  const listId = useId();
   const onSearch = path.startsWith('/search');
   const fromRoute = () => new URLSearchParams(location.hash.split('?')[1] || '').get('q') || '';
   const [val, setVal] = useState(() => (onSearch ? fromRoute() : ''));
+  const [open, setOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
+
+  const { items, didYouMean } = useSearchSuggestions(val, open);
+  const totalOpts = (didYouMean ? 1 : 0) + items.length + (items.length || didYouMean ? 1 : 0);
+
   useEffect(() => {
-    if (!onSearch) setVal('');
-    else if (document.activeElement !== input.current) {
+    setActiveIdx(-1);
+  }, [val, items.length, didYouMean]);
+
+  useEffect(() => {
+    if (!onSearch) {
+      setVal('');
+      setOpen(false);
+    } else if (document.activeElement !== input.current) {
       setVal(fromRoute());
       // Only focus when visible (on phone widths NavSearch is hidden and Search.tsx owns the input)
       if (input.current && input.current.offsetParent !== null) input.current.focus();
     }
-  }, [onSearch]);
+  }, [onSearch, path]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [open]);
+
   const change = (v: string) => {
     setVal(v);
+    setOpen(v.trim().length >= 2);
     navigate('/search' + (v.trim() ? '?q=' + encodeURIComponent(v.trim()) : ''), onSearch);
   };
+
+  const pickItem = (it: Item) => {
+    saveRecentSearch(val);
+    setOpen(false);
+    setActiveIdx(-1);
+    navigate(titleHref(it.type, it.id));
+  };
+
+  const pickDidYouMean = (corrected: string) => {
+    setVal(corrected);
+    setOpen(false);
+    setActiveIdx(-1);
+    saveRecentSearch(corrected);
+    navigate('/search?q=' + encodeURIComponent(corrected), onSearch);
+  };
+
+  const submitAll = () => {
+    const clean = val.trim();
+    setOpen(false);
+    setActiveIdx(-1);
+    if (clean) {
+      saveRecentSearch(clean);
+      navigate('/search?q=' + encodeURIComponent(clean), onSearch);
+    }
+  };
+
+  const onInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      if (open) { e.preventDefault(); setOpen(false); setActiveIdx(-1); }
+      return;
+    }
+    if (e.key === 'Enter') {
+      if (open && activeIdx >= 0 && totalOpts > 0) {
+        e.preventDefault();
+        const offset = didYouMean ? 1 : 0;
+        if (didYouMean && activeIdx === 0) pickDidYouMean(didYouMean);
+        else if (activeIdx >= offset && activeIdx < offset + items.length) pickItem(items[activeIdx - offset]);
+        else submitAll();
+      } else {
+        submitAll();
+      }
+      return;
+    }
+    if (!open || !totalOpts) return;
+    // On TV, tvnav moves real DOM focus into the dropdown buttons; on desktop/keyboard, step activeIdx here.
+    if (document.documentElement.classList.contains('tv')) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIdx((i) => (i + 1) % totalOpts);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIdx((i) => (i <= 0 ? totalOpts - 1 : i - 1));
+    }
+  };
+
   return (
-    <label className="nav-search">
-      <IconSearch />
-      {/* clicking the field again while results are shown goes back to browsing (types, categories, genres) */}
-      <input ref={input} value={val} onChange={(e) => change(e.target.value)}
-        onMouseDown={() => { if (onSearch && val && document.activeElement !== input.current) change(''); }}
-        onFocus={() => { if (!onSearch) navigate('/search' + (val.trim() ? '?q=' + encodeURIComponent(val.trim()) : '')); }}
-        placeholder={t('searchPlaceholder')} aria-label={t('search')} spellCheck={false} />
-      {val ? <button type="button" className="nav-search-clear" onClick={() => { change(''); input.current?.focus(); }} aria-label="clear"><IconX /></button> : null}
-    </label>
+    <div
+      className="nav-search-wrap"
+      ref={wrap}
+      onBlur={(e) => {
+        if (!wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
+      }}
+    >
+      <label className="nav-search">
+        <IconSearch />
+        {/* clicking the field again while results are shown goes back to browsing (types, categories, genres) */}
+        <input
+          ref={input}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={open && totalOpts > 0}
+          aria-controls={listId}
+          aria-activedescendant={open && activeIdx >= 0 ? `${listId}-opt-${activeIdx}` : undefined}
+          value={val}
+          onChange={(e) => change(e.target.value)}
+          onKeyDown={onInputKeyDown}
+          onMouseDown={() => { if (onSearch && val && document.activeElement !== input.current) change(''); }}
+          onFocus={() => {
+            if (!onSearch) navigate('/search' + (val.trim() ? '?q=' + encodeURIComponent(val.trim()) : ''));
+            if (val.trim().length >= 2) setOpen(true);
+          }}
+          placeholder={t('searchPlaceholder')}
+          aria-label={t('search')}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        {val ? (
+          <button
+            type="button"
+            className="nav-search-clear"
+            onClick={() => { change(''); setOpen(false); input.current?.focus(); }}
+            aria-label={t('clear')}
+          >
+            <IconX />
+          </button>
+        ) : null}
+      </label>
+      {open ? (
+        <SearchSuggestMenu
+          id={listId}
+          query={val}
+          items={items}
+          didYouMean={didYouMean}
+          activeIdx={activeIdx}
+          onHoverIdx={setActiveIdx}
+          onPickItem={pickItem}
+          onPickDidYouMean={pickDidYouMean}
+          onSearchAll={submitAll}
+          onClose={() => { setOpen(false); setActiveIdx(-1); input.current?.focus(); }}
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -95,6 +432,7 @@ export function Nav({ path }: { path: string }) {
         ))}
       </div>
       <NavSearch path={path} />
+      <NotificationsBell />
       <a href="#/settings" className="icon-btn hide-sm" aria-label={t('settings')} title={t('settings')}><IconGear /></a>
       <ProfileMenu />
     </nav>

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { align, applyAlignment, worthApplying } from '../src/lib/subsync.ts';
+import { align, alignTimingCandidate, applyAlignment, pickTimingShift, worthApplying } from '../src/lib/subsync.ts';
 
 // real Interstellar subtitle timings (start/end only, no text)
 const fx: Record<string, [number, number][]> = JSON.parse(readFileSync(new URL('./fixtures/interstellar-timing.json', import.meta.url), 'utf8'));
@@ -53,3 +53,16 @@ test('a subtitle already in sync is left alone', () => {
   const a = align(DAA, cues('heb|Interstellar.2014.1080p.BluRay.x264-YIFY'))!;
   assert.equal(worthApplying(a, DAA, cues('heb|Interstellar.2014.1080p.BluRay.x264-YIFY')), false);
 });
+
+test('cached partial-reference alignment preserves the winning timing family', () => {
+  const shifted = HDA.map((c) => ({ ...c, s: c.s + 11, e: c.e + 11 }));
+  const candidates = [
+    { cues: HDA.slice(0, 500), release: 1000 },
+    { cues: shifted, release: 0 },
+  ];
+  const cached = candidates.map((c) => ({ ...c, alignment: alignTimingCandidate(shifted, c.cues) }));
+  assert.deepEqual(pickTimingShift(shifted, cached), pickTimingShift(shifted, candidates));
+  assert.ok(Math.abs(pickTimingShift(shifted, cached)!.offset + 11) < 0.06);
+});
+
+

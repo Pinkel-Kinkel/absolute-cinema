@@ -12,18 +12,18 @@ import { useSeasonArt } from '../api/seasonArt';
 import {
   debridPlaceholderKind, isDebridPlaceholder, isDebridPlaceholderUrl,
   isHardVideoProbe, isLikelyHardVideo, isUndecodableCodec, likelyUnsupportedAudio,
-  nextSource, parseStream, rankStreams, shouldTranscodeVideoToH264,
+  parseStream, rankStreams, shouldTranscodeVideoToH264,
   type AudioContainerHint, type VideoProbeInfo,
 } from '../lib/streams';
 import {
   badStreams, beginRemuxClock, checkPlayable, chooseBestProbedCandidate, demoteBad,
   evaluateSilence, formatQualityBadge, hasCueDurationMismatch, hasEmbeddedEngSub,
-  judgeProbe, markBad, markGood, preferGood, nextBetter, nextSmoothSource, pickProbeCandidates, readSyncOffset,
+  judgeProbe, markBad, markGood, preferGood, nextBetter, nextSmoothSource, pickProbeCandidates,
   releaseFilename, scoreSubtitlesForRelease, settleRemuxClock, streamReleaseId,
-  SYNC_RELEASE_META_KEY, syncStorageKey, writeSyncOffset,
+  syncStorageKey,
   type ProbeLike, type ProbedCandidate, type RemuxClock, type SilenceWindow,
 } from '../lib/failover';
-import { align, applyAlignment, worthApplying, pickTimingShift, type Alignment } from '../lib/subsync';
+import { align, alignTimingCandidate, applyAlignment, worthApplying, pickTimingShift, type Alignment } from '../lib/subsync';
 import {
   getState, toggleMyList, mergePlayedRanges, parseRuntimeSeconds, recordProgress,
   seriesAudio, seriesAudioLang, setSeriesAudio, setSeriesAudioLang, setSeriesSub,
@@ -197,6 +197,7 @@ function mergeOrigSubs(prev: SubtitleTrack[], added: SubtitleTrack[], origLang?:
 
 /** Picks ordered source tracks for automatic Hebrew translation: best English track first, else original-language track. */
 export function pickAutoTranslateCandidates(opts: {
+  target?: 'he' | 'en';
   allSubTracks: SubtitleTrack[] | null;
   origSubTracks: SubtitleTrack[];
   audio: string;
@@ -210,7 +211,7 @@ export function pickAutoTranslateCandidates(opts: {
   const seen = new Set<string>();
   const out: SubtitleTrack[] = [];
   const push = (t?: SubtitleTrack | null) => {
-    if (!t || t.lang === 'heb' || seen.has(t.id)) return;
+    if (!t || normLang(t.lang) === (opts.target || 'he') || seen.has(t.id)) return;
     seen.add(t.id);
     out.push(t);
   };
@@ -232,7 +233,7 @@ export function pickAutoTranslateCandidates(opts: {
     && !failed.has(opts.activeTrack.id) && !sparse.has(opts.activeTrack.id)) {
     push(opts.activeTrack);
   }
-  const engTracks = (opts.allSubTracks || []).filter((s) => s.lang === 'eng');
+  const engTracks = (opts.allSubTracks || []).filter((s) => s.lang === (opts.target === 'en' ? 'heb' : 'eng'));
   for (const s of rankPool(engTracks)) push(s);
 
   const wantOrig = normLang(opts.origLang);
@@ -881,6 +882,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     commitCurrent(stream);
   };
   const failedUrlsRef = useRef<string[]>([]);
+  const playbackFailuresRef = useRef(new Set<string>());
   // wrong copies (foreign audio, tiny picture, wrong length) skipped by themselves, at most 5 times per video
   const autoSwitchRef = useRef(0);
   const manualUrlRef = useRef<string | null>(null);
@@ -955,6 +957,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [origOnlineSubs, setOrigOnlineSubs] = useState<SubtitleTrack[]>([]);
   const [origEmbeddedSubs, setOrigEmbeddedSubs] = useState<SubtitleTrack[]>([]);
   const [autoTrEnabled, setAutoTrEnabled] = useState(false);
+  const [autoTrTarget, setAutoTrTarget] = useState<'he' | 'en'>('he');
+  const [autoTrSoundReady, setAutoTrSoundReady] = useState(false);
   const autoTrEnabledRef = useRef(false);
   autoTrEnabledRef.current = autoTrEnabled;
   const [autoTrSourceTrack, setAutoTrSourceTrack] = useState<SubtitleTrack | null>(null);
@@ -967,7 +971,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const currentReleaseName = useMemo(() => releaseFilename(current), [current]);
   // With no hash-matched subtitle, let the loaded candidates vote on the timing family that fits
   // this copy (see pickTimingShift); used for chosen subtitles and for the auto-translation source.
-  const familyAlign = async (cues: Cue[], excludeId: string, load: (t: SubtitleTrack) => Promise<Cue[]>): Promise<Alignment | null> => {
+  const familyAlign = async (cues: Cue[], excludeId: string, load: (t: SubtitleTrack) => Promise<Cue[]>, isLive: () => boolean): Promise<Alignment | null> => {
     // The PC knows the true timing (it reads the copy's built-in subtitle) and stores the shift for
     // this film + copy + subtitle file in the account (ac-sync-* keys sync), so the phone/TV,
     // which cannot read built-in subtitles, reuse it instead of guessing between timing families.
@@ -975,7 +979,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const shared = Number((() => { try { return localStorage.getItem(shareKey); } catch { return null; } })());
     const hasEmbedded = (allSubTracksRef.current || []).some((x) => x.embedded && !isSignsSub(x) && (x.lang === 'eng' || x.lang === 'heb'));
     if (!hasEmbedded && Number.isFinite(shared) && shared !== 0) {
-      setTimingOptions([0]);
+      if (isLive()) setTimingOptions([0]);
       return Math.abs(shared) < 0.01 ? null : { offset: shared, ratio: 1, matched: 999, confidence: 1 };
     }
     const pool = scoreSubtitlesForRelease(
@@ -983,7 +987,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         && !failedSubsRef.current.has(x.id) && (x.lang === 'eng' || x.lang === 'heb')),
       { releaseName: currentReleaseName },
     ).slice(0, 4);
-    const cands: { cues: Cue[]; release: number }[] = [];
+    const cands: { cues: Cue[]; release: number; alignment?: Alignment | null }[] = [];
     // A text subtitle inside the file itself (PC: extracted by the local server) matches this copy by
     // definition: the first ~25 s of extraction (dozens of lines) is plenty to vote with top weight.
     const emb = (allSubTracksRef.current || []).find((x) => x.embedded && !isSignsSub(x) && x.id !== excludeId && (x.lang === 'eng' || x.lang === 'heb'));
@@ -1002,6 +1006,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     for (const tr of pool) {
       try { const c = await load(tr); if (c.length) cands.push({ cues: c, release: tr.score }); } catch { /* skip */ }
     }
+    if (!isLive()) return null;
+    for (const c of cands) c.alignment = alignTimingCandidate(cues, c.cues);
     const best = pickTimingShift(cues, cands);
     if (authoritative && (!best || best.ratio === 1)) {
       // 0.001 stands for 'no shift' (a zero offset is not stored or synced)
@@ -1011,7 +1017,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const applied = best ? best.offset : 0;
     const fams = [0];
     for (const c of cands) {
-      const a = align(cues, c.cues);
+      const a = c.alignment;
       if (!a || a.confidence < 0.3 || a.matched < 25 || a.ratio !== 1) continue;
       const rel = Math.round((a.offset - applied) * 100) / 100;
       if (!fams.some((f) => Math.abs(f - rel) < 0.6)) fams.push(rel);
@@ -1067,30 +1073,33 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const cuesRef = useRef<Cue[]>([]);
   cuesRef.current = cues;
   const audioSyncKey = useRef('');
+  const audioStopRef = useRef<(() => void) | null>(null);
+  const [subSyncPending, setSubSyncPending] = useState(false);
+  const [familyReady, setFamilyReady] = useState(false);
   const cueLanguage = useRef('');
   const embeddedCuesCacheRef = useRef<Map<string, Cue[]>>(new Map());
   const subSelRef = useRef<SubtitleTrack | null>(null);
   subSelRef.current = subSel;
   const [offset, setOffsetState] = useState(0);
+  const offsetTrack = autoTrEnabled ? `auto:${autoTrTarget}:${autoTrSourceTrack?.id || ''}` : `${subSel?.lang || ''}:${subSel?.id || ''}:${subSel?.url || ''}`;
+  const offsetKey = `${syncStorageKey(videoId)}:track:${encodeURIComponent(currentReleaseId || current?.url || '')}:${encodeURIComponent(offsetTrack)}`;
   useEffect(() => {
-    const raw = localStorage.getItem(syncStorageKey(videoId));
-    const metaRaw = localStorage.getItem(SYNC_RELEASE_META_KEY);
-    setOffsetState(readSyncOffset(raw, currentReleaseId || undefined, metaRaw, videoId));
-  }, [videoId, currentReleaseId]);
+    try {
+      const saved = Number(localStorage.getItem(offsetKey));
+      setOffsetState(!autoTrEnabled && (subSel?.synced || subSel?.embedded) ? 0 : Number.isFinite(saved) ? saved : 0);
+    } catch { setOffsetState(0); }
+  }, [offsetKey]);
   const setOffset = useCallback((nextOrFn: number | ((prev: number) => number)) => {
     setOffsetState((prev) => {
       const rawNext = typeof nextOrFn === 'function' ? nextOrFn(prev) : nextOrFn;
       const next = Number.isFinite(rawNext) ? Math.round(rawNext * 100) / 100 : 0;
       try {
-        const key = syncStorageKey(videoId);
-        const { value, metaRaw } = writeSyncOffset(localStorage.getItem(SYNC_RELEASE_META_KEY), videoId, currentReleaseId, next);
-        localStorage.setItem(SYNC_RELEASE_META_KEY, metaRaw);
-        if (next === 0) localStorage.removeItem(key);
-        else localStorage.setItem(key, value);
+        if (next === 0) localStorage.removeItem(offsetKey);
+        else localStorage.setItem(offsetKey, String(next));
       } catch { /* storage full */ }
       return next;
     });
-  }, [videoId, currentReleaseId]);
+  }, [offsetKey]);
 
   const [hlsLevels, setHlsLevels] = useState<{ height: number; i: number }[]>([]);
   const [hlsLevel, setHlsLevel] = useState(-1);
@@ -1380,6 +1389,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     debridSinceRef.current = 0;
     placeholderHitRef.current = false;
     failedUrlsRef.current = [];
+    playbackFailuresRef.current.clear();
     autoSwitchRef.current = 0;
     manualUrlRef.current = null;
     setDebridPreparing(false);
@@ -1433,6 +1443,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     debridSinceRef.current = 0;
     placeholderHitRef.current = false;
     failedUrlsRef.current = [];
+    playbackFailuresRef.current.clear();
     preprobedCheckedRef.current = null;
     setDebridPreparing(false);
     setSourcesOpen(false);
@@ -1594,7 +1605,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             markBad(id, item.stream);
           }
         }
-        if (chosen.url) preprobedCheckedRef.current = chosen.url;
+        if (chosen.url && results.some((r) => r.stream.url === chosen.url && r.probe)) preprobedCheckedRef.current = chosen.url;
         setCurrent(chosen);
       } finally {
         pickCtrl.signal.removeEventListener('abort', abortPar);
@@ -1761,8 +1772,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       : failedUrlsRef.current;
     failedUrlsRef.current = failed;
 
-    const next = nextSource(source, streams || [], failed, { preferCached: true });
-    if (next && failed.length < 10) {
+    const next = nextBetter(source, streams || [], failed, badStreams(id), { preferCached: true });
+    if (next) {
       setCurrent(next);
       return;
     }
@@ -1774,7 +1785,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       setSourcesOpen(true);
       setFatal(true);
     }
-  }, [streams, scheduleDebridRetry]);
+  }, [streams, id, scheduleDebridRetry]);
 
   const onSourceError = useCallback((reason: 'error' | 'slow' = 'error') => {
     if (placeholderHitRef.current || debridSleepingRef.current) return;
@@ -1803,8 +1814,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       ? failedUrlsRef.current
       : [...failedUrlsRef.current, current.url];
     failedUrlsRef.current = failed;
-    const next = nextSource(current, streams, failed, { preferCached: debridPreparing });
-    if (next && failed.length < 6) {
+    // only copies that really played and failed count toward the limit (uncached RD skips do not)
+    playbackFailuresRef.current.add(current.url);
+    const next = nextBetter(current, streams, failed, badStreams(id), { preferCached: debridPreparing });
+    if (next && playbackFailuresRef.current.size < 6) {
       const at = getRealTime();
       startAt.current = at > 1 ? at : startAt.current;
       if (!debridPreparing) toast(reason === 'slow' ? t('slowSource') : t('playError'));
@@ -1815,7 +1828,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       setDebridPreparing(false);
       setFatal(true);
     }
-  }, [current, streams, debridPreparing, t, getRealTime, startRemux, stopRemuxToDirect, capturePlayedRanges, scheduleDebridRetry]);
+  }, [current, streams, id, debridPreparing, t, getRealTime, startRemux, stopRemuxToDirect, capturePlayedRanges, scheduleDebridRetry]);
 
   // the copy opened but is the wrong one (no original/English audio, under 480p, wrong length, missing anime subs, or silent):
   // remember it for this title and move to the next-best copy without asking; false when there is nothing better to try
@@ -1892,7 +1905,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         onSourceError('error');
         return;
       }
-      resolveSingleLazyStream(current, rdKey, probeCtrl.signal).then((res) => {
+      let lazyTimer: ReturnType<typeof setTimeout>;
+      Promise.race([
+        resolveSingleLazyStream(current, rdKey, probeCtrl.signal),
+        new Promise<never>((_, reject) => {
+          lazyTimer = setTimeout(() => { probeCtrl.abort(); reject(new Error('RD resolution timeout')); }, 30000);
+        }),
+      ]).then((res) => {
+        clearTimeout(lazyTimer);
         if (cancelled) return;
         if (res.cached && res.stream.url && !isLazyRdUrl(res.stream.url)) {
           if (approvedQualityCopy.current === url) approvedQualityCopy.current = res.stream.url;
@@ -1909,8 +1929,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         }
         const wasManual = manualUrlRef.current === url;
         if (wasManual) toast(t('rdNotCached'));
-        const next = streams ? nextSource(current, streams, failed, { preferCached: true }) : null;
-        if (next && failed.length < 10) {
+        const next = streams ? nextBetter(current, streams, failed, badStreams(id), { preferCached: true }) : null;
+        if (next) {
           if (approvedQualityCopy.current === url && next.url) approvedQualityCopy.current = next.url;
           setCurrent(next);
         } else {
@@ -2254,11 +2274,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const timer = setTimeout(() => {
       if (debridSleepingRef.current || placeholderHitRef.current || probingRef.current) return;
       const el = video.current;
-      if (!el || (el.paused && el.readyState >= 3)) return;
+      if (!el || el.paused) return;
       onSourceError('slow');
     }, limit);
     return () => clearTimeout(timer);
-  }, [current?.url, waiting, fatal, sourcesOpen, retryNonce, remuxGen, probing, onSourceError]);
+  }, [current?.url, waiting, playing, fatal, sourcesOpen, retryNonce, remuxGen, probing, onSourceError]);
 
   // native audio tracks (Safari, Electron with AudioVideoTracks, or Chromium with flag)
   const refreshNativeAudio = () => {
@@ -2654,8 +2674,24 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   // Fetch cues for the selected subtitle track (online JSON or streaming progressive WebVTT); auto-fallback on error/sparse.
   useEffect(() => {
+    audioStopRef.current?.();
+    audioStopRef.current = null;
+    audioSyncKey.current = '';
+    setSubSyncPending(false);
+    setFamilyReady(false);
+    setAutoTrSoundReady(false);
+    timingOptionsRef.current = [0];
+    setTimingOptions([0]);
+    return () => {
+      audioSyncKey.current = '';
+      audioStopRef.current?.();
+      audioStopRef.current = null;
+    };
+  }, [subSel, subRetry, current?.url, autoTrEnabled, autoTrTarget, autoTrSourceNonce]);
+
+  useEffect(() => {
     cuesTrackIdRef.current = null;
-    if (!subSel || cueLanguage.current !== subSel.lang) setCues([]);
+    setCues([]);
     setSyncNote(null);
     if (!subSel) { setSubErr(null); return; }
     let live = true; const abort = new AbortController();
@@ -2664,6 +2700,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       cueLanguage.current = subSel.lang;
       cuesTrackIdRef.current = subSel.id;
       setCues(localCues.current);
+      setFamilyReady(true);
       return () => { live = false; abort.abort(); };
     }
 
@@ -2673,6 +2710,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         cueLanguage.current = subSel.lang;
         cuesTrackIdRef.current = subSel.id;
         setCues(cached);
+        setFamilyReady(true);
         return () => { live = false; abort.abort(); };
       }
     }
@@ -2741,7 +2779,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       cueLanguage.current = subSel.lang;
       cuesTrackIdRef.current = subSel.id;
       setCues(mine);
-      if (subSel.synced) return;
+      if (subSel.synced || subSel.embedded) return;
       const usable = (x: SubtitleTrack) => !x.embedded && !isSignsSub(x) && x.id !== subSel.id && !failedSubsRef.current.has(x.id) && !sparseSubsRef.current.has(x.id);
       // A file whose lines run outside the film (e.g. every line hours late) is aligned to any other
       // subtitle, even one in another language and not marked as matching, since nothing could be worse.
@@ -2757,7 +2795,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       }
       if (!live) return;
       if (!refCues.length) {
-        const fam = await familyAlign(mine, subSel.id, loadOnline);
+        const fam = await familyAlign(mine, subSel.id, loadOnline, () => live);
         if (!live || !fam) return;
         setCues(applyAlignment(mine, fam));
         setSyncNote({ offset: fam.offset, ratio: fam.ratio });
@@ -2785,10 +2823,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       } else {
         setSubErr(t('subLoadFailed'));
       }
-    });
+    }).finally(() => { if (live) setFamilyReady(true); });
 
     return () => { live = false; abort.abort(); };
-  }, [subSel, subRetry]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [subSel, subRetry, current?.url]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------- automatic Hebrew subtitle translation (item 66) ----------
   const origSubTracks = useMemo(
@@ -2801,6 +2839,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   );
   const autoTrCandidates = useMemo(
     () => pickAutoTranslateCandidates({
+      target: autoTrTarget,
       allSubTracks,
       origSubTracks,
       audio: subAudioLang,
@@ -2809,7 +2848,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       failedIds: failedSubsRef.current,
       sparseIds: sparseSubsRef.current,
     }),
-    [allSubTracks, origSubTracks, subAudioLang, origLang, subSel],
+    [allSubTracks, origSubTracks, subAudioLang, origLang, subSel, autoTrTarget],
   );
   const autoTrCandidatesRef = useRef(autoTrCandidates);
   autoTrCandidatesRef.current = autoTrCandidates;
@@ -2907,7 +2946,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
               }
             } else {
               // translate a source already moved to this copy's timing family, so the Hebrew lands in sync
-              const fam = await familyAlign(loaded, cand.id, (tr) => fetchOnline(tr));
+              const fam = await familyAlign(loaded, cand.id, (tr) => fetchOnline(tr), () => live);
               if (!live || abort.signal.aborted) return;
               if (fam) {
                 loaded = applyAlignment(loaded, fam);
@@ -2948,83 +2987,97 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   // Sound-based subtitle sync. PC: the local server measures 2.5 min of the film's speech in a few
   // seconds (/api/speech); phone/TV: the player listens ~2 min through the app's relay. Lines stay
   // hidden ('מסנכרן כתוביות…') until the timing is settled, so out-of-sync text is never shown.
-  const audioStopRef = useRef<(() => void) | null>(null);
-  const [subSyncPending, setSubSyncPending] = useState(false);
-  const cuesReady = cues.length >= 20;
+  const soundTrack = autoTrEnabled ? autoTrSourceTrack : subSel;
+  const soundCues = autoTrEnabled ? autoTrSourceCues : cues;
+  const soundReady = autoTrEnabled ? !!autoTrSourceCues?.length : familyReady;
   useEffect(() => {
     const el = video.current;
-    if (!el || !subSel || subSel.embedded || subSel.synced || !cuesReady || !playing) return;
-    const key = `${subSel.id}|${current?.url || ''}`;
+    if (!el || !soundReady || !soundTrack || !soundCues?.length || (!autoTrEnabled && cuesTrackIdRef.current !== soundTrack.id)) return;
+    if (soundTrack.embedded || soundTrack.synced || soundCues.length < 20) {
+      setSubSyncPending(false);
+      if (autoTrEnabled) setAutoTrSoundReady(true);
+      return;
+    }
+    const key = JSON.stringify([soundTrack.id, current?.url, autoTrEnabled, autoTrTarget, subRetry, autoTrSourceNonce]);
     if (audioSyncKey.current === key) return;
     const viaServer = runMode === 'server' && ffmpegOkRef.current && !!current?.url && /^https?:\/\//.test(current.url);
-    if (!viaServer && !canHear(el)) return;
-    audioSyncKey.current = key;
+    if (!viaServer && !canHear(el)) {
+      setSubSyncPending(false);
+      if (autoTrEnabled) setAutoTrSoundReady(true);
+      return;
+    }
+    setSubSyncPending(true);
+    if (!playing) return;
     audioStopRef.current?.();
-    const subId = subSel.id;
-    // the timings the other subtitle files use for this film: the sound picks one of them
+    audioSyncKey.current = key;
+    const baseline = soundCues;
+    const request = new AbortController();
+    let cancelled = false;
+    let settled = false;
     const familyCands = (async () => {
-      if (timingOptionsRef.current.length > 1) return timingOptionsRef.current;
-      const mine = cuesRef.current;
-      const pool = (allSubTracksRef.current || []).filter((x) => !x.embedded && !isSignsSub(x) && x.id !== subId && (x.lang === 'eng' || x.lang === 'heb')).slice(0, 5);
+      if (timingOptionsRef.current.length > 1) return [...timingOptionsRef.current];
+      const pool = (allSubTracksRef.current || []).filter((x) => !x.embedded && !isSignsSub(x) && x.id !== soundTrack.id && (x.lang === 'eng' || x.lang === 'heb')).slice(0, 5);
       const out = [0];
       for (const tr of pool) {
+        if (cancelled) break;
         try {
-          const path = `/api/subtitle?url=${encodeURIComponent(tr.url)}&lang=${tr.lang}`;
-          const r = await (runMode === 'server' ? fetch(path) : api(path));
+          const path = '/api/subtitle?url=' + encodeURIComponent(tr.url) + '&lang=' + tr.lang;
+          const r = await (runMode === 'server' ? fetch(path, { signal: request.signal }) : api(path));
           const list: Cue[] = r.ok ? ((await r.json())?.cues || []) : [];
-          const a = list.length ? align(mine, list) : null;
+          const a = list.length ? align(baseline, list) : null;
           if (a && a.ratio === 1 && a.confidence >= 0.3 && a.matched >= 25 && !out.some((o) => Math.abs(o - a.offset) < 0.6)) out.push(Math.round(a.offset * 100) / 100);
         } catch { /* skip */ }
       }
       return out;
     })();
-    let settled = false;
     const finish = async (samples: { t: number; e: number }[] | null) => {
-      if (settled || audioSyncKey.current !== key) return;
+      if (settled || cancelled || audioSyncKey.current !== key) return;
       settled = true;
-      const cands = await familyCands;
-      // choosing between the files' timings is reliable; a free search only when there is no choice
-      const r = samples ? bestSpeechShift(samples, cuesRef.current, 25, cands.length > 1 ? cands : []) : null;
+      // A stalled subtitle provider must not extend the speech deadline indefinitely.
+      let familyTimer: ReturnType<typeof setTimeout> | undefined;
+      const cands = await Promise.race([familyCands, new Promise<number[]>((resolve) => {
+        familyTimer = setTimeout(() => resolve([0]), 2000);
+      })]);
+      clearTimeout(familyTimer);
+      if (cancelled || audioSyncKey.current !== key) return;
+      const r = samples ? bestSpeechShift(samples, baseline, 25, cands.length > 1 ? cands : []) : null;
       (window as any).__acSync = { via: viaServer ? 'server' : 'live', samples: samples?.length || 0, cands, r, debug: lastSpeechDebug };
-      if (audioSyncKey.current === key && r && Math.abs(r.offset) >= 0.3) {
-        setCues((c) => applyAlignment(c, { offset: r.offset, ratio: 1, matched: 0, confidence: 1 }));
+      if (r && Math.abs(r.offset) >= 0.3) {
+        const aligned = applyAlignment(baseline, { offset: r.offset, ratio: 1, matched: 0, confidence: 1 });
+        if (autoTrEnabled) setAutoTrSourceCues(aligned); else setCues(aligned);
+        setTimingOptions(cands.map((o) => Math.round((o - r.offset) * 100) / 100));
         setSyncNote({ offset: r.offset, ratio: 1 });
         toast(t('subSyncedByAudio'));
       }
       setSubSyncPending(false);
+      if (autoTrEnabled) setAutoTrSoundReady(true);
+      request.abort();
+      stopListening?.();
     };
-    setSubSyncPending(true);
-    // never keep the lines hidden for long if the sound cannot be read
     const got: { t: number; e: number }[] = [];
-    // the server windows take ~10-25 s while the film also streams; use whatever arrived by then
     const giveUp = window.setTimeout(() => { void finish(got.length ? got : null); }, viaServer ? 50000 : 150000);
+    let stopListening: (() => void) | undefined;
+    audioStopRef.current = () => { cancelled = true; request.abort(); stopListening?.(); window.clearTimeout(giveUp); };
     if (viaServer) {
-      // three stretches of the film at once: one stretch can be music-heavy and undecided
       const a = remuxRef.current.active ? remuxRef.current.audioIdx : (audioTrack || 0);
       const dur = getEffDuration() || 0;
       const here = Math.max(30, Math.round(getRealTime()));
       const starts = [here, here + 700, here + 1400].map((x) => (dur > 400 ? Math.min(x, dur - 200) : x)).filter((x, i, l) => l.indexOf(x) === i);
-      Promise.all(starts.map((from) => fetch(`/api/speech?url=${encodeURIComponent(current!.url!)}&from=${from}&dur=150&a=${a}`)
+      Promise.all(starts.map((from) => fetch('/api/speech?url=' + encodeURIComponent(current!.url!) + '&from=' + from + '&dur=150&a=' + a, { signal: request.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((j) => { if (Array.isArray(j?.samples)) for (const [tt, e] of j.samples as [number, number][]) got.push({ t: tt, e }); })
         .catch(() => null)))
-        .then(() => {
-          window.clearTimeout(giveUp);
-          void finish(got.length ? got : null);
-        });
-      audioStopRef.current = () => window.clearTimeout(giveUp);
+        .then(() => { window.clearTimeout(giveUp); void finish(got.length ? got : null); });
     } else {
-      const stop = listenForSpeech(el, 120, (samples) => { window.clearTimeout(giveUp); void finish(samples); });
-      audioStopRef.current = () => { stop(); window.clearTimeout(giveUp); };
+      stopListening = listenForSpeech(el, 120, (samples) => { window.clearTimeout(giveUp); void finish(samples); });
     }
-  }, [subSel, cuesReady, playing, current?.url, t]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => { audioStopRef.current?.(); }, []);
+  }, [soundTrack, soundReady, playing, current?.url, autoTrEnabled, autoTrTarget, subRetry, autoTrSourceNonce, t]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const autoTr = useAutoTranslate({
-    enabled: autoTrEnabled && !!autoTrSourceCues?.length,
+    enabled: autoTrEnabled && autoTrSoundReady && !!autoTrSourceCues?.length,
     sourceCues: autoTrSourceCues,
     from: autoTrFrom,
-    to: 'he',
+    to: autoTrTarget,
     title: englishTitle || meta?.name || undefined,
     titleId: imdbVideoId || videoId,
     release: currentReleaseName || currentReleaseId || undefined,
@@ -3057,27 +3110,24 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     prevAutoStatusRef.current = autoTrStatus;
   }, [autoTrStatus, t]);
 
-  const startAutoTranslate = useCallback(() => {
-    if (autoTrEnabled && autoTrStatus !== 'error') return;
-    const best = autoTrCandidatesRef.current[0];
+  const startAutoTranslate = useCallback((target: 'he' | 'en' = 'he') => {
+    if (autoTrEnabled && autoTrTarget === target && autoTrStatus !== 'error') return;
+    const best = pickAutoTranslateCandidates({ target, allSubTracks, origSubTracks, audio: subAudioLang, origLang, activeTrack: subSel, failedIds: failedSubsRef.current, sparseIds: sparseSubsRef.current })[0];
     if (!best) return;
-    manualSub.current = { key: current?.url || '', lang: 'heb-auto', trackId: best.id };
-    sessionSubLangRef.current = 'heb-auto';
+    setAutoTrTarget(target);
+    manualSub.current = { key: current?.url || '', lang: target === 'he' ? 'heb-auto' : 'eng-auto', trackId: best.id };
+    sessionSubLangRef.current = manualSub.current.lang;
     setSubErr(null);
     setAutoTrSourceErr(null);
-    if (subSel && subSel.id === best.id && cuesTrackIdRef.current === best.id && cues.length > 0) {
-      setAutoTrSourceTrack(best);
-      setAutoTrSourceCues(cues);
-      setAutoTrSourceLoading(false);
-    } else {
-      setAutoTrSourceTrack(best);
-      setAutoTrSourceCues(null);
-      setAutoTrSourceNonce((n) => n + 1);
-    }
+    // Reload the source: displayed cues may still be in family/speech alignment, or already shifted.
+    setAutoTrSourceTrack(best);
+    setAutoTrSourceCues(null);
+    setAutoTrSoundReady(false);
+    setAutoTrSourceNonce((n) => n + 1);
     setSubSel(null);
     setAutoTrEnabled(true);
     flashOsd(t('subAutoTranslating'));
-  }, [autoTrEnabled, autoTrStatus, current?.url, subSel, cues, flashOsd, t]);
+  }, [autoTrEnabled, autoTrTarget, autoTrStatus, allSubTracks, origSubTracks, subAudioLang, origLang, current?.url, subSel, flashOsd, t]);
 
   const retryAutoTranslate = useCallback(() => {
     setAutoTrSourceErr(null);
@@ -3481,7 +3531,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     ? `${seasonPrefix}${t('season')} ${episode.season} · ${t('episode')} ${episode.episode}${episode.title ? ' · ' + episode.title : ''}`
     : meta?.year || '';
   const displayedCues = autoTrEnabled ? (autoTr.cues || []) : cues;
-  const rtlSub = autoTrEnabled || subSel?.lang === 'heb';
+  const rtlSub = autoTrEnabled ? autoTrTarget === 'he' : subSel?.lang === 'heb';
   const loadBg = seasonArt.background || episode?.thumbnail || meta?.background;
   const loadIsPoster = !!loadBg && !!seasonArt.poster && loadBg === seasonArt.poster;
   const subBgOpacity = settings.subBackground || 0;
@@ -3684,7 +3734,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       </div> : null}
       <Reactions />
       {subSyncPending ? <div className="sub-sync-pending">{t('subSyncing')}</div> : null}
-      <SubtitleOverlay fill={fill} videoRef={video} cues={subSyncPending ? NO_CUES : displayedCues} offset={offset} rtl={rtlSub} autoTranslated={autoTrEnabled} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
+      <SubtitleOverlay fill={fill} videoRef={video} cues={subSyncPending || (!autoTrEnabled && !!subSel && !subSel.synced && !subSel.embedded && !familyReady) || (autoTrEnabled && !autoTrSoundReady) ? NO_CUES : displayedCues} offset={offset} rtl={rtlSub} autoTranslated={autoTrEnabled} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
 
       <AnimatePresence>
         {!qualityGate && !sourcesOpen && ((!fatal && streams?.length !== 0 && !firstFrame) || debridPreparing) ? (
@@ -3875,7 +3925,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                     subErr={subErr}
                     searching={!!current?.url && onlineSubsDoneUrl !== current.url}
                     autoTranslate={{
-                      available: (!hasHebrewTrack || autoTrEnabled) && autoTrCandidates.length > 0,
+                      available: true,
+                      targets: (['he', 'en'] as const).filter((target) =>
+                        !(allSubTracks || []).some((s) => normLang(s.lang) === target)
+                        && pickAutoTranslateCandidates({ target, allSubTracks, origSubTracks, audio: subAudioLang, origLang }).length > 0),
+                      target: autoTrTarget,
                       active: autoTrEnabled,
                       status: autoTrStatus,
                       done: autoTr.done,

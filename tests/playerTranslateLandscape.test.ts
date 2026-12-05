@@ -37,7 +37,7 @@ test('SubtitleMenu offers auto-translate Hebrew when no Hebrew track exists, sho
   const src = read('src/components/SubtitleMenu.tsx');
 
   // Auto-translate option shown in the Hebrew slot when no real Hebrew tracks exist
-  assert.match(src, /if \(L === 'heb' && !list\.length && auto\?\.available\)/);
+  assert.match(src, /if \(!list\.length && auto\?\.available && \(auto\.targets \|\| \['he'\]\)\.includes\(target\)\)/);
   assert.match(src, /t\('subAutoTranslate'\)/);
   assert.match(src, /className="sm-auto-badge"[^>]*>\{t\('subAutoTranslatedTag'\)\}/);
   assert.match(src, /t\('subAutoTranslating'\)/);
@@ -46,7 +46,7 @@ test('SubtitleMenu offers auto-translate Hebrew when no Hebrew track exists, sho
   assert.match(src, /role="alert"/);
   assert.match(src, /auto!\.error \|\| t\('subAutoTranslateFailed'\)/);
   assert.match(src, /onClick=\{\(\) => auto!\.onRetry\(\)\}>\{t\('retry'\)\}/);
-  assert.match(src, /if \(autoError\) auto!\.onRetry\(\); else auto!\.onSelect\(\);/);
+  assert.match(src, /if \(autoError && [^;]+auto!\.onRetry\(\); else auto!\.onSelect\(target\);/);
 
   // Off checkmark and Sync tool account for active auto-translated subtitles
   assert.match(src, /const hasActiveSubs = !!selected \|\| autoActive;/);
@@ -60,21 +60,21 @@ test('Player wires useAutoTranslate progressively from current time on best Engl
 
   // Imports and calls useAutoTranslate with dynamic priorityTime from getRealTime
   assert.match(src, /import \{ useAutoTranslate \} from '\.\.\/lib\/autoTranslate';/);
-  assert.match(src, /useAutoTranslate\(\{[\s\S]*?sourceCues: autoTrSourceCues,[\s\S]*?from: autoTrFrom,[\s\S]*?to: 'he',[\s\S]*?priorityTime: getRealTime\(\),[\s\S]*?getPriorityTime: getRealTime,/);
+  assert.match(src, /useAutoTranslate\(\{[\s\S]*?sourceCues: autoTrSourceCues,[\s\S]*?from: autoTrFrom,[\s\S]*?to: autoTrTarget,[\s\S]*?priorityTime: getRealTime\(\),[\s\S]*?getPriorityTime: getRealTime,/);
 
   // Candidate selection: English first, fallback to original-language tracks (online + embedded)
   assert.match(src, /export function pickAutoTranslateCandidates\(/);
   assert.match(src, /origOnlineSubs/);
   assert.match(src, /origEmbeddedSubs/);
-  assert.match(src, /const engTracks = \(opts\.allSubTracks \|\| \[\]\)\.filter\(\(s\) => s\.lang === 'eng'\);/);
+  assert.match(src, /const engTracks = [^;]+opts\.target === 'en' \? 'heb' : 'eng'/);
 
   // Displays translated cues with RTL + HUD 'מתורגם אוטומטית' tag + error toast
   assert.match(src, /const displayedCues = autoTrEnabled \? \(autoTr\.cues \|\| \[\]\) : cues;/);
-  assert.match(src, /const rtlSub = autoTrEnabled \|\| subSel\?\.lang === 'heb';/);
+  assert.match(src, /const rtlSub = autoTrEnabled \? autoTrTarget === 'he' : subSel\?\.lang === 'heb';/);
   assert.match(src, /className=\{`tag sub-auto-tag/);
   assert.match(src, /toast\(t\('subAutoTranslateFailed'\)\)/);
   // lines stay hidden (NO_CUES) while their timing is being matched to the sound
-  assert.match(src, /<SubtitleOverlay[\s\S]*?cues=\{subSyncPending \? NO_CUES : displayedCues\}[\s\S]*?rtl=\{rtlSub\}[\s\S]*?autoTranslated=\{autoTrEnabled\}/);
+  assert.match(src, /<SubtitleOverlay[\s\S]*?cues=\{subSyncPending[^}]+\? NO_CUES : displayedCues\}[\s\S]*?rtl=\{rtlSub\}[\s\S]*?autoTranslated=\{autoTrEnabled\}/);
 
   // Selecting Off/Hebrew/English cleanly turns off auto-translate; auto-pick does not clobber active auto-translate
   assert.match(src, /if \(!allSubTracks \|\| autoTrEnabledRef\.current\) return;/);
@@ -137,6 +137,7 @@ test('auto-translate engine surfaces clear failure when both primary and fallbac
     release: '1080p.WEB-DL',
     sourceTrackId: 'eng-1',
     cache,
+    engineName: 'gemini',
     translateBatch: async (input) => {
       retryCalls++;
       return input.texts.map((t) => `ניסיון2 ${t}`);

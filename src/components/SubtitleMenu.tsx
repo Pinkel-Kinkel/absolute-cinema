@@ -26,12 +26,14 @@ type View = 'main' | 'timing' | 'size' | 'pos';
 
 export interface AutoTranslateMenuProps {
   available: boolean;
+  targets?: readonly ('he' | 'en')[];
+  target?: 'he' | 'en';
   active: boolean;
   status: 'idle' | 'loading' | 'translating' | 'ready' | 'error';
   done: number;
   total: number;
   error: string | null;
-  onSelect: () => void;
+  onSelect: (target: 'he' | 'en') => void;
   onRetry: () => void;
 }
 
@@ -78,16 +80,16 @@ export function SubtitleMenu(props: {
   const autoBusy = autoActive && (auto?.status === 'loading' || auto?.status === 'translating');
   const autoError = autoActive && auto?.status === 'error';
 
-  const renderAutoHebRow = (key: string) => (
-    <div key={key} className={`sm-lang ${autoActive ? 'on' : ''}`}>
+  const renderAutoRow = (key: string, target: 'he' | 'en') => (
+    <div key={key} className={`sm-lang ${autoActive && (auto?.target || 'he') === target ? 'on' : ''}`}>
       <button
         className="sm-row"
-        onClick={() => { if (autoError) auto!.onRetry(); else auto!.onSelect(); }}
+        onClick={() => { if (autoError && (auto?.target || 'he') === target) auto!.onRetry(); else auto!.onSelect(target); }}
       >
-        <span className="ck">{autoActive ? <IconCheck /> : null}</span>
+        <span className="ck">{autoActive && (auto?.target || 'he') === target ? <IconCheck /> : null}</span>
         <span className="grow">
-          <b>{t('subAutoTranslate')}</b>
-          {autoActive ? (
+          <b>{target === 'he' ? t('subAutoTranslate') : `${t('english')} · ${t('subAutoTranslatedTag')}`}</b>
+          {autoActive && (auto?.target || 'he') === target ? (
             <span className="sm-auto-meta">
               <span className="sm-auto-badge">{t('subAutoTranslatedTag')}</span>
               {autoBusy ? (
@@ -99,7 +101,7 @@ export function SubtitleMenu(props: {
           ) : null}
         </span>
       </button>
-      {autoError ? (
+      {autoError && (auto?.target || 'he') === target ? (
         <div className="sm-err sm-err-row" role="alert">
           <span>{auto!.error || t('subAutoTranslateFailed')}</span>
           <button className="person-link" onClick={() => auto!.onRetry()}>{t('retry')}</button>
@@ -127,8 +129,9 @@ export function SubtitleMenu(props: {
             </button>
             {(['heb', 'eng'] as const).map((L) => {
               const list = listOf(L);
-              if (L === 'heb' && !list.length && auto?.available) {
-                return renderAutoHebRow('heb-auto');
+              const target = L === 'heb' ? 'he' : 'en';
+              if (!list.length && auto?.available && (auto.targets || ['he']).includes(target)) {
+                return renderAutoRow(`${L}-auto`, target);
               }
               const on = !autoActive && selected?.lang === L;
               const best = list.find((s) => !s.embedded && !isSignsSub(s)) || list[0];
@@ -146,7 +149,7 @@ export function SubtitleMenu(props: {
                     </button>
                     {on && props.subErr ? <div className="sm-err">{props.subErr}</div> : null}
                   </div>
-                  {L === 'heb' && autoActive && auto?.available ? renderAutoHebRow('heb-auto-active') : null}
+                  {autoActive && (auto?.target || 'he') === target && auto?.available ? renderAutoRow(`${L}-auto-active`, target) : null}
                 </div>
               );
             })}
