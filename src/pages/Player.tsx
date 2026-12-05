@@ -1204,7 +1204,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (!holding) return;
     if (fatal) { releaseHold(); return; }
     if (!firstFrame) return;
-    const id = window.setTimeout(releaseHold, 60000);
+    const id = window.setTimeout(releaseHold, silentListen ? 100000 : 60000);
     return () => window.clearTimeout(id);
   }, [holding, firstFrame, fatal, releaseHold]);
   const [loadP, setLoadP] = useState(0.25);
