@@ -2,6 +2,8 @@
 import { useT } from '../i18n';
 import './downloads.css';
 import { navigate } from '../router';
+import { toast } from '../components/ui';
+import { rdBlocked } from '../api/sources';
 import { supportsDownloads, startSeasonDownload, startDownload, listDownloads, pauseDownload, deleteDownload, restartDownload, getDownloadPlayback, type DownloadItem } from '../lib/downloads';
 
 type Request = Parameters<typeof startDownload>[0];
@@ -24,11 +26,19 @@ export function DownloadButton({ request, disabled = false, compact = false, act
       try {
         if (variant === 'season') {
           const result = await startSeasonDownload(seasonRequests || []);
-          if (result.failed || !result.started) { setError(true); return; }
+          if (result.failed || !result.started) {
+            setError(true);
+            if (rdBlocked()) toast(t('rdBlocked'), undefined, 9000);
+            return;
+          }
         } else await startDownload(request);
         navigate('/downloads');
       }
-      catch { setError(true); }
+      catch (e) {
+        setError(true);
+        // Real-Debrid refusing every torrent: tell the real reason instead of a bare "failed"
+        if ((e as Error)?.message === 'download_rd_blocked') toast(t('rdBlocked'), undefined, 9000);
+      }
       finally { setBusy(false); }
     }}>{action ? <span className="dp-action-icon"><IconDownload /></span> : <IconDownload />}{compact ? null : action ? <span className="dp-action-label">{text}</span> : text}</button>
   );

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { toast } from './components/ui';
 import { NativeUpdateBanner } from './components/NativeUpdate';
 import { MotionConfig } from 'framer-motion';
 import { PageGuard } from './components/PageGuard';
@@ -49,6 +50,12 @@ export function App({ introActive = false }: { introActive?: boolean }) {
   }, [lang]);
 
   useEffect(() => { const id = setTimeout(warmSearchIndex, 5000); return () => clearTimeout(id); }, [lang]);
+  // Real-Debrid refusing every torrent (error 35): say so once, playback carries on with the app's engine
+  useEffect(() => {
+    const on = () => toast(t('rdBlocked'), undefined, 9000);
+    window.addEventListener('rd-blocked', on);
+    return () => window.removeEventListener('rd-blocked', on);
+  }, [t]);
 
   // a magnet link pasted, or a .torrent file dropped, anywhere in the app plays it
   const [dropping, setDropping] = useState(false);

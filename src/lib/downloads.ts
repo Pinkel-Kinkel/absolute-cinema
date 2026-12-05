@@ -114,7 +114,11 @@ async function prepareDownload(meta: DownloadMeta, id: string): Promise<Download
         && !qualityGateReason(resolved.stream, meta.title, result.streams)) { selected = resolved.stream; break; }
     } catch { /* try another usable copy without exposing its URL */ }
   }
-  if (!selected?.url) throw new Error('download_no_source');
+  if (!selected?.url) {
+    // say why when Real-Debrid is refusing every torrent on this account (see api/sources rdBlocked)
+    const { rdBlocked } = await import('../api/sources');
+    throw new Error(rdBlocked() ? 'download_rd_blocked' : 'download_no_source');
+  }
   const subtitles: { lang: 'heb' | 'eng'; content: string }[] = [];
   try {
     const r = await api(`/api/hash?url=${encodeURIComponent(selected.url)}`);

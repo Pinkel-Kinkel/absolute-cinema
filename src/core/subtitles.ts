@@ -90,6 +90,8 @@ export function cleanText(t: string) {
 const PUNCT = '.,!?:;…';
 const DASH = '-–—';
 export function fixHebrewLine(line: string): string {
+  // invisible direction marks (RLE/PDF/RLM…) that some files wrap lines in would hide a misplaced "."
+  line = line.replace(/[‎‏‪-‮⁦-⁩]/g, '');
   // <i>/<b>/<u> tags around the text stay where they are
   const m = /^((?:<[ibu]>)*)([\s\S]*?)((?:<\/[ibu]>)*)$/.exec(line);
   if (!m) return line;

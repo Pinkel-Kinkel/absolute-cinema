@@ -74,7 +74,7 @@ test('Player wires useAutoTranslate progressively from current time on best Engl
   assert.match(src, /className=\{`tag sub-auto-tag/);
   assert.match(src, /toast\(t\('subAutoTranslateFailed'\)\)/);
   // lines stay hidden (NO_CUES) while their timing is being matched to the sound
-  assert.match(src, /<SubtitleOverlay[\s\S]*?cues=\{subSyncPending[^}]+\? NO_CUES : displayedCues\}[\s\S]*?rtl=\{rtlSub\}[\s\S]*?autoTranslated=\{autoTrEnabled\}/);
+  assert.match(src, /<SubtitleOverlay[\s\S]*?cues=\{\(subSyncPending && holding\)[^}]+\? NO_CUES : displayedCues\}[\s\S]*?rtl=\{rtlSub\}[\s\S]*?autoTranslated=\{autoTrEnabled\}/);
 
   // Selecting Off/Hebrew/English cleanly turns off auto-translate; auto-pick does not clobber active auto-translate
   assert.match(src, /if \(!allSubTracks \|\| autoTrEnabledRef\.current\) return;/);

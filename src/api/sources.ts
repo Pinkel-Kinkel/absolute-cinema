@@ -150,8 +150,36 @@ async function resolveViaLocalServer(
   }
 }
 
+// Real-Debrid answers 451 "infringing_file" (error 35) to every torrent when it refuses this account or
+// network (seen 2026-12-05 even for Big Buck Bunny). After two different torrents get that answer, stop
+// asking for 30 minutes: the app's own engine plays at once instead of waiting on Real-Debrid each time.
+const RD_BLOCK_KEY = 'ac-rd-blocked-until';
+const infringingHashes = new Set<string>();
+export function rdBlocked(): boolean {
+  try { return Number(localStorage.getItem(RD_BLOCK_KEY) || 0) > Date.now(); } catch { return false; }
+}
+function noteRdResult(hash: string, res: RdResolveResult) {
+  const r = res as { error?: string; httpStatus?: number };
+  if (!/infringing/i.test(r.error || '') && r.httpStatus !== 451) return;
+  infringingHashes.add(hash.toLowerCase());
+  if (infringingHashes.size >= 2) {
+    try { localStorage.setItem(RD_BLOCK_KEY, String(Date.now() + 30 * 60 * 1000)); } catch { /* ignore */ }
+    window.dispatchEvent(new CustomEvent('rd-blocked'));
+  }
+}
+
 /** Resolves one torrent candidate using device-local Real-Debrid (server on PC, CapacitorHttp on Android). */
 export async function resolveRdCandidate(
+  params: RdResolveParams,
+  rdKey: string,
+  signal?: AbortSignal,
+): Promise<RdResolveResult> {
+  const res = await resolveRdCandidateOnce(params, rdKey, signal);
+  noteRdResult(params.hash, res);
+  return res;
+}
+
+async function resolveRdCandidateOnce(
   params: RdResolveParams,
   rdKey: string,
   signal?: AbortSignal,

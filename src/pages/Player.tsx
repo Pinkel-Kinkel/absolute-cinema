@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { fixHebrewLine } from '../core/subtitles';
 import { cacheQualityGate, isProbedClip, qualityGateDecision, qualityGateReason, type QualityGateReason } from '../lib/qualityGate';
 import '../components/qualityGate.css';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
@@ -606,7 +607,9 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
         onLostPointerCapture={() => { drag.current = null; setDragging(false); onDragChange(false); }}
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => { e.stopPropagation(); setSubPos(8); }}>
-        <span dangerouslySetInnerHTML={{ __html: formatCueHtml(cueText) }} />
+        {/* every line finds its own direction, with Hebrew punctuation put back at the end of the sentence
+            whatever the source (online file, embedded track, translation) */}
+        <span dangerouslySetInnerHTML={{ __html: formatCueHtml(cueText.split(String.fromCharCode(10)).map(fixHebrewLine).join(String.fromCharCode(10))) }} />
       </div>
     </div>
     </div>
@@ -892,7 +895,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   // copy Real-Debrid does not store never stops playback. Ranked order = most peers / best copy first.
   const engineFallback = (list: StreamInfo[] | null | undefined, failed: string[]): StreamInfo | null => {
     const bad = badStreams(id);
-    for (const s of list || []) {
+    // well-shared copies first: the engine is only as fast as the people sharing the file
+    const byPeers = [...(list || [])].sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0));
+    for (const s of byPeers) {
       if (!s.infoHash || s.torrentId || bad.includes(streamKey(s)) || qualityGateReason(s, meta?.name || '', list || [])) continue;
       const e = engineStreamFor(s);
       if (e?.url && !failed.includes(e.url)) return e;
@@ -1422,6 +1427,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [skipPrompt, setSkipPrompt] = useState<'intro' | 'recap' | null>(null);
   const skipsRef = useRef<SkipTimes>({});
   skipsRef.current = skips;
+  (window as any).__acSkips = skips; // diagnostics: the skip times in use
   const nextDismissedRef = useRef(false);
   useEffect(() => { setSkips({}); setSkipPrompt(null); nextDismissedRef.current = false; chaptersRef.current = undefined; }, [videoId]);
   useEffect(() => {
@@ -2131,6 +2137,25 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         }
         if (!j) {
           await finishFallback(ff.ok, ff.h264Encoder);
+          // a torrent's first pieces may not have arrived yet: read the length and chapters again shortly
+          // (skip intro and the next-episode card need the file's real length)
+          if (current.torrentId) {
+            for (const wait of [15000, 40000]) {
+              await new Promise((r) => setTimeout(r, wait));
+              if (cancelled || probeDoneRef.current) break;
+              const again = await probeStreamOnce(absUrl, probeCtrl.signal, 15000);
+              if (cancelled) break;
+              const d = again.data;
+              if (d?.duration && isFinite(d.duration) && d.duration > 0) {
+                probedDurRef.current = d.duration;
+                chaptersRef.current = Array.isArray(d.chapters) ? d.chapters : undefined;
+                probeDoneRef.current = true;
+                setProbeDoneGen((n) => n + 1);
+                syncDur();
+                break;
+              }
+            }
+          }
           return;
         }
 
@@ -3152,7 +3177,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         if (autoTrEnabled) setAutoTrSourceCues(aligned); else setCues(aligned);
         setTimingOptions(cands.map((o) => Math.round((o - r.offset) * 100) / 100));
         setSyncNote({ offset: r.offset, ratio: 1 });
-        toast(t('subSyncedByAudio'));
+        // applied quietly: no message over the film
       }
       setSubSyncPending(false);
       setSyncDoneId(soundTrack.id);
@@ -3161,7 +3186,17 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       stopListening?.();
     };
     const got: { t: number; e: number }[] = [];
-    const giveUp = window.setTimeout(() => { void finish(got.length ? got : null); }, viaServer ? 50000 : 150000);
+    // the file could not be read ahead in time (e.g. a slow torrent): start with the subtitle files' own
+    // timing and keep listening while it plays; a confident result is applied quietly
+    const listenLive = () => {
+      request.abort();
+      setSyncDoneId(soundTrack.id);
+      stopListening = listenForSpeech(el, 120, (samples) => { void finish(samples); });
+    };
+    const giveUp = window.setTimeout(() => {
+      if (viaServer && !got.length && !cancelled && canHear(el)) { listenLive(); return; }
+      void finish(got.length ? got : null);
+    }, viaServer ? 40000 : 150000);
     // phone/TV listen for about two minutes: the lines are not held back that long; they show after
     // 20 s with the best timing known so far, and the sound result still corrects them when it arrives
     const softReveal = viaServer ? 0 : window.setTimeout(() => { if (audioSyncKey.current === key) setSubSyncPending(false); }, 20000);
@@ -3171,12 +3206,18 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const a = remuxRef.current.active ? remuxRef.current.audioIdx : (audioTrack || 0);
       const dur = getEffDuration() || 0;
       const here = Math.max(30, Math.round(getRealTime()));
-      const starts = [here, here + 700, here + 1400].map((x) => (dur > 400 ? Math.min(x, dur - 200) : x)).filter((x, i, l) => l.indexOf(x) === i);
-      Promise.all(starts.map((from) => fetch('/api/speech?url=' + encodeURIComponent(current!.url!) + '&from=' + from + '&dur=150&a=' + a, { signal: request.signal })
+      // a torrent downloads in order: read the sound just ahead (far windows would wait for pieces nobody has yet)
+      const fromTorrent = !!current?.torrentId || current!.url!.includes('/api/torrent/');
+      const starts = (fromTorrent ? [here] : [here, here + 700, here + 1400]).map((x) => (dur > 400 ? Math.min(x, dur - 200) : x)).filter((x, i, l) => l.indexOf(x) === i);
+      Promise.all(starts.map((from) => fetch('/api/speech?url=' + encodeURIComponent(current!.url!) + '&from=' + from + '&dur=' + (fromTorrent ? 100 : 150) + '&a=' + a, { signal: request.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((j) => { if (Array.isArray(j?.samples)) for (const [tt, e] of j.samples as [number, number][]) got.push({ t: tt, e }); })
         .catch(() => null)))
-        .then(() => { window.clearTimeout(giveUp); void finish(got.length ? got : null); });
+        .then(() => {
+          window.clearTimeout(giveUp);
+          if (!got.length && !cancelled && canHear(el)) { listenLive(); return; }
+          void finish(got.length ? got : null);
+        });
     } else {
       stopListening = listenForSpeech(el, 120, (samples) => { window.clearTimeout(giveUp); void finish(samples); });
     }
@@ -3185,13 +3226,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   useEffect(() => {
     if (!holding || !current?.url || onlineSubsDoneUrl !== current.url) return;
     if (soundTrack) {
-      if (syncDoneId !== soundTrack.id || subSyncPending) return;
+      if (syncDoneId !== soundTrack.id) return;
       const id = window.setTimeout(releaseHold, 400);
       return () => window.clearTimeout(id);
     }
-    const id = window.setTimeout(releaseHold, 2500);
+    // none chosen: the file's own (embedded) subtitles may still come from the probe
+    const id = window.setTimeout(releaseHold, probeDoneRef.current ? 2500 : 12000);
     return () => window.clearTimeout(id);
-  }, [holding, current?.url, onlineSubsDoneUrl, soundTrack, syncDoneId, subSyncPending, releaseHold]);
+  }, [holding, current?.url, onlineSubsDoneUrl, soundTrack, syncDoneId, probeDoneGen, releaseHold]);
 
   const autoTr = useAutoTranslate({
     enabled: autoTrEnabled && autoTrSoundReady && !!autoTrSourceCues?.length,
@@ -3448,6 +3490,25 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     toast(t(next ? 'badCopySwitching' : 'badCopyNoOther'));
     if (next) setCurrent(next);
   };
+
+  // the app's own torrent engine: a copy almost nobody shares (no real data for ~25 s while loading)
+  // is swapped for the next one instead of leaving the loading screen up forever
+  useEffect(() => {
+    const tid = current?.torrentId, url = current?.url;
+    if (!tid || !url || firstFrame || runMode !== 'server') return;
+    let slow = 0;
+    const iv = window.setInterval(() => {
+      fetch(`./api/torrent/stats/${encodeURIComponent(tid)}`).then((r) => r.json()).then((j: { down?: number }) => {
+        slow = (j?.down || 0) < 150_000 ? slow + 1 : 0;
+        if (slow < 5) return;
+        window.clearInterval(iv);
+        failedUrlsRef.current = [...new Set([...failedUrlsRef.current, url])];
+        const next = (streams && current ? nextBetter(current, streams, failedUrlsRef.current, badStreams(id), {}) : null) || engineFallback(streams, failedUrlsRef.current);
+        if (next) { toast(t('slowSourceSwitching')); setCurrent(next); }
+      }).catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(iv);
+  }, [current?.url, firstFrame]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const goNext = useCallback(() => {
     if (!nextEp) return;
@@ -3956,8 +4017,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         </div>
       </div> : null}
       <Reactions />
-      {subSyncPending && !holding ? <div className="sub-sync-pending">{t('subSyncing')}</div> : null}
-      <SubtitleOverlay fill={fill} videoRef={video} cues={subSyncPending || (!autoTrEnabled && !!subSel && !subSel.synced && !subSel.embedded && !familyReady) || (autoTrEnabled && !autoTrSoundReady) ? NO_CUES : displayedCues} offset={offset} rtl={rtlSub} autoTranslated={autoTrEnabled} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
+      {/* no "syncing" banner during playback: syncing happens behind the loading screen; a late result is applied quietly */}
+      <SubtitleOverlay fill={fill} videoRef={video} cues={(subSyncPending && holding) || (!autoTrEnabled && !!subSel && !subSel.synced && !subSel.embedded && !familyReady) || (autoTrEnabled && !autoTrSoundReady) ? NO_CUES : displayedCues} offset={offset} rtl={rtlSub} autoTranslated={autoTrEnabled} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
 
       <AnimatePresence>
         {!qualityGate && !sourcesOpen && ((!fatal && streams?.length !== 0 && (!firstFrame || holding || nativeMode !== 'off')) || debridPreparing) ? (

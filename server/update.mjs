@@ -206,6 +206,9 @@ export function startAutoUpdate(opts) {
   if (started || process.env.AC_NO_UPDATE === '1') return;
   started = true;
   void checkForUpdates(opts);
+  // the app often stays open for days: look again every 20 minutes (open pages reload when idle)
+  const again = setInterval(() => { void checkForUpdates(opts); }, 20 * 60 * 1000);
+  again.unref?.();
 }
 
 export function getUpdateState() {

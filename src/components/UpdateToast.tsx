@@ -92,7 +92,8 @@ export function UpdateToast() {
         }
       } catch { /* ignore */ }
       if (!cancelled) {
-        pollTimer = setTimeout(() => { void pollServerUpdate(attemptsLeft - 1); }, 5000);
+        // quickly right after start, then every 10 minutes (the PC server looks for updates every 20)
+        pollTimer = setTimeout(() => { void pollServerUpdate(Math.max(1, attemptsLeft - 1)); }, attemptsLeft > 1 ? 5000 : 10 * 60 * 1000);
       }
     };
 

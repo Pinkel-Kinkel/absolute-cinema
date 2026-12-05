@@ -10,6 +10,7 @@ import {
   fetchTorrentioStreams,
   isExtraSourcesEnabled,
   mergeStreams,
+  rdBlocked,
   rdCache,
   type ExtraSourcesSettings,
 } from './sources';
@@ -23,7 +24,7 @@ const PUBLIC_TRACKERS = [
 export function activeRdKey(): string {
   if (runMode !== 'server' && runMode !== 'native') return '';
   const { rdKey, rdEnabled } = getState().settings;
-  if (rdEnabled === false) return '';
+  if (rdEnabled === false || rdBlocked()) return '';
   return (rdKey || '').trim();
 }
 
