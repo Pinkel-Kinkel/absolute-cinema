@@ -979,6 +979,12 @@ namespace AbsoluteCinemaDesktop
                 Rectangle candidate = new Rectangle(x, y, w, h);
                 if (IsVisibleOnAnyScreen(candidate))
                 {
+                    // keep the whole title bar (and its buttons) on the screen it belongs to
+                    Rectangle area = Screen.FromRectangle(candidate).WorkingArea;
+                    int cw = Math.Min(candidate.Width, area.Width), ch = Math.Min(candidate.Height, area.Height);
+                    int cx = Math.Max(area.Left, Math.Min(candidate.X, area.Right - cw));
+                    int cy = Math.Max(area.Top, Math.Min(candidate.Y, area.Bottom - ch));
+                    candidate = new Rectangle(cx, cy, cw, ch);
                     normalBounds = candidate;
                     this.StartPosition = FormStartPosition.Manual;
                     this.Bounds = candidate;

@@ -1803,3 +1803,10 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 .nav-logo .mark-a svg { width: 100%; height: 100%; display: block; }
 :root.tv .nav-logo .mark-a { width: 44px; height: 44px; }
 @media (max-width: 760px) { :root:not(.tv) .nav-logo .mark-a { width: 30px; height: 30px; } }
+
+/* shown instead of the subtitle lines while their timing is being matched to the sound */
+.sub-sync-pending {
+  position: absolute; left: 50%; bottom: calc(var(--sub-bottom, 8%) + var(--safe-bottom)); transform: translateX(-50%);
+  z-index: 4; padding: 6px 14px; border-radius: 999px; font-size: 14px; font-weight: 600;
+  background: rgba(0, 0, 0, 0.55); color: rgba(255, 255, 255, 0.85); pointer-events: none;
+}

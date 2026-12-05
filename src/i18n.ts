@@ -2,7 +2,7 @@ import { useStore } from './store';
 import type { Lang } from './types';
 
 const he = {
-  accountOpenInApp: 'פתח באפליקציית Absolute Cinema', subSyncedByAudio: 'הכתוביות סונכרנו לפי השמע', subOtherTiming: 'הכתוביות לא מסונכרנות? נסה תזמון אחר', fillScreen: 'מלא את המסך', fitScreen: 'הצג את כל התמונה',
+  accountOpenInApp: 'פתח באפליקציית Absolute Cinema', subSyncing: 'מסנכרן כתוביות לפי השמע…', subSyncedByAudio: 'הכתוביות סונכרנו לפי השמע', subOtherTiming: 'הכתוביות לא מסונכרנות? נסה תזמון אחר', fillScreen: 'מלא את המסך', fitScreen: 'הצג את כל התמונה',
   accountBrowserDone: 'מחובר! אפשר לחזור לאפליקציה', accountBrowserWaiting: 'ממשיכים בדפדפן… בחר את חשבון ה-Gmail שלך ואז חזור לאפליקציה', accountBrowserReopen: 'פתח את Chrome', accountBrowserManual: 'אם Chrome לא נפתח: פתח את Chrome בעצמך והקלד את הכתובת הזו:',
   home: 'בית', movies: 'סרטים', series: 'סדרות', anime: 'אנימה', myList: 'הרשימה שלי', diary: 'יומן צפייה',
   search: 'חיפוש', settings: 'הגדרות',
@@ -204,7 +204,7 @@ const he = {
 type Dict = typeof he;
 
 const en: Dict = {
-  accountOpenInApp: 'Open in the Absolute Cinema app', subSyncedByAudio: 'Subtitles synced to the sound', subOtherTiming: 'Out of sync? Try another timing', fillScreen: 'Fill the screen', fitScreen: 'Show the whole picture',
+  accountOpenInApp: 'Open in the Absolute Cinema app', subSyncing: 'Syncing subtitles to the sound…', subSyncedByAudio: 'Subtitles synced to the sound', subOtherTiming: 'Out of sync? Try another timing', fillScreen: 'Fill the screen', fitScreen: 'Show the whole picture',
   accountBrowserDone: 'Signed in! You can go back to the app', accountBrowserWaiting: 'Continue in your browser… pick your Gmail account, then come back to the app', accountBrowserReopen: 'Open Chrome', accountBrowserManual: 'If Chrome does not open: open Chrome yourself and type this address:',
   home: 'Home', movies: 'Movies', series: 'Series', anime: 'Anime', myList: 'My List', diary: 'Diary',
   search: 'Search', settings: 'Settings',

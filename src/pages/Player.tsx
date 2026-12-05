@@ -330,6 +330,8 @@ function exitPhoneImmersive(): void {
   } catch { /* ignore */ }
 }
 
+const NO_CUES: Cue[] = [];
+
 async function fetchOpenSubtitlesV3(type: Kind, imdbVideoId: string, origLang?: string): Promise<SubtitleTrack[]> {
   if (!imdbVideoId.startsWith('tt')) return [];
   try {
@@ -2943,22 +2945,23 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     return normLang(autoTrSourceTrack.lang, autoTrSourceTrack.label) || normLang(origLang) || 'auto';
   }, [autoTrSourceTrack, origLang]);
 
-  // Sound-based subtitle sync: listen ~75 s of playback and move the lines onto the speech. Works
-  // whenever the sound can be read (PC same-origin streams, phone/TV through the app's relay).
+  // Sound-based subtitle sync. PC: the local server measures 2.5 min of the film's speech in a few
+  // seconds (/api/speech); phone/TV: the player listens ~2 min through the app's relay. Lines stay
+  // hidden ('מסנכרן כתוביות…') until the timing is settled, so out-of-sync text is never shown.
   const audioStopRef = useRef<(() => void) | null>(null);
+  const [subSyncPending, setSubSyncPending] = useState(false);
   const cuesReady = cues.length >= 20;
   useEffect(() => {
     const el = video.current;
     if (!el || !subSel || subSel.embedded || subSel.synced || !cuesReady || !playing) return;
     const key = `${subSel.id}|${current?.url || ''}`;
     if (audioSyncKey.current === key) return;
-    if (!canHear(el)) { console.info('[audio-sync] cannot read the sound of this source'); return; }
+    const viaServer = runMode === 'server' && ffmpegOkRef.current && !!current?.url && /^https?:\/\//.test(current.url);
+    if (!viaServer && !canHear(el)) return;
     audioSyncKey.current = key;
-    console.info('[audio-sync] listening', subSel.id);
     audioStopRef.current?.();
-    // The sound decides between the timings the other subtitle files use for this film (it is only
-    // reliable as a choice, not as a free search), so collect those while listening.
     const subId = subSel.id;
+    // the timings the other subtitle files use for this film: the sound picks one of them
     const familyCands = (async () => {
       if (timingOptionsRef.current.length > 1) return timingOptionsRef.current;
       const mine = cuesRef.current;
@@ -2975,20 +2978,36 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       }
       return out;
     })();
-    audioStopRef.current = listenForSpeech(el, 120, async (samples) => {
-      if (audioSyncKey.current !== key) return;
+    let settled = false;
+    const finish = async (samples: { t: number; e: number }[] | null) => {
+      if (settled || audioSyncKey.current !== key) return;
+      settled = true;
       const cands = await familyCands;
-      if (audioSyncKey.current !== key) return;
-      const r = bestSpeechShift(samples, cuesRef.current, 25, cands.length > 1 ? cands : []);
-      const es = samples.map((x) => x.e).sort((a, b) => a - b);
-      (window as any).__acAudioSamples = samples;
-      console.info('[audio-sync] heard', samples.length, 'samples, energy median', es[es.length >> 1]?.toFixed(4), 'p90', es[Math.floor(es.length * 0.9)]?.toFixed(4), '->', JSON.stringify(r), JSON.stringify(lastSpeechDebug));
-      if (!r || Math.abs(r.offset) < 0.3) return;
-      setCues((c) => applyAlignment(c, { offset: r.offset, ratio: 1, matched: 0, confidence: 1 }));
-      setSyncNote({ offset: r.offset, ratio: 1 });
-      toast(t('subSyncedByAudio'));
-    });
-  }, [subSel, cuesReady, playing, current?.url, t]);
+      const r = samples ? bestSpeechShift(samples, cuesRef.current, 25, viaServer ? [] : (cands.length > 1 ? cands : [])) : null;
+      console.info('[audio-sync]', viaServer ? 'server' : 'live', samples?.length || 0, 'samples ->', JSON.stringify(r), JSON.stringify(lastSpeechDebug));
+      if (audioSyncKey.current === key && r && Math.abs(r.offset) >= 0.3) {
+        setCues((c) => applyAlignment(c, { offset: r.offset, ratio: 1, matched: 0, confidence: 1 }));
+        setSyncNote({ offset: r.offset, ratio: 1 });
+        toast(t('subSyncedByAudio'));
+      }
+      setSubSyncPending(false);
+    };
+    setSubSyncPending(true);
+    // never keep the lines hidden for long if the sound cannot be read
+    const giveUp = window.setTimeout(() => { void finish(null); }, viaServer ? 30000 : 150000);
+    if (viaServer) {
+      const from = Math.max(30, Math.round(getRealTime()));
+      const a = remuxRef.current.active ? remuxRef.current.audioIdx : (audioTrack || 0);
+      fetch(`/api/speech?url=${encodeURIComponent(current!.url!)}&from=${from}&dur=150&a=${a}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => { window.clearTimeout(giveUp); void finish(Array.isArray(j?.samples) ? j.samples.map(([tt, e]: [number, number]) => ({ t: tt, e })) : null); })
+        .catch(() => { window.clearTimeout(giveUp); void finish(null); });
+      audioStopRef.current = () => window.clearTimeout(giveUp);
+    } else {
+      const stop = listenForSpeech(el, 120, (samples) => { window.clearTimeout(giveUp); void finish(samples); });
+      audioStopRef.current = () => { stop(); window.clearTimeout(giveUp); };
+    }
+  }, [subSel, cuesReady, playing, current?.url, t]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { audioStopRef.current?.(); }, []);
 
   const autoTr = useAutoTranslate({
@@ -3654,7 +3673,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         </div>
       </div> : null}
       <Reactions />
-      <SubtitleOverlay fill={fill} videoRef={video} cues={displayedCues} offset={offset} rtl={rtlSub} autoTranslated={autoTrEnabled} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
+      {subSyncPending ? <div className="sub-sync-pending">{t('subSyncing')}</div> : null}
+      <SubtitleOverlay fill={fill} videoRef={video} cues={subSyncPending ? NO_CUES : displayedCues} offset={offset} rtl={rtlSub} autoTranslated={autoTrEnabled} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
 
       <AnimatePresence>
         {!qualityGate && !sourcesOpen && ((!fatal && streams?.length !== 0 && !firstFrame) || debridPreparing) ? (

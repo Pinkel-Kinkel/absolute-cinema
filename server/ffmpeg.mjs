@@ -438,9 +438,72 @@ async function remux(req, res, q) {
 }
 
 /** Handles /api/probe, /api/remux and /api/ffmpeg. Returns false for other paths. */
+// ---------- speech energy for subtitle sync ----------
+// Decodes only the sound of a stretch of the film (mono 16 kHz) and returns, every 100 ms, the
+// voice-band loudness weighted by its share of the sound: the same measure the player uses live
+// (src/lib/audioSync.ts), so the PC can sync subtitles before showing them instead of after 2 min.
+function fftPower(re) {
+  const n = re.length, im = new Float64Array(n);
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { const t = re[i]; re[i] = re[j]; re[j] = t; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const a = i + k, b = a + len / 2;
+        const tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+        const ncr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = ncr;
+      }
+    }
+  }
+  const out = new Float64Array(n / 2);
+  for (let i = 0; i < n / 2; i++) out[i] = re[i] * re[i] + im[i] * im[i];
+  return out;
+}
+
+async function speech(req, res, q) {
+  const url = httpUrl(q.get('url'));
+  if (!url) return send(res, 400, { error: 'bad url' });
+  const from = Math.max(0, Number(q.get('from')) || 0);
+  const dur = Math.min(300, Math.max(30, Number(q.get('dur')) || 150));
+  const a = Math.max(0, Math.floor(Number(q.get('a')) || 0));
+  const RATE = 16000, HOP = 1600, N = 2048;
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...INPUT, '-ss', String(from), '-i', url, '-t', String(dur),
+    '-map', `0:a:${a}`, '-vn', '-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1'];
+  const p = spawn(FFMPEG, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  req.on('close', () => { try { p.kill('SIGKILL'); } catch { /* gone */ } });
+  const chunks = [];
+  p.stdout.on('data', (c) => chunks.push(c));
+  const code = await new Promise((r) => p.on('close', r));
+  const buf = Buffer.concat(chunks);
+  const pcm = new Int16Array(buf.buffer, buf.byteOffset, Math.floor(buf.length / 2));
+  if (pcm.length < RATE * 20) return send(res, 502, { error: 'no sound', code });
+  const hz = RATE / N, samples = [];
+  for (let start = 0; start + N <= pcm.length; start += HOP) {
+    const frame = new Float64Array(N);
+    for (let i = 0; i < N; i++) frame[i] = pcm[start + i] / 32768 * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1)));
+    const pw = fftPower(frame);
+    let voice = 0, all = 0;
+    for (let i = 1; i < pw.length; i++) {
+      const f = i * hz;
+      if (f > 8000) break;
+      all += pw[i];
+      if (f >= 300 && f <= 3400) voice += pw[i];
+    }
+    samples.push([+(from + start / RATE).toFixed(2), all > 0 ? +(Math.sqrt(voice) * (voice / all)).toExponential(4) : 0]);
+  }
+  return send(res, 200, { samples });
+}
+
 export function ffmpegRoute(req, res, u) {
   const p = u.pathname;
-  if (p !== '/api/probe' && p !== '/api/remux' && p !== '/api/ffmpeg' && p !== '/api/subextract') return false;
+  if (p !== '/api/probe' && p !== '/api/remux' && p !== '/api/ffmpeg' && p !== '/api/subextract' && p !== '/api/speech') return false;
   if (req.method !== 'GET') { send(res, 405, { error: 'method' }); return true; }
   const done = (async () => {
     if (p === '/api/ffmpeg') {
@@ -450,6 +513,7 @@ export function ffmpegRoute(req, res, u) {
     }
     if (p === '/api/remux') return remux(req, res, u.searchParams);
     if (p === '/api/subextract') return subextract(req, res, u.searchParams);
+    if (p === '/api/speech') return speech(req, res, u.searchParams);
     const url = httpUrl(u.searchParams.get('url'));
     return url ? probe(res, url) : send(res, 400, { error: 'bad url' });
   })();
