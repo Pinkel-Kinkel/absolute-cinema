@@ -9,30 +9,36 @@ export function isTV() {
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([type=hidden]), select, [tabindex]:not([tabindex="-1"])';
 
-function visible(el: HTMLElement) {
-  const r = el.getBoundingClientRect();
+// cheap checks only: this runs on every remote press over hundreds of posters (TV CPUs are slow)
+function visible(el: HTMLElement, r: DOMRect) {
   if (r.width < 4 || r.height < 4) return false;
-  const st = getComputedStyle(el);
-  return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) > 0.05;
+  return el.offsetParent !== null || getComputedStyle(el).position === 'fixed';
 }
 
 function center(r: DOMRect) { return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
 
 export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNode = document): boolean {
   const cur = document.activeElement as HTMLElement | null;
-  const all = [...scope.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((e) => e !== cur && e.tabIndex >= 0 && visible(e));
+  // only items within about two screens of here are candidates (measured once each)
+  const margin = innerHeight * 1.5;
+  const all: { el: HTMLElement; r: DOMRect }[] = [];
+  for (const el of scope.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+    if (el === cur || el.tabIndex < 0) continue;
+    const r = el.getBoundingClientRect();
+    if (r.bottom < -margin || r.top > innerHeight + margin) continue;
+    if (visible(el, r)) all.push({ el, r });
+  }
   if (!all.length) return false;
   if (!cur || cur === document.body) {
-    const first = all.find((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }) || all[0];
-    first.focus();
+    const first = all.find(({ r }) => r.top >= 0 && r.top < innerHeight) || all[0];
+    first.el.focus();
     return true;
   }
   const a = cur.getBoundingClientRect();
   const ca = center(a);
   let best: HTMLElement | null = null;
   let bestScore = Infinity;
-  for (const el of all) {
-    const b = el.getBoundingClientRect();
+  for (const { el, r: b } of all) {
     const cb = center(b);
     const dx = cb.x - ca.x;
     const dy = cb.y - ca.y;
@@ -48,16 +54,27 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNo
   }
   if (!best) return false;
   best.focus({ preventScroll: true });
-  best.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
-  // rows scroll sideways: keep the whole poster in view
+  // instant scrolling: smooth scrolling on a TV piles up frames and feels laggy
   const row = best.closest('.row-track');
-  if (row) best.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+  best.scrollIntoView({ block: row ? 'center' : 'nearest', inline: 'nearest', behavior: 'auto' });
   return true;
+}
+
+/**
+ * TVs report a small CSS width (a 4K panel is often ~960 px), which makes the app giant: 3 posters a
+ * row, the top bar overlapping the banner. Zoom the page so it lays out like a 1600 px wide screen.
+ */
+export function fitTvScreen() {
+  const w = window.innerWidth; // CSS zoom does not change innerWidth
+  const zoom = w < 1500 ? Math.max(0.5, w / 1600) : 1;
+  document.documentElement.style.zoom = zoom === 1 ? '' : zoom.toFixed(3);
 }
 
 export function startTvNav() {
   if (!isTV()) return;
   document.documentElement.classList.add('tv');
+  fitTvScreen();
+  window.addEventListener('resize', fitTvScreen);
   window.addEventListener('keydown', (e) => {
     const t = e.target as HTMLElement;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;

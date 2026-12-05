@@ -125,6 +125,10 @@ export function Hero({
   }, [list.length]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // the TV remote is handled by tvnav ('hero-step'); with a keyboard, only when nothing else has focus
+      if (document.documentElement.classList.contains('tv')) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active !== document.body && !active.closest('.hero')) return;
       if (window.scrollY > 200 || (e.target as HTMLElement)?.tagName === 'INPUT') return;
       if (e.key === 'ArrowLeft') go(rtl ? 1 : -1);
       if (e.key === 'ArrowRight') go(rtl ? -1 : 1);

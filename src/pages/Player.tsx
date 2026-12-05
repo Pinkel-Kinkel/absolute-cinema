@@ -963,7 +963,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const relayRef = useRef<string | null>(null);
   const lastTouchAt = useRef(0);
   // Phones and TVs fill the whole screen by default (any screen shape); a double tap / the button shows the whole picture.
-  const [fill, setFill] = useState(() => isPhoneDevice() || document.documentElement.classList.contains('tv'));
+  // phones fill the screen (narrow cinema bars); TVs show the whole picture like any TV app
+  const [fill, setFill] = useState(() => isPhoneDevice() && !document.documentElement.classList.contains('tv'));
   const [flash, setFlash] = useState<'play' | 'pause' | null>(null);
 
   const [subTracks, setSubTracks] = useState<SubtitleTrack[] | null>(null);
@@ -3100,8 +3101,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     };
     const got: { t: number; e: number }[] = [];
     const giveUp = window.setTimeout(() => { void finish(got.length ? got : null); }, viaServer ? 50000 : 150000);
+    // phone/TV listen for about two minutes: the lines are not held back that long; they show after
+    // 20 s with the best timing known so far, and the sound result still corrects them when it arrives
+    const softReveal = viaServer ? 0 : window.setTimeout(() => { if (audioSyncKey.current === key) setSubSyncPending(false); }, 20000);
     let stopListening: (() => void) | undefined;
-    audioStopRef.current = () => { cancelled = true; request.abort(); stopListening?.(); window.clearTimeout(giveUp); };
+    audioStopRef.current = () => { cancelled = true; request.abort(); stopListening?.(); window.clearTimeout(giveUp); window.clearTimeout(softReveal); };
     if (viaServer) {
       const a = remuxRef.current.active ? remuxRef.current.audioIdx : (audioTrack || 0);
       const dur = getEffDuration() || 0;

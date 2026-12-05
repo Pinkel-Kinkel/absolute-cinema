@@ -10,7 +10,7 @@ export const INTRO_SEEN_KEY = 'ac-intro-seen';
 export const INTRO_EXIT_START_MS = 1650; // draw 0-0.8s, ignite 0.75s, wordmark 1.0s, hold
 export const INTRO_FADE_MS = 520; // fly-through into the app
 export const INTRO_MAX_MS = 2500; // hard ceiling across all devices
-export const INTRO_REDUCED_EXIT_MS = 800;
+export const INTRO_REDUCED_EXIT_MS = 1500; // long enough to see the mark on a TV
 export const INTRO_SKIP_FADE_MS = 160;
 
 const WORDMARK = 'ABSOLUTE CINEMA';
@@ -73,7 +73,9 @@ const PLAY_PATH = 'M45.5 62.5 L58.8 70 L45.5 77.5 Z';
 
 export function IntroSplash({ ready, reduced = false, onDone }: IntroSplashProps) {
   const t = useT();
-  const isReduced = reduced || prefersReducedMotion();
+  // TVs drop frames on the line-drawing ident: they get the calm version (the mark fades in, then out)
+  const onTv = typeof document !== 'undefined' && (document.documentElement.classList.contains('tv') || /(Android TV|GoogleTV|AFT\w*|BRAVIA|SmartTV)/i.test(navigator.userAgent));
+  const isReduced = reduced || onTv || prefersReducedMotion();
   const [phase, setPhase] = useState<'play' | 'exiting' | 'skipping'>('play');
   const overlayRef = useRef<HTMLDivElement>(null);
   const onDoneRef = useRef(onDone);

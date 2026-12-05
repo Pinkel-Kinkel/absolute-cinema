@@ -1878,3 +1878,14 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 .card-ratings, .card-ratings.up { inset: 8px 8px auto auto; }
 [dir='rtl'] .card-ratings, [dir='rtl'] .card-ratings.up { inset: 8px auto auto 8px; }
 .set-import-profile { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; margin-bottom: 12px; border-radius: 14px; background: rgba(255,255,255,.05); border: 1px solid var(--line); font-size: 14px; }
+
+/* ---------- TV: smooth on a TV's slow GPU/CPU ---------- */
+/* blur effects are re-rendered on every frame under moving content: TVs drop frames on them */
+:root.tv *, :root.tv *::before, :root.tv *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+:root.tv .hero-bg img, :root.tv .hero-bg video { animation: none !important; transform: none !important; }
+:root.tv .card .card-inner, :root.tv .wcard .wcard-inner { transition: transform .12s ease-out !important; will-change: auto; }
+:root.tv .card:focus .card-inner { transform: scale(1.06); box-shadow: 0 0 0 3px #fff; }
+:root.tv .card-shine, :root.tv .hp-video-wrap { display: none !important; }
+:root.tv .nav { background: rgba(8, 8, 12, .92); }
+/* the top bar keeps its labels on one line */
+:root.tv .nav a, :root.tv .nav button { white-space: nowrap; }
