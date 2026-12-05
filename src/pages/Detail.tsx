@@ -116,31 +116,25 @@ function pickSeasonTarget(
   let inProgress = false;
 
   if (h?.videos) {
-    // 1. Prefer an unfinished episode in this season (most recently watched, preferring lastVideoId)
-    let bestUnfinished: { ep: Episode; at: number } | null = null;
-    for (const e of eps) {
+    // The most recent activity decides: a half-watched episode only wins when it is newer than the
+    // last finished one (an old abandoned episode 2 must not beat finishing episode 10).
+    const at = (e: Episode, i: number) => (e.id === h.lastVideoId ? Number.MAX_SAFE_INTEGER : (h.videos[e.id]?.updatedAt || i + 1));
+    let unfinished: { ep: Episode; at: number } | null = null;
+    let lastFin: { idx: number; at: number } | null = null;
+    eps.forEach((e, i) => {
       const v = h.videos[e.id];
-      if (!v || v.finished || !(v.position > 0)) continue;
-      const at = e.id === h.lastVideoId ? Number.MAX_SAFE_INTEGER : (v.updatedAt || 1);
-      if (!bestUnfinished || at > bestUnfinished.at) bestUnfinished = { ep: e, at };
-    }
-    if (bestUnfinished) {
-      ep = bestUnfinished.ep;
+      if (!v) return;
+      if (v.finished) { if (!lastFin || at(e, i) >= lastFin.at) lastFin = { idx: i, at: at(e, i) }; }
+      else if (v.position > 0 && (!unfinished || at(e, i) > unfinished.at)) unfinished = { ep: e, at: at(e, i) };
+    });
+    const u = unfinished as { ep: Episode; at: number } | null;
+    const f = lastFin as { idx: number; at: number } | null;
+    if (u && (!f || u.at > f.at)) {
+      ep = u.ep;
       inProgress = true;
-    } else {
-      // 2. Otherwise continue right after the last finished episode in this season (unless the whole season is done)
-      let lastFinIdx = -1;
-      let lastFinAt = -1;
-      for (let i = 0; i < eps.length; i++) {
-        const v = h.videos[eps[i].id];
-        if (!v?.finished) continue;
-        const at = eps[i].id === h.lastVideoId ? Number.MAX_SAFE_INTEGER : (v.updatedAt || i);
-        if (at >= lastFinAt) { lastFinAt = at; lastFinIdx = i; }
-      }
-      if (lastFinIdx >= 0 && eps[lastFinIdx + 1]) {
-        ep = eps[lastFinIdx + 1];
-        inProgress = true;
-      }
+    } else if (f && eps[f.idx + 1]) {
+      ep = eps[f.idx + 1];
+      inProgress = true;
     }
   }
 
@@ -258,9 +252,15 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
 
   const defaultSeason = useMemo(() => {
     if (type !== 'series' || !visibleSeasons.length) return undefined;
-    if (history?.season !== undefined && visibleSeasons.includes(history.season)) return history.season;
+    if (history?.season !== undefined && visibleSeasons.includes(history.season)) {
+      // finished that whole season: open on the next one
+      const eps = (meta?.episodes || []).filter((e) => e.season === history.season);
+      const done = eps.length > 0 && eps.every((e) => history.videos?.[e.id]?.finished);
+      const next = done ? visibleSeasons.find((s) => s > history.season!) : undefined;
+      return next ?? history.season;
+    }
     return visibleSeasons.find((s) => s > 0) ?? visibleSeasons[0];
-  }, [type, visibleSeasons, history?.season]);
+  }, [type, visibleSeasons, history?.season, history?.videos, meta?.episodes]);
 
   const activeSeason = !spin && type === 'series'
     ? (curSeason !== null && visibleSeasons.includes(curSeason) ? curSeason : defaultSeason)
