@@ -26,7 +26,7 @@ import {
   type ProbeLike, type ProbedCandidate, type RemuxClock, type SilenceWindow,
 } from '../lib/failover';
 import { engineStreamFor } from '../api/addons';
-import { chaptersToSkips, fetchAniSkip, mergeSkips, type Chapter, type SkipTimes } from '../lib/skipTimes';
+import { chaptersToSkips, episodeEndPlan, fetchAniSkip, mergeSkips, type Chapter, type SkipTimes } from '../lib/skipTimes';
 import { align, alignTimingCandidate, applyAlignment, worthApplying, pickTimingShift, type Alignment } from '../lib/subsync';
 import {
   getState, toggleMyList, mergePlayedRanges, parseRuntimeSeconds, recordProgress,
@@ -1168,6 +1168,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   const [nextOpen, setNextOpen] = useState(false);
   const [nextCountdown, setNextCountdown] = useState(30);
+  const [nextHint, setNextHint] = useState(false);
   const [firstFrame, setFirstFrame] = useState(false);
   // A title opens ready to watch: the loading screen stays until the subtitles are synced to the sound,
   // so the timing never shifts after you started watching. New title = hold again.
@@ -1491,6 +1492,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     setSourcesOpen(false);
     setDur(0);
     setNextOpen(false);
+    setNextHint(false);
     setFilmOpen(false);
   }, [videoId]);
 
@@ -3628,18 +3630,22 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const inside = (r?: { start: number; end: number }) => !!r && now >= r.start - 0.5 && now < r.end - 3;
     const want = inside(sk.recap) ? 'recap' : inside(sk.intro) ? 'intro' : null;
     if (want !== skipPrompt) setSkipPrompt(want);
-    // next episode: from the moment the credits start (exact), else the last 30 s
-    const creditsAt = sk.credits !== undefined && sk.credits > d * 0.6 ? sk.credits : d - 30;
-    if (nextEp && settings.autoplayNext && d > 120 && now >= creditsAt && rem > 0 && !nextOpen && !nextDismissedRef.current) {
+    // next episode: a button from the credits on; the countdown only in the file's last seconds (the
+    // credits are not the end: a closing scene or a preview may follow them)
+    const plan = episodeEndPlan(sk, d);
+    const hint = !!nextEp && d > 120 && now >= plan.offerAt && now < plan.countdownAt && rem > 0;
+    if (hint !== nextHint) setNextHint(hint);
+    if (nextEp && settings.autoplayNext && d > 120 && now >= plan.countdownAt && rem > 0 && !nextOpen && !nextDismissedRef.current) {
       setNextCountdown(Math.max(1, Math.min(8, rem)));
       setNextOpen(true);
-    } else if (nextOpen && now < creditsAt - 5) {
+    } else if (nextOpen && now < plan.countdownAt - 5) {
       setNextOpen(false);
+    setNextHint(false);
     }
     const tail = Math.min(480, Math.max(120, d * 0.04));
     if (nextFilm && d > 1200 && rem < tail && rem > 0 && !filmOpen) setFilmOpen(true);
     else if (rem > tail + 30 && filmOpen) setFilmOpen(false);
-  }, [getEffDuration, getRealTime, nextEp, nextFilm, nextOpen, filmOpen, settings.autoplayNext, skipPrompt]);
+  }, [getEffDuration, getRealTime, nextEp, nextFilm, nextOpen, nextHint, filmOpen, settings.autoplayNext, skipPrompt]);
 
   // Safety-net silent-audio detector: if video plays > 8 s while webkitAudioDecodedByteCount stays 0,
   // escalate first to remux-AAC (on PC), then failover to the next source.
@@ -4305,6 +4311,19 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             onClick={() => { const r = skips[skipPrompt]; if (r) seekTo(r.end); setSkipPrompt(null); }}
           >
             {skipPrompt === 'recap' ? t('skipRecap') : t('skipOpening')}
+          </motion.button>
+        ) : null}
+      </AnimatePresence>
+      <AnimatePresence>
+        {nextHint && !nextOpen && !skipPrompt && nextEp ? (
+          <motion.button
+            key="next-hint"
+            type="button"
+            className="pl-skip pl-next-hint"
+            initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+            onClick={goNext}
+          >
+            {t('nextEpisode')} ›
           </motion.button>
         ) : null}
       </AnimatePresence>

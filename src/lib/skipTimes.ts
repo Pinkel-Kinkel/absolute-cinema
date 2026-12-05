@@ -8,8 +8,10 @@ export interface SkipTimes {
   intro?: { start: number; end: number };
   /** recap at the start ('previously on…') */
   recap?: { start: number; end: number };
-  /** when the end credits begin: the next-episode card appears from here */
+  /** when the end credits begin: a "next episode" button is offered from here */
   credits?: number;
+  /** when the end credits end; anything after them (a closing scene, a preview) is still the episode */
+  creditsEnd?: number;
   source?: 'chapters' | 'aniskip';
 }
 
@@ -37,6 +39,7 @@ export function chaptersToSkips(chapters: Chapter[] | undefined, duration: numbe
       out.recap = { start: c.start, end: c.end };
     } else if (out.credits === undefined && CREDITS_RE.test(title) && c.start > duration * 0.6) {
       out.credits = c.start;
+      out.creditsEnd = c.end;
     }
   }
   if (out.intro || out.recap || out.credits !== undefined) out.source = 'chapters';
@@ -72,8 +75,8 @@ export function aniskipToSkips(results: AniSkipResult[] | undefined, duration: n
     if (type === 'op' && safe && !out.intro && e - s <= 200) out.intro = safe;
     else if (type === 'recap' && safe && !out.recap) out.recap = safe;
     else if (type === 'ed' && out.credits === undefined) {
-      if (diff <= ANISKIP_MATCH_SEC) out.credits = s;
-      else if (diff <= 15) out.credits = duration - (len - s); // measured from the end
+      if (diff <= ANISKIP_MATCH_SEC) { out.credits = s; out.creditsEnd = e; }
+      else if (diff <= 15) { out.credits = duration - (len - s); out.creditsEnd = duration - (len - e); } // measured from the end
     }
   }
   if (out.intro || out.recap || out.credits !== undefined) out.source = 'aniskip';
@@ -86,6 +89,7 @@ export function mergeSkips(primary: SkipTimes, secondary: SkipTimes): SkipTimes 
     intro: primary.intro || secondary.intro,
     recap: primary.recap || secondary.recap,
     credits: primary.credits ?? secondary.credits,
+    creditsEnd: primary.credits !== undefined ? primary.creditsEnd : secondary.creditsEnd,
     source: primary.source || secondary.source,
   };
 }
@@ -177,4 +181,17 @@ export async function fetchAniSkip(imdb: string, all: Episode[], ep: Episode, du
     cacheSet(key, results);
   }
   return aniskipToSkips(results, duration);
+}
+
+/**
+ * Where the episode really ends, for the next-episode countdown. The end credits are not the end: a
+ * closing scene or a preview often follows them (JoJo: credits 21:44–23:27, then the story goes on to
+ * 23:35), and some endings play over the last scene. So the countdown starts only in the last seconds
+ * of the file; from the credits on there is just a "next episode" button to tap.
+ */
+export function episodeEndPlan(skips: SkipTimes, duration: number): { offerAt: number; countdownAt: number } {
+  const d = duration;
+  const credits = skips.credits !== undefined && skips.credits > d * 0.6 ? skips.credits : undefined;
+  const countdownAt = Math.max(0, d - 8);
+  return { offerAt: Math.min(credits ?? d - 45, countdownAt), countdownAt };
 }

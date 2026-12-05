@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aniskipToSkips, chaptersToSkips, locateMalEpisode, mergeSkips } from '../src/lib/skipTimes.ts';
+import { aniskipToSkips, chaptersToSkips, episodeEndPlan, locateMalEpisode, mergeSkips } from '../src/lib/skipTimes.ts';
 
 test('file chapters: named opening and ending are used, generic chapters never', () => {
   const s = chaptersToSkips([
@@ -59,4 +59,13 @@ test("a short 'Intro' chapter (cold open) is not the opening; the 'Opening' chap
   ], 1474);
   assert.deepEqual(s.intro, { start: 34, end: 124 });
   assert.equal(chaptersToSkips([{ start: 0, end: 34, title: 'Intro' }, { start: 34, end: 1474, title: 'Episode' }], 1474).intro, undefined);
+});
+
+test('the next-episode countdown waits for the real end, not the end credits (JoJo: credits 21:44, ends 23:44)', () => {
+  const plan = episodeEndPlan({ credits: 1303.9, creditsEnd: 1406.6 }, 1424);
+  assert.equal(plan.offerAt, 1303.9); // a button to tap from the credits on
+  assert.equal(plan.countdownAt, 1416); // the countdown only in the last 8 s
+  const noInfo = episodeEndPlan({}, 2600);
+  assert.equal(noInfo.offerAt, 2555);
+  assert.equal(noInfo.countdownAt, 2592);
 });
