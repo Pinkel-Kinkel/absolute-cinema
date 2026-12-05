@@ -41,12 +41,12 @@ test('hard 4K preprobe permits smooth 1080p, keeps duplicate hashes out and sele
 });
 
 test('a torrent Real-Debrid does not store can still play through the built-in engine (PC)', async () => {
-  const { engineStreamFor } = await import('../src/api/addons.ts');
+  const { buildEngineStream } = await import('../src/lib/engineStream.ts');
   const hash = 'a'.repeat(40);
-  const s = engineStreamFor({ name: 'Torrentio', title: 'Show S01E01 1080p\n👤 120', infoHash: hash, fileIdx: 3, quality: 1080 } as any);
-  if (s) {
-    assert.match(s.url!, new RegExp(`/api/torrent/stream/${hash}\?f=3$`));
-    assert.equal(s.torrentId, hash);
-    assert.match(s.magnet!, /^magnet:\?xt=urn:btih:a{40}&dn=Show%20S01E01%201080p/);
-  }
+  const title = ['Show S01E01 1080p', '120 peers'].join(String.fromCharCode(10));
+  const s = buildEngineStream({ name: 'Torrentio', title, infoHash: hash, fileIdx: 3, quality: 1080 } as any, 'http://127.0.0.1:7171/', ['udp://t.example:1337']);
+  assert.ok(s);
+  assert.equal(s!.url, `http://127.0.0.1:7171/api/torrent/stream/${hash}?f=3`);
+  assert.equal(s!.torrentId, hash);
+  assert.ok(s!.magnet!.startsWith(`magnet:?xt=urn:btih:${hash}&dn=Show%20S01E01%201080p&tr=`));
 });

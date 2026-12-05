@@ -205,7 +205,7 @@ export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; 
             <div className={`card-ratings ${progress > 0.02 ? 'up' : ''}`}>
               {r.imdb ? <span className="cr"><span className="imdb">IMDb</span>{r.imdb.toFixed(1)}</span>
                 : r.imdb === null ? <span className="cr muted-cr"><span className="imdb">IMDb</span>{t('imdbNew')}</span> : null}
-              {hasRt ? <span className="cr"><TomatoIcon fresh={r.rt! >= 60} />{r.rt}%</span> : null}
+              {/* Rotten Tomatoes shows on the title page only; posters keep just IMDb */}
               {showTmdb ? <span className="cr"><b style={{ color: 'var(--gold)' }}>★</b>{item.tmdbRating!.toFixed(1)}</span> : null}
             </div>
           ) : null}
