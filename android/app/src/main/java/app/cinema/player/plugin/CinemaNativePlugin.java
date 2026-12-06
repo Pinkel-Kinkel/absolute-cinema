@@ -158,6 +158,7 @@ public class CinemaNativePlugin extends Plugin {
                 File dir = new File(getContext().getCacheDir(), "native-player-" + java.util.UUID.randomUUID());
                 nativeRequestDir = dir;
                 File request = new File(dir, "request.json");
+                // Preserve optional player fields (skipIntro, creditsMs, nextTitle) verbatim.
                 writeTextFile(request, call.getData().toString());
                 Intent intent = new Intent(activity, NativePlayerActivity.class);
                 intent.putExtra("requestPath", request.getAbsolutePath());
@@ -212,6 +213,7 @@ public class CinemaNativePlugin extends Plugin {
         out.put("positionMs", data.getLongExtra("positionMs", 0L));
         out.put("durationMs", data.getLongExtra("durationMs", 0L));
         out.put("ended", data.getBooleanExtra("ended", false));
+        out.put("next", data.getBooleanExtra("next", false));
         out.put("diag", data.getStringExtra("diag"));
         call.resolve(out);
     }

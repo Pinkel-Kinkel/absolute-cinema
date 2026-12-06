@@ -13,8 +13,14 @@ export interface NativePlayOptions {
   subtitles?: { vtt: string; label?: string; lang?: string }[];
   subtitleIndex?: number;
   mimeType?: string;
+  /** skip-intro button while inside this range (file time) */
+  skipIntro?: { startMs: number; endMs: number };
+  /** the next-episode button from here (else the last 45 s) */
+  creditsMs?: number;
+  /** set to offer the next episode (button, countdown at the end) */
+  nextTitle?: string;
 }
-export interface NativePlayResult { positionMs: number; durationMs: number; ended: boolean; diag?: string }
+export interface NativePlayResult { positionMs: number; durationMs: number; ended: boolean; next?: boolean; diag?: string }
 
 interface CinemaNativePlayer {
   getAppInfo(): Promise<{ versionCode?: number; isTv?: boolean }>;

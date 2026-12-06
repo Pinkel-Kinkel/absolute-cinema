@@ -3800,9 +3800,13 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       subtitles: list,
       subtitleIndex: list.length ? 0 : -1,
       mimeType: current?.isHls ? 'application/x-mpegURL' : undefined,
+      // skip intro and the next episode inside the TV player too
+      skipIntro: skipsRef.current.intro ? { startMs: Math.round(skipsRef.current.intro.start * 1000), endMs: Math.round(skipsRef.current.intro.end * 1000) } : undefined,
+      creditsMs: skipsRef.current.credits !== undefined ? Math.round(skipsRef.current.credits * 1000) : undefined,
+      nextTitle: nextEp ? `${t('season')} ${nextEp.season} · ${t('episode')} ${nextEp.episode}${nextEp.title ? ' · ' + nextEp.title : ''}` : undefined,
     }, record).then((r) => {
       record(r.positionMs / 1000, r.durationMs / 1000, r.diag);
-      if (r.ended && nextEp) navigate(watchHref(type, id, nextEp.id), true);
+      if ((r.next || r.ended) && nextEp) navigate(watchHref(type, id, nextEp.id), true);
       else navigate(titleHref(type, id), true);
     }).catch((err: unknown) => {
       // the native player could not play it: carry on in the web player from the same point
