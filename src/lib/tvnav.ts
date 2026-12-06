@@ -313,6 +313,8 @@ export function startTvNav() {
       e.preventDefault(); e.stopPropagation();
       return;
     }
-    if (moveFocus(dir)) { e.preventDefault(); e.stopPropagation(); }
+    // always ours: if nothing is in that direction the focus stays put (the web view would jump anywhere)
+    moveFocus(dir);
+    e.preventDefault(); e.stopPropagation();
   }, true);
 }

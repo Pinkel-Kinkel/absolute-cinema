@@ -1982,3 +1982,4 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .tv-pinned-hero > .hero { position: sticky; top: 0; z-index: 4; height: 54vh; min-height: 0; }
 :root.tv .tv-pinned-hero { --row-card-w: 176px; --card-w: 176px; --mlcard-w: 300px; }
 :root.tv .tv-pinned-hero .hero-desc { -webkit-line-clamp: 2; }
+:root.tv .tv-pinned-hero .row { --row-card-w: 176px; --row-wcard-w: 330px; }
