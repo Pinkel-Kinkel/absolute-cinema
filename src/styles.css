@@ -1948,3 +1948,14 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 /* the rail's room belongs to the app screens only (the profile screen and others are centered) */
 :root.tv body { padding-inline-start: 0 !important; }
 :root.tv .app { padding-inline-start: 132px; }
+/* ---------- web player on a TV (when the TV's own player is not available) ---------- */
+/* TVs crop the picture's edges: everything stays 5% inside; only remote-useful buttons, larger */
+:root.tv .player .tv-hide { display: none !important; }
+:root.tv .player .pl-top { padding: 4.5vh 5vw 0; }
+:root.tv .player .pl-bottom { padding: 0 5vw 5vh; }
+:root.tv .player .pl-skip, :root.tv .player .pl-next, :root.tv .player .pl-next-hint { right: 5vw !important; left: auto !important; bottom: 18vh !important; }
+:root.tv .player .pl-controls .icon-btn { width: 64px; height: 64px; border-radius: 999px; }
+:root.tv .player .pl-controls .icon-btn svg { width: 30px; height: 30px; }
+:root.tv .player .pl-controls .icon-btn:focus { background: #fff; color: #000; outline: none; box-shadow: none; }
+:root.tv .player .pl-time { font-size: 20px; }
+:root.tv .player .pl-rail { height: 8px; }

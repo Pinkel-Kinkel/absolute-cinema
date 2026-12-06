@@ -4149,7 +4149,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             <button className="icon-btn" onClick={togglePlay} aria-label={t('play')}>{playing ? <IconPause /> : <IconPlay />}</button>
             <button className="icon-btn pl-seek" onClick={() => seekBy(-10)} aria-label="-10"><IconRewind /></button>
             <button className="icon-btn pl-seek" onClick={() => seekBy(10)} aria-label="+10"><IconForward /></button>
-            <div className="pl-volwrap">
+            <div className="pl-volwrap tv-hide">
               <button className="icon-btn" onClick={() => setMuted((m) => !m)} aria-label={t('mute')}>{muted || volume === 0 ? <IconMute /> : <IconVolume />}</button>
               <input className="pl-vol" type="range" min={0} max={1} step={0.02} value={muted ? 0 : volume} onChange={(e) => { setVolume(Number(e.target.value)); setMuted(false); }} aria-label="volume" />
             </div>
@@ -4164,23 +4164,23 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             ) : null}
             {nextEp ? <button className="icon-btn" onClick={goNext} title={t('nextEpisode')} aria-label={t('nextEpisode')}><IconNext /></button> : null}
             {current?.torrentId ? (
-              <button className="icon-btn engine-btn" data-menu-btn onClick={() => setMenu(menu === 'engine' ? null : 'engine')} title={t('engineStats')} aria-label={t('engineStats')}>
+              <button className="icon-btn engine-btn tv-hide" data-menu-btn onClick={() => setMenu(menu === 'engine' ? null : 'engine')} title={t('engineStats')} aria-label={t('engineStats')}>
                 <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="18" r="2.5" /><circle cx="19" cy="18" r="2.5" /><path d="M11 7.2 6.2 15.8M13 7.2l4.8 8.6M7.5 18h9" /></svg>
               </button>
             ) : null}
-            <button className={`icon-btn ${party.status === 'open' ? 'party-on' : ''}`} data-menu-btn onClick={() => setMenu(menu === 'party' ? null : 'party')} title={t('watchTogether')} aria-label={t('watchTogether')}>
+            <button className={`icon-btn tv-hide ${party.status === 'open' ? 'party-on' : ''}`} data-menu-btn onClick={() => setMenu(menu === 'party' ? null : 'party')} title={t('watchTogether')} aria-label={t('watchTogether')}>
               <IconPeople width={24} height={24} />
               {party.status === 'open' && party.people.length > 1 ? <span className="party-count">{party.people.length}</span> : null}
             </button>
             <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'subs' ? null : 'subs')} title={`${t('subtitles')} / ${t('audio')}`} aria-label={t('subtitles')}><IconSubs /></button>
             <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'quality' ? null : 'quality')} title={t('quality')} aria-label={t('quality')}><IconHD /></button>
-            <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'speed' ? null : 'speed')} title={t('speed')} aria-label={t('speed')}><IconSpeed /></button>
-            <button className="icon-btn pl-fill-btn" onClick={() => setFill((f) => !f)} title={fill ? t('fitScreen') : t('fillScreen')} aria-label={fill ? t('fitScreen') : t('fillScreen')}>
+            <button className="icon-btn tv-hide" data-menu-btn onClick={() => setMenu(menu === 'speed' ? null : 'speed')} title={t('speed')} aria-label={t('speed')}><IconSpeed /></button>
+            <button className="icon-btn pl-fill-btn tv-hide" onClick={() => setFill((f) => !f)} title={fill ? t('fitScreen') : t('fillScreen')} aria-label={fill ? t('fitScreen') : t('fillScreen')}>
               <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{fill
                 ? <><rect x="5" y="7" width="14" height="10" rx="1.5" /><path d="M2 4h4M18 4h4M2 20h4M18 20h4" /></>
                 : <><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M8 12h8M12 9v6" /></>}</svg>
             </button>
-            <button className="icon-btn" onClick={toggleFs} title={t('fullscreen')} aria-label={t('fullscreen')}>{fs ? <IconExitFull /> : <IconFull />}</button>
+            <button className="icon-btn tv-hide" onClick={toggleFs} title={t('fullscreen')} aria-label={t('fullscreen')}>{fs ? <IconExitFull /> : <IconFull />}</button>
           </div>
         </div>
 

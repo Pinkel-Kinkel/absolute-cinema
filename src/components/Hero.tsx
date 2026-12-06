@@ -110,6 +110,19 @@ export function Hero({
   }, [i, list, isPhone]);
 
   const go = (d: number) => setI((x) => (x + d + list.length) % Math.max(1, list.length));
+  // the films next to this one are decoded ahead, so switching is a smooth fade, not a stall while a
+  // big picture decodes (slow on a TV)
+  useEffect(() => {
+    if (list.length < 2) return;
+    for (const d of [1, -1]) {
+      const next = list[(i + d + list.length) % list.length];
+      if (!next?.background) continue;
+      const pic = new Image();
+      pic.decoding = 'async';
+      pic.src = next.background;
+      pic.decode?.().catch(() => {});
+    }
+  }, [i, list]);
   const swipe = useRef<{ x: number; y: number } | null>(null);
   const swiped = useRef(false);
   const rtl = lang === 'he';

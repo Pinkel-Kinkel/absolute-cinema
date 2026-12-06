@@ -245,8 +245,31 @@ export function startTvNav() {
       return;
     }
     if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
-    // the player handles the arrows itself (seek / volume) unless one of its menus is open
-    if (document.querySelector('.player') && !document.querySelector('.pl-menu')) return;
+    // the web player, the TV way: left/right seek and OK pauses (the player's own keys); Down goes into the
+    // button bar, where left/right move between buttons and OK presses one; Up leaves the bar again
+    const player = document.querySelector('.player');
+    if (player && !document.querySelector('.pl-menu')) {
+      const bar = player.querySelector<HTMLElement>('.pl-controls');
+      const inBar = !!bar && !!document.activeElement && bar.contains(document.activeElement);
+      if (inBar && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        moveFocus(e.key === 'ArrowLeft' ? 'left' : 'right', bar);
+        e.preventDefault(); e.stopPropagation();
+        return;
+      }
+      if (inBar && e.key === 'ArrowUp') {
+        (document.activeElement as HTMLElement).blur();
+        e.preventDefault(); e.stopPropagation();
+        return;
+      }
+      if (inBar && e.key === 'Enter') return; // the focused button's own click
+      if (!inBar && e.key === 'ArrowDown' && bar) {
+        player.dispatchEvent(new MouseEvent('mousemove', { bubbles: true })); // show the controls
+        bar.querySelector<HTMLElement>('button:not(.tv-hide)')?.focus({ preventScroll: true });
+        e.preventDefault(); e.stopPropagation();
+        return;
+      }
+      return;
+    }
     const dir = e.key === 'ArrowUp' ? 'up' : e.key === 'ArrowDown' ? 'down' : e.key === 'ArrowLeft' ? 'left' : e.key === 'ArrowRight' ? 'right' : null;
     if (!dir) return;
     // on the featured banner, left / right change the film (up / down still move between rows)
