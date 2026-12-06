@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import type { Item, HistoryEntry } from '../types';
 import { navigate, titleHref, watchHref } from '../router';
 import { Img } from './ui';
+import { setTvFocusItem } from '../tv/tvFocus';
 import { IconCheck, IconPlay, IconX, TomatoIcon } from './Icons';
 
 function IconInfo() {
@@ -195,6 +196,7 @@ export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; 
         onPointerEnter={onEnter}
         onPointerMove={onMove}
         onPointerLeave={onLeave}
+        onFocus={() => setTvFocusItem(item)}
         onClick={() => closeHoverPreview()}
       >
         <div className="card-inner" ref={ref}>
@@ -257,7 +259,7 @@ export function ContinueCard({ entry, onRemove, index = 0 }: { entry: HistoryEnt
       transition={{ duration: 0.45, delay: index * 0.05 }}
       layout
     >
-      <button className="wcard-inner" style={{ width: '100%' }} onClick={play} aria-label={name}>
+      <button className="wcard-inner" style={{ width: '100%' }} onClick={play} onFocus={() => setTvFocusItem(it)} aria-label={name}>
         <Img src={bg} alt="" loading="lazy" style={isPoster ? { objectPosition: 'center 22%' } : undefined} />
         <div className="wcard-shade" />
         <span className="wcard-play"><IconPlay /></span>

@@ -1945,3 +1945,6 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 /* each subtitle line takes its direction from its own first letter: "." "!" "," land at the sentence's end */
 .subtitle-layer .sub-wrap span { unicode-bidi: plaintext; }
 .player-loading-shell { position: fixed; inset: 0; background: #000; z-index: 200; }
+/* the rail's room belongs to the app screens only (the profile screen and others are centered) */
+:root.tv body { padding-inline-start: 0 !important; }
+:root.tv .app { padding-inline-start: 132px; }

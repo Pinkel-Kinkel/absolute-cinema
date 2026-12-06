@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { TvSpotlight } from '../tv/TvSpotlight';
+import { isTvMode } from '../tv/tvFocus';
 import { AnimatePresence } from 'framer-motion';
 import { fetchRow, knownItems, recommendationsFor, localizeSaved, type RowSource } from '../api/meta';
 import { getState, removeFromContinue, useStore } from '../store';
@@ -151,6 +153,24 @@ export function Browse({ tab }: { tab: Tab }) {
 
   const rows = useMemo(() => rowsFor(tab, t, lang), [tab, lang]); // eslint-disable-line react-hooks/exhaustive-deps
   const showHero = !isHome || spotlightOn;
+
+  if (isTvMode()) {
+    // TV: the spotlight follows the focused poster; every row is a remote stop (no banner buttons)
+    return (
+      <div className="page tv-home">
+        <TvSpotlight fallback={(spotFallback || hero || [])[0] || null} />
+        <div className="rows browse-rows">
+          <ContinueRow tab={tab} />
+          {isHome ? <MyListRow /> : null}
+          <ForYouRow tab={tab} />
+          <BecauseRow tab={tab} />
+          {rows.map((r) => (
+            <Row key={r.key + lang + keys} title={r.title} load={() => fetchRow(r.src)} deps={[lang, keys]} />
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="page">

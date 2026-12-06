@@ -133,7 +133,15 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNo
   focusItem(best);
   // instant scrolling: smooth scrolling on a TV piles up frames and feels laggy
   const row = best.closest('.row-track');
-  best.scrollIntoView({ block: row ? 'center' : 'nearest', inline: 'nearest', behavior: 'auto' });
+  const spot = document.querySelector<HTMLElement>('.tv-spot');
+  if (spot && row) {
+    // TV home: the focused row sits right under the spotlight, the next rows below it (Netflix TV)
+    best.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
+    const rowBox = (best.closest('section.row') || row).getBoundingClientRect();
+    window.scrollTo({ top: Math.max(0, window.scrollY + rowBox.top - spot.getBoundingClientRect().height - 6), behavior: 'auto' });
+  } else {
+    best.scrollIntoView({ block: row ? 'center' : 'nearest', inline: 'nearest', behavior: 'auto' });
+  }
   return true;
 }
 
