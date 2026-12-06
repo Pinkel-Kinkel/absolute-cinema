@@ -1974,3 +1974,6 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 /* 10-foot text */
 :root.tv .detail p { font-size: 20px; line-height: 1.55; }
 :root.tv .detail .people { font-size: 18px; }
+/* the buttons stay on screen: three lines of story, like the TV apps (the full text is on the phone/PC) */
+:root.tv .detail .detail-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; max-width: 60ch; }
+:root.tv .detail .detail-name, :root.tv .detail .dp-title { font-size: 56px; }
