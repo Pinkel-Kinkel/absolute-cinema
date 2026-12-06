@@ -57,6 +57,25 @@ function center(r: DOMRect) { return { x: r.left + r.width / 2, y: r.top + r.hei
 // Like Stremio: up / down go to the next row and keep the same column (remembered across short rows),
 // left / right stay in the row.
 let stickyX: number | null = null;
+// each row remembers the poster you were on, so coming back up/down lands on it (Netflix)
+const rowMemory = new WeakMap<Element, HTMLElement>();
+
+function rowEntry(el: HTMLElement): HTMLElement {
+  const track = el.closest('.row-track');
+  if (!track) return el;
+  const remembered = rowMemory.get(track);
+  if (remembered && remembered.isConnected && track.contains(remembered)) return remembered;
+  // first time: the first poster at the row's start that is on screen
+  const rtl = document.documentElement.dir === 'rtl';
+  const tr = track.getBoundingClientRect();
+  const cards = [...track.querySelectorAll<HTMLElement>('a.card, .wcard-inner, .mlcard, [data-row-item]')].filter((c) => {
+    const r = c.getBoundingClientRect();
+    return r.width > 4 && r.right > tr.left - 2 && r.left < tr.right + 2;
+  });
+  if (!cards.length) return el;
+  cards.sort((a, b) => (rtl ? b.getBoundingClientRect().right - a.getBoundingClientRect().right : a.getBoundingClientRect().left - b.getBoundingClientRect().left));
+  return cards[0];
+}
 
 function pickVertical(dir: 'up' | 'down', a: DOMRect, ca: { x: number; y: number }, all: { el: HTMLElement; r: DOMRect }[]): HTMLElement | null {
   const gapOf = (b: DOMRect) => (dir === 'down' ? b.top - a.bottom : a.top - b.bottom);
@@ -74,7 +93,7 @@ function pickVertical(dir: 'up' | 'down', a: DOMRect, ca: { x: number; y: number
     if (d < bestD) { bestD = d; best = el; }
   }
   stickyX = x;
-  return best;
+  return best ? rowEntry(best) : best;
 }
 
 function pickHorizontal(dir: 'left' | 'right', a: DOMRect, ca: { x: number; y: number }, all: { el: HTMLElement; r: DOMRect }[]): HTMLElement | null {
@@ -106,6 +125,33 @@ function pickHorizontal(dir: 'left' | 'right', a: DOMRect, ca: { x: number; y: n
   return best;
 }
 
+/**
+ * Keep the screen calm, like a TV app: a row's poster slides the row so it sits at the row's start, and
+ * the focused row is put at the same height every time (the banner at the top scrolls fully up).
+ */
+function placeOnScreen(el: HTMLElement) {
+  const track = el.closest<HTMLElement>('.row-track');
+  if (track) {
+    rowMemory.set(track, el);
+    const rtl = getComputedStyle(track).direction === 'rtl';
+    const tr = track.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const pad = 4;
+    const dx = rtl ? r.right - (tr.right - pad) : r.left - (tr.left + pad);
+    if (Math.abs(dx) > 1) track.scrollBy({ left: dx, behavior: 'auto' });
+    const section = el.closest<HTMLElement>('section.row, .row') || track;
+    const top = section.getBoundingClientRect().top;
+    window.scrollTo({ top: Math.max(0, window.scrollY + top - window.innerHeight * 0.34), behavior: 'auto' });
+    return;
+  }
+  if (el.closest('.hero')) { window.scrollTo({ top: 0, behavior: 'auto' }); return; }
+  if (el.closest('.tv-rail')) return;
+  const r = el.getBoundingClientRect();
+  if (r.top < 80 || r.bottom > window.innerHeight - 40) {
+    window.scrollTo({ top: Math.max(0, window.scrollY + r.top - window.innerHeight * 0.34), behavior: 'auto' });
+  }
+}
+
 export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNode = document): boolean {
   const cur = document.activeElement as HTMLElement | null;
   // only items within about two screens of here are candidates (measured once each)
@@ -132,16 +178,7 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNo
   if (!best) return false;
   focusItem(best);
   // instant scrolling: smooth scrolling on a TV piles up frames and feels laggy
-  const row = best.closest('.row-track');
-  const spot = document.querySelector<HTMLElement>('.tv-spot');
-  if (spot && row) {
-    // TV home: the focused row sits right under the spotlight, the next rows below it (Netflix TV)
-    best.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
-    const rowBox = (best.closest('section.row') || row).getBoundingClientRect();
-    window.scrollTo({ top: Math.max(0, window.scrollY + rowBox.top - spot.getBoundingClientRect().height - 6), behavior: 'auto' });
-  } else {
-    best.scrollIntoView({ block: row ? 'center' : 'nearest', inline: 'nearest', behavior: 'auto' });
-  }
+  placeOnScreen(best);
   return true;
 }
 
