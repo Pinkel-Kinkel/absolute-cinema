@@ -1437,6 +1437,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     // the real length of this file (not the catalogue runtime): AniSkip times are trusted only on a match
     const el = video.current;
     const fileDur = probedDurRef.current || (!remuxRef.current.active && el?.duration && isFinite(el.duration) ? el.duration : 0);
+    (window as any).__acSkipDbg = { fileDur, anime, type, ep: episode?.episode, eps: meta?.episodes?.length, id };
     if (!fileDur) return;
     let live = true;
     const fromFile = chaptersToSkips(chaptersRef.current, fileDur);
