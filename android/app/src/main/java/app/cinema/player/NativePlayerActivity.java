@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ResultReceiver;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.Display;
 import android.view.KeyEvent;
@@ -71,6 +72,13 @@ public class NativePlayerActivity extends AppCompatActivity {
     private String diagAudio = "";
     private long diagDropped = 0;
     private int diagStalls = 0;
+    // MKV files often carry no frame rate: it is measured from the first frames' timestamps instead
+    private float knownFps = 0f;
+    private volatile boolean fpsMeasured = false;
+    private long lastPtsUs = -1;
+    private final java.util.ArrayList<Long> ptsDeltas = new java.util.ArrayList<>();
+    private int ioRetries = 0;
+    private long lastSeekAt = 0;
     private PlayerView playerView;
     private ExoPlayer player;
     private long positionMs;
@@ -107,7 +115,9 @@ public class NativePlayerActivity extends AppCompatActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                finish();
+                // Back first hides the controls (like every TV player); with them hidden it leaves
+                if (playerView != null && playerView.isControllerFullyVisible()) playerView.hideController();
+                else finish();
             }
         });
         progressReceiver = getIntent().getParcelableExtra("progressReceiver");
@@ -141,7 +151,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         playerView = new PlayerView(this);
         playerView.setBackgroundColor(Color.BLACK);
         playerView.setUseController(true);
-        playerView.setControllerShowTimeoutMs(4000);
+        playerView.setControllerShowTimeoutMs(5000);
         playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
         root.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
 
@@ -152,8 +162,12 @@ public class NativePlayerActivity extends AppCompatActivity {
         heading.setTextColor(Color.WHITE);
         heading.setTextSize(20);
         heading.setShadowLayer(3, 1, 1, Color.BLACK);
-        int padding = (int) (24 * getResources().getDisplayMetrics().density);
-        heading.setPadding(padding, padding, padding, padding);
+        // TVs crop the picture's edges (overscan): keep everything 5% inside the screen
+        int safeX = (int) (getResources().getDisplayMetrics().widthPixels * 0.05f);
+        int safeY = (int) (getResources().getDisplayMetrics().heightPixels * 0.05f);
+        heading.setPadding(safeX, safeY, safeX, safeY);
+        android.view.View controls = playerView.findViewById(androidx.media3.ui.R.id.exo_controller);
+        if (controls != null) controls.setPadding(safeX, safeY, safeX, safeY);
         root.addView(heading, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         playerView.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) heading::setVisibility);
 
@@ -240,7 +254,10 @@ public class NativePlayerActivity extends AppCompatActivity {
                         DecoderReuseEvaluation decoderReuseEvaluation) {
                     diagVideo = format.sampleMimeType + " " + format.codecs + " " + format.width + "x" + format.height
                         + " " + format.frameRate + "fps " + (format.bitrate > 0 ? format.bitrate / 1000 + "kbps" : "");
-                    matchDisplayFrameRate(format.frameRate);
+                    if (format.frameRate > 0) {
+                        knownFps = format.frameRate;
+                        matchDisplayFrameRate(format.frameRate);
+                    }
                 }
 
                 @Override
@@ -260,6 +277,25 @@ public class NativePlayerActivity extends AppCompatActivity {
                     diagDropped += droppedFrames;
                 }
             });
+            // the TV must show a 24 fps film at 24/48 Hz: at 50 or 60 Hz frames are held unevenly (judder,
+            // looks like dropped frames). Without a frame rate in the file, measure it from the timestamps.
+            player.setVideoFrameMetadataListener((presentationTimeUs, releaseTimeNs, fmt, mediaFormat) -> {
+                if (fpsMeasured || knownFps > 0) return;
+                if (lastPtsUs >= 0) {
+                    long d = presentationTimeUs - lastPtsUs;
+                    if (d > 5000 && d < 200000) ptsDeltas.add(d);
+                }
+                lastPtsUs = presentationTimeUs;
+                if (ptsDeltas.size() < 48) return;
+                fpsMeasured = true;
+                java.util.ArrayList<Long> sorted = new java.util.ArrayList<>(ptsDeltas);
+                java.util.Collections.sort(sorted);
+                float fps = snapFps(1000000.0 / sorted.get(sorted.size() / 2));
+                handler.post(() -> {
+                    diagVideo = diagVideo + " measured=" + fps;
+                    if (fps > 0) matchDisplayFrameRate(fps);
+                });
+            });
             player.addListener(new Player.Listener() {
                 @Override
                 public void onTracksChanged(Tracks tracks) {
@@ -270,6 +306,7 @@ public class NativePlayerActivity extends AppCompatActivity {
                 @Override
                 public void onPlaybackStateChanged(int state) {
                     if (state == Player.STATE_BUFFERING && player != null && player.getCurrentPosition() > 3000) diagStalls++;
+                    if (state == Player.STATE_READY) ioRetries = Math.min(ioRetries, 3);
                     if (state == Player.STATE_ENDED) {
                         ended = true;
                         finish();
@@ -279,6 +316,20 @@ public class NativePlayerActivity extends AppCompatActivity {
                 @Override
                 public void onPlayerError(PlaybackException failure) {
                     if (retryAudio(failure)) return;
+                    // a network hiccup is not the end of the film: try again from the same point a few times
+                    int code = failure.errorCode;
+                    if (code >= 2000 && code < 3000 && ioRetries < 6 && player != null) {
+                        ioRetries++;
+                        diagStalls++;
+                        final long at = player.getCurrentPosition();
+                        handler.postDelayed(() -> {
+                            if (player == null) return;
+                            player.seekTo(at);
+                            player.prepare();
+                            player.setPlayWhenReady(true);
+                        }, 1500L * ioRetries);
+                        return;
+                    }
                     errorCode = failure.getErrorCodeName();
                     error = "native_playback_error_" + errorCode;
                     finish();
@@ -370,6 +421,14 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
     }
 
+    /** A measured frame rate, snapped to the standard one it is (23.976 vs 24 matters). */
+    private static float snapFps(double fps) {
+        double[] std = {24000.0 / 1001, 24, 25, 30000.0 / 1001, 30, 50, 60000.0 / 1001, 60};
+        for (double s : std) if (Math.abs(fps - s) / s < 0.004) return (float) s;
+        for (double s : std) if (Math.abs(fps - s) / s < 0.02) return (float) s;
+        return 0f;
+    }
+
     private static boolean isFrameRateMultiple(float refreshRate, float fps) {
         int multiple = Math.round(refreshRate / fps);
         // Compare the implied fps so fractional and integer rates remain distinct.
@@ -409,23 +468,40 @@ public class NativePlayerActivity extends AppCompatActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int key = event.getKeyCode();
-        boolean toggle = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
-            || key == KeyEvent.KEYCODE_NUMPAD_ENTER || key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
-        boolean seek = key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT;
-        boolean show = key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN;
-        if (toggle || seek || show) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN && player != null) {
-                if (toggle && event.getRepeatCount() == 0) player.setPlayWhenReady(!player.getPlayWhenReady());
-                if (seek && player.isCurrentMediaItemSeekable()) {
-                    long target = Math.max(0, player.getCurrentPosition() + (key == KeyEvent.KEYCODE_DPAD_LEFT ? -10000 : 10000));
-                    long duration = player.getDuration();
-                    if (duration != C.TIME_UNSET) target = Math.min(target, Math.max(0, duration));
-                    player.seekTo(target);
-                }
+        boolean center = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_NUMPAD_ENTER;
+        boolean playPause = key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+        boolean seekKey = key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT;
+        boolean vertical = key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN;
+        if (player == null || playerView == null) return super.dispatchKeyEvent(event);
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        if (playPause) {
+            if (down && event.getRepeatCount() == 0) player.setPlayWhenReady(!player.getPlayWhenReady());
+            return true;
+        }
+        boolean visible = playerView.isControllerFullyVisible();
+        boolean seeking = SystemClock.uptimeMillis() - lastSeekAt < 2500;
+        // left/right seek 10 s while the controls are hidden (and right after a seek); otherwise the
+        // arrows move between the buttons (subtitles, audio, settings) and OK presses the focused one
+        if (seekKey && (!visible || seeking)) {
+            if (down && player.isCurrentMediaItemSeekable()) {
+                long target = Math.max(0, player.getCurrentPosition() + (key == KeyEvent.KEYCODE_DPAD_LEFT ? -10000 : 10000));
+                long duration = player.getDuration();
+                if (duration != C.TIME_UNSET) target = Math.min(target, Math.max(0, duration));
+                player.seekTo(target);
+                lastSeekAt = SystemClock.uptimeMillis();
                 playerView.showController();
             }
             return true;
         }
+        if (!visible && (center || vertical)) {
+            // hidden: OK pauses / plays and shows the controls, up/down only show them
+            if (down && event.getRepeatCount() == 0) {
+                if (center) player.setPlayWhenReady(!player.getPlayWhenReady());
+                playerView.showController();
+            }
+            return true;
+        }
+        if (visible && down) playerView.showController(); // any key keeps the controls up
         return super.dispatchKeyEvent(event);
     }
 
