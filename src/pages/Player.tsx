@@ -1425,6 +1425,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   // ---- skip intro / next episode at the credits (see lib/skipTimes: only times that match this copy) ----
   const chaptersRef = useRef<Chapter[] | undefined>(undefined);
   const [skips, setSkips] = useState<SkipTimes>({});
+  // the TV player gets skip-intro / credits times only once they are known
+  const [skipsSettled, setSkipsSettled] = useState(false);
   const [skipPrompt, setSkipPrompt] = useState<'intro' | 'recap' | null>(null);
   const skipsRef = useRef<SkipTimes>({});
   skipsRef.current = skips;
@@ -1440,8 +1442,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const fromFile = chaptersToSkips(chaptersRef.current, fileDur);
     setSkips(fromFile);
     if (anime && type === 'series' && episode && meta?.episodes && /^tt\d+$/.test(id)) {
-      fetchAniSkip(id, meta.episodes, episode, fileDur).then((a) => { if (live) setSkips(mergeSkips(fromFile, a)); }).catch(() => {});
-    }
+      setSkipsSettled(false);
+      fetchAniSkip(id, meta.episodes, episode, fileDur).then((a) => { if (live) setSkips(mergeSkips(fromFile, a)); }).catch(() => {})
+        .finally(() => { if (live) setSkipsSettled(true); });
+    } else setSkipsSettled(true);
     return () => { live = false; };
   }, [videoId, dur, probeDoneGen, anime, type, episode, meta?.episodes, id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -3774,6 +3778,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     // start with everything in place: the subtitles found and (when one is chosen) loaded and synced
     const subsReady = onlineSubsDoneUrl === url && (!subSel || !!cues?.length) && (!autoTrEnabled || !!autoTr.cues?.length);
     if (!subsReady && !subsWaitOver) return;
+    if (!skipsSettled && !subsWaitOver) return;
     nativeStartedRef.current = url;
     setNativeMode('on');
     const el = video.current;
@@ -3821,7 +3826,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         el.play().catch(() => {});
       }
     });
-  }, [nativeMode, current?.url, meta, firstFrame, onlineSubsDoneUrl, subSel, cues, autoTrEnabled, autoTr.cues, subsWaitOver]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [nativeMode, current?.url, meta, firstFrame, onlineSubsDoneUrl, subSel, cues, autoTrEnabled, autoTr.cues, subsWaitOver, skipsSettled]); // eslint-disable-line react-hooks/exhaustive-deps
   const rtlSub = autoTrEnabled ? autoTrTarget === 'he' : subSel?.lang === 'heb';
   const loadBg = seasonArt.background || episode?.thumbnail || meta?.background;
   const loadIsPoster = !!loadBg && !!seasonArt.poster && loadBg === seasonArt.poster;

@@ -222,6 +222,8 @@ public class NativePlayerActivity extends AppCompatActivity {
         controls.addView(timeline, new LinearLayout.LayoutParams(-1, dp(62)));
         buttonRow = new LinearLayout(this);
         buttonRow.setOrientation(LinearLayout.HORIZONTAL);
+        // Hebrew: the row reads right to left (Play/Pause on the right), like the rest of the app
+        buttonRow.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         controls.addView(buttonRow, new LinearLayout.LayoutParams(-1, dp(52)));
         playButton = addControl("Ⅱ  השהה", () -> {
             if (player != null) player.setPlayWhenReady(!player.getPlayWhenReady());
@@ -818,7 +820,8 @@ public class NativePlayerActivity extends AppCompatActivity {
         }
         int index = buttons.indexOf(focused);
         if (index < 0) { playButton.requestFocus(); return true; }
-        if (left || right) buttons.get(Math.max(0, Math.min(buttons.size() - 1, index + (left ? -1 : 1)))).requestFocus();
+        // the row is right to left: the next button is to the left
+        if (left || right) buttons.get(Math.max(0, Math.min(buttons.size() - 1, index + (left ? 1 : -1)))).requestFocus();
         else if (up) timeline.requestFocus();
         else if (center && event.getRepeatCount() == 0) buttons.get(index).performClick();
         return true;
