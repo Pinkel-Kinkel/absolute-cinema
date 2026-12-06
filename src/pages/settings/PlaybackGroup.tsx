@@ -38,6 +38,17 @@ export function PlaybackGroup() {
             { value: 'en', label: t('english') },
           ]}
         />
+        <SettingsSelectRow
+          id="dq"
+          title={t('downloadQuality')}
+          description={t('downloadQualityHint')}
+          value={s.downloadQuality || 'standard'}
+          onChange={(v) => updateSettings({ downloadQuality: v as 'standard' | 'higher' })}
+          options={[
+            { value: 'standard', label: t('downloadStandard') },
+            { value: 'higher', label: t('downloadHigher') },
+          ]}
+        />
         <SettingsSwitchRow
           title={t('autoplayNext')}
           checked={s.autoplayNext}

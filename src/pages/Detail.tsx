@@ -638,7 +638,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   <span className="dp-action-label">{t('trailer')}</span>
                 </button>
               ) : null}
-              {type === 'movie' && <DownloadButton action disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster }} />}
+              {type === 'movie' && <DownloadButton action disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
             </div>
 
             <AnimatePresence>
@@ -843,7 +843,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
             <div className="chips">{(meta.genres || []).slice(0, 5).map((g) => <span className="chip" key={g}>{genreLabel(g, lang)}</span>)}</div>
             {description ? <LocalDesc text={description} /> : null}
             <div className="detail-actions">
-              {type === 'movie' && <DownloadButton disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster }} />}
+              {type === 'movie' && <DownloadButton disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
               {upcoming ? (
                 // not released yet: no torrents exist, so say when it comes out instead of a play button that finds nothing
                 <button className="btn btn-primary" disabled title={upcoming}>
@@ -1206,7 +1206,7 @@ function Episodes({
         {seasonTabsEl}
         <div className="dp-season-row">
           {phoneOverview ? <details key={season} className="dp-season-info"><summary aria-label={t('seasonOverview')}>ⓘ</summary><p dir="auto">{phoneOverview}</p></details> : null}
-          <DownloadButton variant="season" disabled={!eps?.some(ep => !ep.released || ep.released.slice(0, 10) <= today)} request={{ type: 'series', id: meta.id, videoId: '', title: meta.name }}
+          <DownloadButton variant="season" disabled={!eps?.some(ep => !ep.released || ep.released.slice(0, 10) <= today)} request={{ type: 'series', id: meta.id, videoId: '', title: meta.name, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }}
             seasonRequests={(eps || []).filter(ep => !ep.released || ep.released.slice(0, 10) <= today).map(ep => ({ type: 'series', id: meta.id, videoId: ep.id, title: `${meta.name} - ${ep.season}x${ep.episode}`, poster: meta.poster, originalLang: meta.originalLanguage, anime: meta.anime }))} />
         </div>
         {markRow}
@@ -1263,7 +1263,7 @@ function Episodes({
                     >
                       <IconCheck />
                     </button>
-                    <DownloadButton variant="icon-only" disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster }} />
+                    <DownloadButton variant="icon-only" disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />
                   </div>
                   {ep.overview && !hasCjk(ep.overview) ? <div className="dp-ep-over" dir="auto">{ep.overview}</div> : null}
                 </div>
@@ -1320,7 +1320,7 @@ function Episodes({
                     <div className="ep-title" dir="auto">{(ep.title && !hasCjk(ep.title) ? ep.title : cleanCjkText(ep.title, lang)) || `${t('episode')} ${ep.episode}`}</div>
                     {ep.overview && !hasCjk(ep.overview) ? <div className="ep-over" dir="auto">{ep.overview}</div> : null}
                   </div>
-                  <DownloadButton compact disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster }} />
+                  <DownloadButton compact disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }} className="hide-sm">
                     {ep.released ? <span className="ep-date">{new Date(ep.released).toLocaleDateString(lang === 'he' ? 'he-IL' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' })}</span> : null}
                     <button className={`ep-watched ${p?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}

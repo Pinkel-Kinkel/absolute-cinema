@@ -92,6 +92,8 @@ export interface StremioAccountInfo {
 export interface Settings {
   /** the TV's last native playback report (decoder, picture, dropped frames): synced so it can be read from the PC */
   tvPlaybackReport?: string;
+  /** offline downloads like Netflix: 'standard' (about 1 GB an hour, 720p/1080p) or 'higher' (up to ~3 GB an hour) */
+  downloadQuality?: 'standard' | 'higher';
   lang: Lang;
   tmdbKey: string;
   omdbKey: string;

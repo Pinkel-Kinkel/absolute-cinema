@@ -7,6 +7,10 @@ import { isDebridPlaceholderUrl, isKnownNotCachedRd, isLikelyHardVideo, rankStre
 export interface DownloadMeta {
   type: Kind; id: string; videoId: string; title: string; poster?: string;
   originalLang?: string; anime?: boolean;
+  /** length in minutes, to judge how big a copy is for its length */
+  runtimeMin?: number;
+  /** the viewer agreed to a copy larger than the chosen download quality */
+  allowLarge?: boolean;
 }
 export interface DownloadItem {
   id: string;
@@ -48,6 +52,42 @@ export function isDownloadableSource(s: StreamInfo): boolean {
     return /^https?:$/.test(u.protocol) && !/^(localhost|127\.|\[?::1)/i.test(u.hostname)
       && !/\/api\/(?:torrent|remux|transcode)/i.test(u.pathname);
   } catch { return false; }
+}
+
+// Netflix-like download sizes: nobody wants 12 GB for a flight. Gigabytes per hour of video.
+const GB = 1024 ** 3;
+export const DOWNLOAD_GB_PER_HOUR = { standard: 1.3, higher: 3 } as const;
+const HEAVY_NAME_RE = /(remux|bdremux|2160p|4k|uhd|bluray[s._-]?(?:full|complete)|iso)/i;
+
+export interface DownloadPick { stream?: StreamInfo; tooBig?: StreamInfo }
+
+/**
+ * The copy to download: within the chosen quality's size for this length ('standard' prefers 720p, then
+ * 1080p; 'higher' prefers 1080p). When only bigger copies exist, `tooBig` is the smallest of them, so the
+ * viewer can be asked first.
+ */
+export function pickDownloadSource(streams: StreamInfo[], title = '', opts: { quality?: 'standard' | 'higher'; runtimeMin?: number; allowLarge?: boolean } = {}): DownloadPick {
+  const quality = opts.quality || 'standard';
+  const hours = Math.max(0.3, (opts.runtimeMin || 0) / 60 || 1.5);
+  const cap = DOWNLOAD_GB_PER_HOUR[quality] * hours * GB;
+  const ranked = rankStreams(streams.filter((s) => isDownloadableSource(s) && !qualityGateReason(s, title, streams)));
+  const label = (s: StreamInfo) => `${s.name} ${s.title} ${s.filename || ''}`;
+  const usable = ranked.filter((s) => (s.quality === 720 || s.quality === 1080 || (s.quality > 0 && s.quality < 720)) && !HEAVY_NAME_RE.test(label(s)));
+  const fits = (s: StreamInfo) => (s.sizeBytes ? s.sizeBytes <= cap : true);
+  const order = quality === 'standard' ? [720, 1080, 576, 480] : [1080, 720, 576, 480];
+  const byPref = (a: StreamInfo, b: StreamInfo) => {
+    const qa = order.indexOf(a.quality), qb = order.indexOf(b.quality);
+    if (qa !== qb) return (qa < 0 ? 9 : qa) - (qb < 0 ? 9 : qb);
+    // H.264 plays on every phone/TV offline; then known sizes first, the smaller the better
+    const ha = isLikelyHardVideo(a) ? 1 : 0, hb = isLikelyHardVideo(b) ? 1 : 0;
+    if (ha !== hb) return ha - hb;
+    return (a.sizeBytes || cap * 0.9) - (b.sizeBytes || cap * 0.9);
+  };
+  const ok = usable.filter(fits).sort(byPref);
+  if (ok.length) return { stream: ok[0] };
+  const big = [...usable, ...ranked.filter((s) => !usable.includes(s))].filter((s) => s.sizeBytes).sort((a, b) => (a.sizeBytes || 0) - (b.sizeBytes || 0));
+  if (opts.allowLarge) return { stream: big[0] || ranked[0] };
+  return { tooBig: big[0] };
 }
 
 export function selectDownloadSource(streams: StreamInfo[], title = ''): StreamInfo | undefined {
@@ -104,8 +144,12 @@ async function prepareDownload(meta: DownloadMeta, id: string): Promise<Download
   const result = await getStreams(meta.type, meta.videoId, { originalLang: meta.originalLang, anime: meta.anime });
   let candidates = result.streams;
   let selected: StreamInfo | undefined;
+  const quality = (await import('../store')).getState().settings.downloadQuality || 'standard';
+  let tooBig: StreamInfo | undefined;
   for (let attempt = 0; attempt < 4; attempt++) {
-    const candidate = selectDownloadSource(candidates, meta.title);
+    const pick = pickDownloadSource(candidates, meta.title, { quality, runtimeMin: meta.runtimeMin, allowLarge: meta.allowLarge });
+    if (pick.tooBig && !tooBig) tooBig = pick.tooBig;
+    const candidate = pick.stream;
     if (!candidate) break;
     candidates = candidates.filter((s) => s !== candidate);
     try {
@@ -113,6 +157,10 @@ async function prepareDownload(meta: DownloadMeta, id: string): Promise<Download
       if (resolved.cached !== false && !isLazyRdUrl(resolved.stream.url) && isDownloadableSource(resolved.stream)
         && !qualityGateReason(resolved.stream, meta.title, result.streams)) { selected = resolved.stream; break; }
     } catch { /* try another usable copy without exposing its URL */ }
+  }
+  if (!selected?.url && tooBig?.sizeBytes) {
+    // only copies bigger than the chosen quality: ask first (the size is in the message)
+    throw new Error('download_too_big:' + (tooBig.sizeBytes / GB).toFixed(1));
   }
   if (!selected?.url) {
     // say why when Real-Debrid is refusing every torrent on this account (see api/sources rdBlocked)

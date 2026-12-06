@@ -38,6 +38,15 @@ export function DownloadButton({ request, disabled = false, compact = false, act
         setError(true);
         // Real-Debrid refusing every torrent: tell the real reason instead of a bare "failed"
         if ((e as Error)?.message === 'download_rd_blocked') toast(t('rdBlocked'), undefined, 9000);
+        // only copies bigger than the chosen download quality: ask before downloading that much
+        const big = /^download_too_big:([d.]+)/.exec((e as Error)?.message || '');
+        if (big) {
+          setError(false);
+          toast(t('downloadTooBig').replace('{gb}', big[1]), {
+            label: t('downloadAnyway'),
+            run: () => { void startDownload({ ...request, allowLarge: true }).then(() => navigate('/downloads')).catch(() => setError(true)); },
+          }, 12000);
+        }
       }
       finally { setBusy(false); }
     }}>{action ? <span className="dp-action-icon"><IconDownload /></span> : <IconDownload />}{compact ? null : action ? <span className="dp-action-label">{text}</span> : text}</button>
