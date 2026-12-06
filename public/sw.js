@@ -1,6 +1,6 @@
 // Keeps the app's own files on the device so it opens instantly (and offline shows the last version).
 // Data (titles, subtitles, video) always comes from the network.
-const CACHE = 'ac-shell-v1';
+const CACHE = 'ac-shell-v2';
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './index.html', './manifest.webmanifest', './icon-192.png'])).then(() => self.skipWaiting()));
@@ -21,7 +21,8 @@ self.addEventListener('fetch', (e) => {
       return r;
     })));
   } else {
-    e.respondWith(fetch(e.request).then((r) => {
+    // the page itself always asks the server first (no stale copy from the browser cache): updates arrive at once
+    e.respondWith(fetch(e.request, { cache: 'no-cache' }).then((r) => {
       const copy = r.clone();
       caches.open(CACHE).then((c) => c.put(e.request, copy));
       return r;
