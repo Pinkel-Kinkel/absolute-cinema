@@ -1447,7 +1447,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         .finally(() => { if (live) setSkipsSettled(true); });
     } else setSkipsSettled(true);
     return () => { live = false; };
-  }, [videoId, dur, probeDoneGen, anime, type, episode, meta?.episodes, id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [videoId, dur, probeDoneGen, firstFrame, anime, type, episode, meta?.episodes, id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const syncDur = useCallback(() => {
     const d = getEffDuration();
