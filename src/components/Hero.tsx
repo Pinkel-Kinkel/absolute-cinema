@@ -69,6 +69,20 @@ export function Hero({
   const profile = useProfile();
   const [i, setI] = useState(0);
   const [paused, setPaused] = useState(false);
+  // TV (like Netflix TV): the banner shows the poster the remote is on in the rows below it
+  const [tvItem, setTvItem] = useState<Item | null>(null);
+  useEffect(() => {
+    if (!document.documentElement.classList.contains('tv')) return;
+    let t = 0;
+    const onFocusItem = (e: Event) => {
+      const item = (e as CustomEvent<Item>).detail;
+      window.clearTimeout(t);
+      // settle first: running along a row does not repaint the banner on every press
+      t = window.setTimeout(() => setTvItem((cur) => (cur && cur.id === item.id ? cur : item)), 220);
+    };
+    window.addEventListener('tv-focus-item', onFocusItem);
+    return () => { window.removeEventListener('tv-focus-item', onFocusItem); window.clearTimeout(t); };
+  }, []);
   const [trailer, setTrailer] = useState<string | null>(null);
   const [failedLogos, setFailedLogos] = useState<Record<string, true>>({});
   const [failedPosters, setFailedPosters] = useState<Record<string, true>>({});
@@ -97,10 +111,10 @@ export function Hero({
 
   useEffect(() => { setI(0); }, [items, catalogs]);
   useEffect(() => {
-    if (paused || list.length < 2) return;
+    if (paused || tvItem || list.length < 2) return;
     const id = setTimeout(() => setI((x) => (x + 1) % list.length), SLIDE_MS);
     return () => clearTimeout(id);
-  }, [i, paused, list.length]);
+  }, [i, paused, tvItem, list.length]);
 
   // preload the next slide artwork
   useEffect(() => {
@@ -129,6 +143,7 @@ export function Hero({
   // arrow keys move the banner while the page is at the top
   useEffect(() => {
     const onStep = (e: Event) => {
+      setTvItem(null);
       go((e as CustomEvent<number>).detail);
       // the banner's buttons are redrawn for the new film: keep the remote's focus on them
       setTimeout(() => document.querySelector<HTMLElement>('.hero-actions .btn')?.focus(), 60);
@@ -150,7 +165,7 @@ export function Hero({
     return () => window.removeEventListener('keydown', onKey);
   }, [list.length, rtl]); // eslint-disable-line react-hooks/exhaustive-deps
   const idx = list.length ? (i < list.length ? i : 0) : 0;
-  const cur = list[idx];
+  const cur = tvItem || list[idx];
   const inList = useStore((s) => !!cur && s.myList.some((x) => x.id === cur.id));
   // The same IMDb + Rotten Tomatoes lookup as the cards (OMDb, through the core's cache).
   const heroRatings = useCardRatings(cur || ({ id: '' } as Item), !!cur);
@@ -221,7 +236,7 @@ export function Hero({
     }
     return <div className="hero"><div className="skel" style={{ position: 'absolute', inset: 0, borderRadius: 0 }} /></div>;
   }
-  const it = list[idx];
+  const it = cur || list[idx];
   const match = matchPercent(profile, it);
   // In Hebrew mode only a verified TMDB Hebrew logo is allowed; otherwise render the Hebrew title as styled text
   const logoUrl = selectDisplayLogo({

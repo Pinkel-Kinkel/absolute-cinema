@@ -153,7 +153,7 @@ export function Browse({ tab }: { tab: Tab }) {
   const showHero = !isHome || spotlightOn;
 
   return (
-    <div className="page">
+    <div className={`page${showHero && document.documentElement.classList.contains('tv') ? ' tv-pinned-hero' : ''}`}>
       {showHero ? (
         isHome ? (
           spotFallback ? <Hero items={spotFallback} /> : <Hero catalogs={spotHeroLists} />

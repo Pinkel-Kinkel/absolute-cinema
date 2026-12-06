@@ -1977,3 +1977,8 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 /* the buttons stay on screen: three lines of story, like the TV apps (the full text is on the phone/PC) */
 :root.tv .detail .detail-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; max-width: 60ch; }
 :root.tv .detail .detail-name, :root.tv .detail .dp-title { font-size: 56px; }
+/* ---------- TV home (Netflix TV): the banner stays at the top and shows the poster you are on;
+   the rows move up under it, one row at a time ---------- */
+:root.tv .tv-pinned-hero > .hero { position: sticky; top: 0; z-index: 4; height: 54vh; min-height: 0; }
+:root.tv .tv-pinned-hero { --row-card-w: 176px; --card-w: 176px; --mlcard-w: 300px; }
+:root.tv .tv-pinned-hero .hero-desc { -webkit-line-clamp: 2; }

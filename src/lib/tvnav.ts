@@ -141,7 +141,10 @@ function placeOnScreen(el: HTMLElement) {
     if (Math.abs(dx) > 1) track.scrollBy({ left: dx, behavior: 'auto' });
     const section = el.closest<HTMLElement>('section.row, .row') || track;
     const top = section.getBoundingClientRect().top;
-    window.scrollTo({ top: Math.max(0, window.scrollY + top - window.innerHeight * 0.34), behavior: 'auto' });
+    // with the banner pinned at the top (home), the row sits right under it
+    const pinned = document.querySelector<HTMLElement>('.tv-pinned-hero .hero');
+    const at = pinned ? pinned.getBoundingClientRect().height + 8 : window.innerHeight * 0.34;
+    window.scrollTo({ top: Math.max(0, window.scrollY + top - at), behavior: 'auto' });
     return;
   }
   if (el.closest('.hero')) { window.scrollTo({ top: 0, behavior: 'auto' }); return; }
