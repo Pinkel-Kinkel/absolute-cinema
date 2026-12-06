@@ -93,6 +93,10 @@ function pickVertical(dir: 'up' | 'down', a: DOMRect, ca: { x: number; y: number
     if (d < bestD) { bestD = d; best = el; }
   }
   stickyX = x;
+  // coming up into the banner from the rows: its main button (Play), like Netflix TV
+  if (best && dir === 'up' && best.closest('.hero') && !document.activeElement?.closest('.hero')) {
+    return best.closest('.hero')!.querySelector<HTMLElement>('.btn-primary') || best;
+  }
   return best ? rowEntry(best) : best;
 }
 
