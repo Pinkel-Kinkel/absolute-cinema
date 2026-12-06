@@ -22,7 +22,7 @@
 /* no backdrop: the poster, blurred and dimmed, fills the spotlight instead of a black hole */
 .tv-spot-bg-poster { filter: blur(28px) brightness(.55); transform: scale(1.15); }
 /* rows of posters sized for a TV: a whole row (poster + name) fits under the spotlight */
-:root.tv .tv-home { --card-w: 168px; }
+:root.tv .tv-home { --card-w: 168px; --row-card-w: 168px; --mlcard-w: 300px; }
 :root.tv .tv-home .wcard { width: 300px; }
 :root.tv .tv-home .row-title { font-size: 20px; }
 :root.tv .tv-home .row { margin-bottom: 18px; }
