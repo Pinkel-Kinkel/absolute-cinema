@@ -19,3 +19,10 @@
 /* rows start below the spotlight; the focused row is brought up right under it */
 :root.tv .tv-home .browse-rows { padding-top: calc(56vh + 8px); }
 :root.tv .tv-home .page { padding-top: 0; }
+/* no backdrop: the poster, blurred and dimmed, fills the spotlight instead of a black hole */
+.tv-spot-bg-poster { filter: blur(28px) brightness(.55); transform: scale(1.15); }
+/* rows of posters sized for a TV: a whole row (poster + name) fits under the spotlight */
+:root.tv .tv-home { --card-w: 168px; }
+:root.tv .tv-home .wcard { width: 300px; }
+:root.tv .tv-home .row-title { font-size: 20px; }
+:root.tv .tv-home .row { margin-bottom: 18px; }

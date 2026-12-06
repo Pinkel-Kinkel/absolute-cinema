@@ -12,7 +12,8 @@ export function TvSpotlight({ fallback }: { fallback?: Item | null }) {
   const genres = (item.genres || []).slice(0, 3).map((g) => genreLabel(g, lang)).filter(Boolean);
   return (
     <div className="tv-spot">
-      {item.background ? <img key={item.background} className="tv-spot-bg" src={item.background} alt="" /> : null}
+      {item.background ? <img key={item.background} className="tv-spot-bg" src={item.background} alt="" />
+        : item.poster ? <img key={item.poster} className="tv-spot-bg tv-spot-bg-poster" src={item.poster} alt="" /> : null}
       <div className="tv-spot-shade" />
       <div className="tv-spot-text">
         {item.logo ? <img className="tv-spot-logo" src={item.logo} alt={item.name} /> : <h1 className="tv-spot-title">{item.name}</h1>}
