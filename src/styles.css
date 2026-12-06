@@ -1959,3 +1959,18 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .player .pl-controls .icon-btn:focus { background: #fff; color: #000; outline: none; box-shadow: none; }
 :root.tv .player .pl-time { font-size: 20px; }
 :root.tv .player .pl-rail { height: 8px; }
+/* ---------- TV title page (Netflix TV): one column of big labelled buttons, Play first ---------- */
+:root.tv .detail-actions { flex-direction: column; flex-wrap: nowrap; align-items: stretch; width: min(400px, 42vw); gap: 10px; }
+:root.tv .detail-actions > * { order: 2; }
+:root.tv .detail-actions > .btn-primary { order: 0; }
+:root.tv .detail-actions > .btn-glass:first-child { order: 6; } /* download: last */
+:root.tv .detail-actions .btn { width: 100%; height: 58px; padding: 0 22px; border-radius: 14px; font-size: 20px; justify-content: flex-start; gap: 14px; }
+:root.tv .detail-actions .btn-round { width: 100%; height: 58px; border-radius: 14px; justify-content: flex-start; padding: 0 22px; gap: 14px; }
+/* icon-only buttons say what they do on a TV (no mouse to hover for a tooltip) */
+:root.tv .detail-actions .btn-round::after { content: attr(aria-label); font-size: 20px; font-weight: 600; }
+:root.tv .detail-actions .rate-group { order: 3; justify-content: flex-start; gap: 10px; }
+:root.tv .detail-actions .rate-btn { width: 58px; height: 58px; }
+:root.tv .detail-actions .btn:focus, :root.tv .detail-actions .rate-btn:focus { background: #fff !important; color: #000 !important; outline: none; box-shadow: none; }
+/* 10-foot text */
+:root.tv .detail p { font-size: 20px; line-height: 1.55; }
+:root.tv .detail .people { font-size: 18px; }

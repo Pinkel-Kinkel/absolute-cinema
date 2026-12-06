@@ -218,11 +218,20 @@ export function startTvNav() {
     if (isTextField(t) && t.dataset.tvLock) { delete t.dataset.tvLock; t.readOnly = false; }
   }, true);
   // a new screen starts on its main action (Play on a title page), like Stremio and Netflix
+  // each screen remembers the title you were on: Back from a title page lands on the same poster (Netflix TV)
+  const lastFocus = new Map<string, string>();
+  document.addEventListener('focusin', (e) => {
+    const a = (e.target as HTMLElement).closest?.('a[href]') as HTMLAnchorElement | null;
+    if (a && a.closest('.row-track, .grid') && !location.hash.startsWith('#/watch')) lastFocus.set(location.hash || '#/', a.getAttribute('href') || '');
+  });
   const focusMain = () => {
     let tries = 0;
     const pick = () => {
       const cur = document.activeElement as HTMLElement | null;
       if (cur && cur !== document.body && cur.offsetParent !== null && !cur.closest('.tv-rail')) return;
+      const back = lastFocus.get(location.hash || '#/');
+      const again = back ? document.querySelector<HTMLElement>(`a[href="${CSS.escape(back)}"]`) : null;
+      if (again) { focusItem(again); placeOnScreen(again); return; }
       // Play first; a row's first title only when the screen has no main action (after ~3 s)
       const target = document.querySelector<HTMLElement>('.detail-actions .btn-primary') || document.querySelector<HTMLElement>('.hero .btn-primary')
         || (tries >= 12 ? document.querySelector<HTMLElement>('.row-track .card') : null);
@@ -232,6 +241,25 @@ export function startTvNav() {
     window.setTimeout(pick, 300);
   };
   window.addEventListener('hashchange', focusMain);
+  window.addEventListener('ac-back', (e) => {
+    if (document.querySelector('.player, .modal, .pl-menu')) return;
+    const cur = document.activeElement as HTMLElement | null;
+    const listScreen = /^#\/(?:movies|series|anime|list|search)?(?:\?.*)?$/.test(location.hash || '#/');
+    if (!listScreen) return; // a title page: Back goes back to where you came from
+    if (window.scrollY > 40 && !cur?.closest('.tv-rail')) {
+      // deep in the rows: Back brings you to the top
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      const top = document.querySelector<HTMLElement>('.hero .btn-primary') || document.querySelector<HTMLElement>('.row-track a.card, .row-track .wcard-inner');
+      if (top) focusItem(top);
+      e.preventDefault();
+      return;
+    }
+    if (!cur?.closest('.tv-rail')) {
+      // at the top: Back opens the side menu on this screen's item
+      const here = document.querySelector<HTMLElement>('.tv-rail a.active') || document.querySelector<HTMLElement>('.tv-rail a');
+      if (here) { here.focus({ preventScroll: true }); e.preventDefault(); }
+    }
+  });
   window.setTimeout(focusMain, 1500);
   window.addEventListener('keydown', (e) => {
     const t = e.target as HTMLElement;
