@@ -162,7 +162,7 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNo
   const all: { el: HTMLElement; r: DOMRect }[] = [];
   for (const el of scope.querySelectorAll<HTMLElement>(FOCUSABLE)) {
     if (el === cur || el.tabIndex < 0) continue;
-    if (el.tagName === 'BUTTON' && el.closest('.wcard, .card')) continue;
+    if (el.tagName === 'BUTTON' && el.closest('.wcard, .card') && !el.classList.contains('wcard-inner')) continue;
     if (el.matches(TV_SKIP)) continue;
     const r = el.getBoundingClientRect();
     if (r.bottom < -margin || r.top > innerHeight + margin) continue;
