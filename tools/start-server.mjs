@@ -1,5 +1,5 @@
 // Starts the Absolute Cinema server detached with no console window, logging to data/server.log.
-// If it is already running, does nothing. Then (with --open) opens the app in the browser.
+// If it is already running, does nothing. Then (with --open) opens the app in the browser, (with --app) in its own window.
 import { spawn, exec } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,3 +27,5 @@ if (!(await alive())) {
 }
 
 if (process.argv.includes('--open')) exec(`start "" "${URL}"`, { windowsHide: true });
+// --app: own window without browser bars (Edge app mode), for PCs where the unsigned desktop exe is blocked
+if (process.argv.includes('--app')) exec(`start "" msedge --app=${URL} --user-data-dir="${path.join(ROOT, 'data', 'edge-app')}"`, { windowsHide: true });

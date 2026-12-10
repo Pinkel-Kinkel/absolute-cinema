@@ -1,0 +1,7 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "server", "runtimeExecutable": "node", "runtimeArgs": ["server/server.mjs"], "port": 7171 },
+    { "name": "web", "runtimeExecutable": "npx", "runtimeArgs": ["vite"], "port": 7172 }
+  ]
+}
