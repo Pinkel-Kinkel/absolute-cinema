@@ -27,5 +27,11 @@ if (!(await alive())) {
 }
 
 if (process.argv.includes('--open')) exec(`start "" "${URL}"`, { windowsHide: true });
-// --app: own window without browser bars (Edge app mode), for PCs where the unsigned desktop exe is blocked
-if (process.argv.includes('--app')) exec(`start "" msedge --app=${URL} --user-data-dir="${path.join(ROOT, 'data', 'edge-app')}"`, { windowsHide: true });
+// --app: own window without browser bars (Chrome app mode, Edge if no Chrome), for PCs where the unsigned desktop exe is blocked
+if (process.argv.includes('--app')) {
+  const chrome = ['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA']
+    .map((v) => process.env[v] && path.join(process.env[v], 'Google', 'Chrome', 'Application', 'chrome.exe'))
+    .find((p) => p && fs.existsSync(p));
+  // the user's normal profile: a fresh one shows first-run / "can't update" dialogs over the app
+  exec(`start "" ${chrome ? `"${chrome}"` : 'msedge'} --app=${URL}`, { windowsHide: true });
+}

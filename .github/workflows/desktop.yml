@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, master]
-    paths: ['desktop/**', 'server/**', 'package.json', 'package-lock.json', '.github/workflows/desktop.yml']
+    paths: ['desktop/**', 'server/**', 'src/core/**', 'package.json', 'package-lock.json', '.github/workflows/desktop.yml']
 
 permissions:
   contents: write
@@ -55,6 +55,9 @@ jobs:
           $out = "pkg/Absolute Cinema"
           New-Item -ItemType Directory -Force "$out/desktop", "$out/tools" | Out-Null
           Copy-Item -Recurse dist, server, node_modules, package.json "$out/"
+          # server.mjs imports src/core/backend.ts (Node 24 runs .ts directly)
+          New-Item -ItemType Directory -Force "$out/src" | Out-Null
+          Copy-Item -Recurse src/core "$out/src/"
           Copy-Item -Recurse desktop/node, desktop/ffmpeg "$out/desktop/"
           Copy-Item tools/absolute-cinema.ico "$out/tools/"
           # the app itself sits at the top of the folder, with the WebView2 libraries next to it
