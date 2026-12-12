@@ -3,6 +3,8 @@ name: Deploy GitHub Pages
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '0 4 * * *'
   workflow_dispatch:
 
 permissions:
@@ -40,6 +42,9 @@ jobs:
           VITE_OMDB_KEY: ${{ secrets.VITE_OMDB_KEY }}
           VITE_MDBLIST_KEY: ${{ secrets.VITE_MDBLIST_KEY }}
           VITE_GEMINI_KEY: ${{ secrets.VITE_GEMINI_KEY }}
+
+      - name: Build IMDb ratings binary
+        run: node scripts/build-imdb-ratings.mjs || echo "::warning::IMDb ratings binary build failed; continuing deploy without imdb-ratings.bin"
 
       - name: Configure Pages
         uses: actions/configure-pages@v5

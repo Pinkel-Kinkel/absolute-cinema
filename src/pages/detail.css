@@ -1073,3 +1073,143 @@
   position: absolute; bottom: 14px; inset-inline-end: 14px; z-index: 3; width: 38px; height: 38px; border-radius: 50%;
   display: grid; place-items: center; color: #fff; background: rgba(0, 0, 0, .45); border: 1px solid rgba(255, 255, 255, .35);
 }
+
+/* ---------- TV 10-foot Detail layout (only :root.tv; phone & desktop untouched) ---------- */
+:root.tv .detail {
+  overflow-x: clip;
+}
+:root.tv .detail .detail-body {
+  padding: clamp(56px, 10vh, 104px) var(--gutter) 56px;
+}
+:root.tv .detail .detail-top {
+  grid-template-columns: minmax(0, 960px);
+  gap: 0;
+}
+:root.tv .detail .detail-side {
+  display: none !important;
+}
+:root.tv .detail .detail-main {
+  gap: 12px;
+}
+:root.tv .detail .detail-logo {
+  max-width: 420px;
+  max-height: 112px;
+  margin-bottom: 4px;
+}
+:root.tv .detail .detail-tv-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  font-size: 17px;
+  font-weight: 600;
+  color: #e4e4ec;
+}
+:root.tv .detail .detail-tv-meta .hero-match {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+  background: rgba(14, 35, 26, 0.92);
+  border: 1px solid rgba(61, 220, 132, 0.28);
+  color: var(--good);
+  font-weight: 800;
+  font-size: 14.5px;
+}
+:root.tv .detail .detail-tv-meta .hero-imdb {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px 0 8px;
+  border-radius: 9px;
+  background: rgba(14, 14, 22, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 15px;
+  font-weight: 800;
+  color: #fff;
+  direction: ltr;
+}
+:root.tv .detail .detail-tv-meta .hero-imdb .imdb {
+  background: var(--gold);
+  color: #000;
+  font-weight: 900;
+  font-size: 12px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 4px;
+  letter-spacing: -0.02em;
+}
+:root.tv .detail .detail-tv-meta .hero-imdb small {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+:root.tv .detail .detail-tv-meta .tomato {
+  width: 16px;
+  height: 16px;
+}
+:root.tv .detail .detail-main .chips {
+  gap: 0 8px;
+}
+:root.tv .detail .detail-main .chips .chip {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: rgba(255, 255, 255, 0.74);
+  font-size: 16px;
+  font-weight: 500;
+}
+:root.tv .detail .detail-main .chips .chip + .chip::before {
+  content: '·';
+  margin-inline-end: 8px;
+  color: rgba(255, 255, 255, 0.4);
+}
+:root.tv .detail .detail-actions {
+  margin-top: 6px;
+}
+:root.tv .detail .people b {
+  color: #c8c8d4;
+  font-weight: 600;
+}
+:root.tv .detail .people .person-link {
+  color: var(--muted);
+  border-bottom: 0;
+  text-decoration: none;
+}
+:root.tv .detail .people .person-link:focus {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+  border-radius: 4px;
+  color: #fff;
+}
+:root.tv .detail .section {
+  margin-top: 34px;
+}
+:root.tv .detail .season-tabs button:focus .pill {
+  display: none;
+}
+:root.tv .detail .ep-mark-row .btn:focus {
+  background: #fff;
+  color: #0b0b0f;
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+}
+:root.tv .detail .spinoff-link:focus,
+:root.tv .detail .spinoff-actions .btn:focus {
+  outline: 3px solid #fff;
+  outline-offset: 3px;
+  border-radius: 10px;
+}
+:root.tv .fs-pop {
+  background: #14141d;
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: none !important;
+}
+:root.tv .fs-item:focus {
+  background: #fff;
+  color: #000;
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+}

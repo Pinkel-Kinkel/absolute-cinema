@@ -46,7 +46,8 @@ export function nativePlayerSupported(): Promise<boolean> {
 }
 
 function stamp(sec: number): string {
-  const ms = Math.max(0, Math.round(sec * 1000));
+  const safe = Number.isFinite(sec) ? sec : 0;
+  const ms = Math.max(0, Math.round(safe * 1000));
   const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, s = Math.floor(ms / 1000) % 60;
   const pad = (n: number, w = 2) => String(n).padStart(w, '0');
   return `${pad(h)}:${pad(m)}:${pad(s)}.${pad(ms % 1000, 3)}`;
@@ -54,22 +55,54 @@ function stamp(sec: number): string {
 
 /** Cues as WebVTT, with the player's offset already applied (so the native player shows the synced timing). */
 export function cuesToVtt(cues: Cue[], offset = 0): string {
+  const safeOffset = Number.isFinite(offset) ? offset : 0;
   const out = ['WEBVTT', ''];
+  if (!Array.isArray(cues)) return out.join('\n');
   for (const c of cues) {
-    const s = c.s + offset, e = c.e + offset;
-    if (e <= 0 || !c.t.trim()) continue;
-    out.push(`${stamp(s)} --> ${stamp(e)}`, c.t.replace(/-->/g, '→'), '');
+    if (!c || typeof c.t !== 'string') continue;
+    const s = c.s + safeOffset, e = c.e + safeOffset;
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e <= 0 || e <= s) continue;
+    const text = c.t.replace(/\0/g, '').replace(/\r\n?/g, '\n').trim();
+    if (!text) continue;
+    out.push(`${stamp(s)} --> ${stamp(e)}`, text.replace(/-->/g, '→'), '');
   }
   return out.join('\n');
 }
 
+export interface WebVideoUnloadTarget {
+  pause?: () => void;
+  removeAttribute?: (name: string) => void;
+  load?: () => void;
+}
+
+/** Unloads the WebView <video> element so its buffers/decoder are freed before ExoPlayer starts. */
+export function unloadWebVideo(el: WebVideoUnloadTarget | null | undefined): void {
+  if (!el) return;
+  try { el.pause?.(); } catch { /* ignore */ }
+  try { el.removeAttribute?.('src'); } catch { /* ignore */ }
+  try { el.load?.(); } catch { /* ignore */ }
+}
+
+/** Extracts the playback resume position (seconds) from a native player rejection payload. */
+export function nativeErrorPositionSec(err: unknown, fallbackSec = 0): number {
+  const posMs = (err as { data?: { positionMs?: unknown } })?.data?.positionMs;
+  if (typeof posMs === 'number' && Number.isFinite(posMs) && posMs > 0) {
+    return posMs / 1000;
+  }
+  return Number.isFinite(fallbackSec) && fallbackSec > 0 ? fallbackSec : 0;
+}
+
 export async function playNative(o: NativePlayOptions, onProgress?: (positionSec: number, durationSec: number, diag?: string) => void): Promise<NativePlayResult> {
   const sub = onProgress
-    ? await CinemaNative.addListener('nativeProgress', (p) => onProgress(p.positionMs / 1000, p.durationMs / 1000, p.diag))
+    ? await CinemaNative.addListener('nativeProgress', (p) => {
+        try {
+          onProgress((p?.positionMs || 0) / 1000, (p?.durationMs || 0) / 1000, p?.diag);
+        } catch { /* ignore listener errors */ }
+      })
     : null;
   try {
     return await CinemaNative.playVideo(o);
   } finally {
-    void sub?.remove();
+    void sub?.remove().catch(() => {});
   }
 }

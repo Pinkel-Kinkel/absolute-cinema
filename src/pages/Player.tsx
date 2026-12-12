@@ -59,7 +59,7 @@ import { api, runMode } from '../api/backendClient';
 import { getFranchise, fItemName, type FItem } from '../api/franchise';
 import { useAutoTranslate } from '../lib/autoTranslate';
 import { isTV, restoreTvFocus, setTvPlayerViewport } from '../lib/tvnav';
-import { cuesToVtt, nativePlayerSupported, playNative } from '../lib/nativePlayer';
+import { cuesToVtt, nativeErrorPositionSec, nativePlayerSupported, playNative, unloadWebVideo } from '../lib/nativePlayer';
 
 type Menu = null | 'subs' | 'quality' | 'speed' | 'party' | 'engine' | 'episodes';
 
@@ -1019,6 +1019,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   timingOptionsRef.current = timingOptions;
   const goodMarkedRef = useRef('');
   const relayRef = useRef<string | null>(null);
+  const webSourceAbortRef = useRef<AbortController | null>(null);
   const lastTouchAt = useRef(0);
   // Phones and TVs fill the whole screen by default (any screen shape); a double tap / the button shows the whole picture.
   // phones fill the screen (narrow cinema bars); TVs show the whole picture like any TV app
@@ -1782,7 +1783,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     forceResume = false,
   ) => {
     const el = video.current;
-    if (!el) return;
+    if (!el || nativeModeRef.current === 'on') return;
     capturePlayedRanges();
     clearTimeout(remuxSeekTimer.current);
     pendingSeekRef.current = null;
@@ -2009,7 +2010,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   // ---------- attach the source + probe audio tracks ----------
   useEffect(() => {
     const el = video.current;
-    if (!el || !current?.url) return;
+    if (!el || !current?.url || nativeModeRef.current === 'on') return;
     clearTimeout(debridTimerRef.current);
     debridSleepingRef.current = false;
     placeholderHitRef.current = false;
@@ -2053,6 +2054,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     }
     let cancelled = false;
     const probeCtrl = new AbortController();
+    webSourceAbortRef.current?.abort();
+    webSourceAbortRef.current = probeCtrl;
 
     if (isLazyRdUrl(url)) {
       const rdKey = activeRdKey();
@@ -2436,6 +2439,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     return () => {
       cancelled = true;
       probeCtrl.abort();
+      if (webSourceAbortRef.current === probeCtrl) webSourceAbortRef.current = null;
       hlsRef.current?.destroy();
       hlsRef.current = null;
     };
@@ -2445,18 +2449,18 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const startedAt = useRef(0);
   useEffect(() => { startedAt.current = 0; }, [current?.url, retryNonce]);
   useEffect(() => {
-    if (!current?.url || isLazyRdUrl(current.url) || fatal || sourcesOpen || debridSleepingRef.current || probing) return;
+    if (!current?.url || isLazyRdUrl(current.url) || fatal || sourcesOpen || debridSleepingRef.current || probing || nativeMode === 'on') return;
     const isRemux = remuxRef.current.active;
     const limit = startedAt.current ? 25000 : current.torrentId ? 45000 : isRemux ? 25000 : 12000;
     if (!waiting && startedAt.current) return;
     const timer = setTimeout(() => {
-      if (debridSleepingRef.current || placeholderHitRef.current || probingRef.current) return;
+      if (debridSleepingRef.current || placeholderHitRef.current || probingRef.current || nativeModeRef.current === 'on') return;
       const el = video.current;
       if (!el || el.paused) return;
       onSourceError('slow');
     }, limit);
     return () => clearTimeout(timer);
-  }, [current?.url, waiting, playing, fatal, sourcesOpen, retryNonce, remuxGen, probing, onSourceError]);
+  }, [current?.url, waiting, playing, fatal, sourcesOpen, retryNonce, remuxGen, probing, nativeMode, onSourceError]);
 
   // native audio tracks (Safari, Electron with AudioVideoTracks, or Chromium with flag)
   const refreshNativeAudio = () => {
@@ -3358,7 +3362,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   // ---------- progress ----------
   const save = useCallback(() => {
     const el = video.current;
-    if (!el || !meta || sourcePending.current !== null || holdRef.current) return;
+    if (!el || !meta || sourcePending.current !== null || holdRef.current || nativeModeRef.current !== 'off') return;
     capturePlayedRanges();
     const pos = getRealTime();
     const effDur = getEffDuration();
@@ -3865,7 +3869,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   // Safety-net silent-audio detector: if video plays > 8 s while webkitAudioDecodedByteCount stays 0,
   // escalate first to remux-AAC (on PC), then failover to the next source.
   const checkSilentAudio = useCallback((el: HTMLVideoElement) => {
-    if (silentStageRef.current === 'done' || !current?.url) return;
+    if (silentStageRef.current === 'done' || !current?.url || nativeModeRef.current === 'on') return;
     if (placeholderHitRef.current || debridSleepingRef.current || probingRef.current) return;
     if (el.paused || el.seeking || el.readyState < 3 || el.muted || el.volume === 0 || sourcePending.current !== null) {
       silentWindowRef.current = null;
@@ -3903,7 +3907,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   // Safety-net stutter detector: on > 8% dropped frames over 6 s, switch to the next good H.264 copy
   // (keeping position); fall back to high-quality H.264 transcode only when no smooth copy exists.
   const checkFrameDrops = useCallback((el: HTMLVideoElement) => {
-    if (!current?.url || current.isHls || remuxRef.current.videoH264) return;
+    if (!current?.url || current.isHls || remuxRef.current.videoH264 || nativeModeRef.current === 'on') return;
     if (el.paused || el.seeking || el.readyState < 3 || sourcePending.current !== null || document.visibilityState === 'hidden') {
       dropWindowRef.current = null;
       return;
@@ -3991,11 +3995,28 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (!subsReady && !subsWaitOver) return;
     if (!skipsSettled && !subsWaitOver) return;
     nativeStartedRef.current = url;
-    setNativeMode('on');
     const el = video.current;
-    el?.pause();
     const startSec = Math.max(startAt.current || 0, getRealTime() || 0);
     nativeLastPosRef.current = startSec;
+    // Mark native mode synchronously before tearing down web media so unload events cannot trigger error/save.
+    nativeModeRef.current = 'on';
+    setNativeMode('on');
+    // Free WebView video buffers, HTTP sockets, HLS workers, and web-only remux work before ExoPlayer starts.
+    webSourceAbortRef.current?.abort();
+    webSourceAbortRef.current = null;
+    clearTimeout(remuxSeekTimer.current);
+    clearTimeout(debridTimerRef.current);
+    pendingSeekRef.current = null;
+    remuxRef.current = { active: false, url: '', audioIdx: 0, start: 0, reason: 'none', prevAudioIdx: 0, videoH264: false };
+    remuxStartRef.current = 0;
+    remuxNeedsStart.current = false;
+    sourcePending.current = null;
+    relayRef.current = null;
+    dropWindowRef.current = null;
+    silentWindowRef.current = null;
+    hlsRef.current?.destroy();
+    hlsRef.current = null;
+    unloadWebVideo(el);
     const list = displayedCues?.length ? [{ vtt: cuesToVtt(displayedCues, offset), label: subSel?.label || (autoTrEnabled ? 'auto' : ''), lang: subSel?.lang || autoTrTarget }] : [];
     // what the TV reports about its own playback, kept on the account (read from the PC when it stutters)
     const report = (diag?: string) => {
@@ -4025,17 +4046,16 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       if ((r.next || r.ended) && nextEp) navigate(watchHref(type, id, nextEp.id), true);
       else navigate(titleHref(type, id), true);
     }).catch((err: unknown) => {
-      // the native player could not play it: carry on in the web player from the same point
+      // the native player could not play it: restore the web player from the native position
       nativeFailedRef.current = true;
       const data = (err as { data?: { positionMs?: number; diag?: string } })?.data;
       report(`FAILED ${(err as Error)?.message || ''} ${data?.diag || ''}`);
-      const at = data?.positionMs ? data.positionMs / 1000 : nativeLastPosRef.current;
+      const at = nativeErrorPositionSec(err, nativeLastPosRef.current);
       try { localStorage.setItem('ac-native-error', String((err as Error)?.message || err)); } catch { /* ignore */ }
+      nativeModeRef.current = 'off';
       setNativeMode('off');
-      if (el) {
-        if (at > 1) el.currentTime = at;
-        el.play().catch(() => {});
-      }
+      startAt.current = at > 1 ? at : 0;
+      setRetryNonce((n) => n + 1);
     });
   }, [nativeMode, current?.url, meta, firstFrame, onlineSubsDoneUrl, subSel, cues, autoTrEnabled, autoTr.cues, subsWaitOver, skipsSettled]); // eslint-disable-line react-hooks/exhaustive-deps
   const rtlSub = autoTrEnabled ? autoTrTarget === 'he' : subSel?.lang === 'heb';
@@ -4208,6 +4228,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           if (nearEnd && nextEp && settings.autoplayNext) goNext();
         }}
         onError={(e) => {
+          if (nativeModeRef.current === 'on') return;
           // the relay failed (not the copy): play the same copy directly, without sound-based sync
           if (relayRef.current) {
             const orig = relayRef.current;

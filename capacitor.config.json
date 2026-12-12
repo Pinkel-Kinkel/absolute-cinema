@@ -2,9 +2,11 @@
   "appId": "app.cinema.player",
   "appName": "Absolute Cinema",
   "webDir": "dist",
+  "loggingBehavior": "none",
   "android": {
     "allowMixedContent": true,
-    "backgroundColor": "#07070b"
+    "backgroundColor": "#07070b",
+    "loggingBehavior": "none"
   },
   "server": {
     "url": "https://pinkel-kinkel.github.io/absolute-cinema/",

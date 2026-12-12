@@ -188,6 +188,24 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     return () => { live = false; };
   }, [type, id, lang, tmdbKey, omdbKey]);
 
+  // If imdb-ratings.bin finishes loading after Detail opened, fill in the IMDb badge
+  useEffect(() => {
+    const targetMeta = spin || meta;
+    if (!targetMeta) return;
+    const curImdbRating = spin ? spinRatings.imdb : ratings.imdb;
+    if (typeof curImdbRating === 'number' && curImdbRating > 0) return;
+    let live = true;
+    const onReady = () => {
+      getRatings(targetMeta).then((r) => {
+        if (!live) return;
+        if (spin) setSpinRatings(r);
+        else setRatings(r);
+      }).catch(() => {});
+    };
+    window.addEventListener('ac-imdb-ready', onReady);
+    return () => { live = false; window.removeEventListener('ac-imdb-ready', onReady); };
+  }, [meta, spin, ratings.imdb, spinRatings.imdb]);
+
   const history = useStore((s) => s.history[id]);
   const spinHistory = useStore((s) => (spin ? s.history[spin.id] : undefined));
   const inList = useStore((s) => s.myList.some((x) => x.id === id));
@@ -883,8 +901,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
         {backdropInner}
       </div>
       <div className="detail-body">
-        <div className="detail-top">
-          <motion.div className="detail-main" initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}>
+        <div className="detail-top" onFocus={isTv ? () => { if (window.scrollY > 2) window.scrollTo({ top: 0, behavior: 'auto' }); } : undefined}>
+          <motion.div className="detail-main" initial={isTv ? false : { opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={isTv ? { duration: 0 } : { duration: 0.6, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}>
             <div className="detail-head">
               {displayLogo ? (
                 <Img
@@ -901,17 +919,36 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               {sSub ? <div className="detail-orig" dir="auto">{sSub}</div> : null}
               {origLine ? <div className="detail-orig" dir="auto">{origLine}</div> : null}
             </div>
-            <RatingBadges r={activeRatings} match={match} matchLabel={t('match')} imdbId={cur.imdbId} title={searchTitle} type={type} />
-            <div className="detail-meta">
-              {year ? <span>{year}</span> : null}
-              {cur.certification ? <span className="cert">{cur.certification}</span> : null}
-              {cur.runtime ? <><span className="dot" /><span>{formatRuntime(cur.runtime, lang)}</span></> : null}
-              {type === 'series' && !sName && seasonCount ? <><span className="dot" /><span>{seasonCount} {t('seasons')}</span></> : null}
-            </div>
+            {isTv ? (() => {
+              const hasImdb = typeof activeRatings.imdb === 'number' && !Number.isNaN(activeRatings.imdb) && activeRatings.imdb > 0;
+              const hasRt = typeof activeRatings.rt === 'number' && !Number.isNaN(activeRatings.rt);
+              return (
+                <div className="detail-tv-meta">
+                  {match ? <span className="hero-match">{match}% {t('match')}</span> : null}
+                  {hasImdb ? <span className="hero-imdb"><span className="imdb">IMDb</span>{activeRatings.imdb!.toFixed(1)}</span> : null}
+                  {hasRt ? <span className="hero-imdb"><TomatoIcon fresh={activeRatings.rt! >= 60} />{activeRatings.rt}%</span> : null}
+                  {!hasImdb && activeRatings.tmdb ? <span className="hero-imdb"><small>TMDB</small>{activeRatings.tmdb.toFixed(1)}</span> : null}
+                  {year ? <span>{year}</span> : null}
+                  {cur.certification ? <span className="cert">{cur.certification}</span> : null}
+                  {cur.runtime ? <><span className="dot" /><span>{formatRuntime(cur.runtime, lang)}</span></> : null}
+                  {type === 'series' && !sName && seasonCount ? <><span className="dot" /><span>{seasonCount} {t('seasons')}</span></> : null}
+                </div>
+              );
+            })() : (
+              <>
+                <RatingBadges r={activeRatings} match={match} matchLabel={t('match')} imdbId={cur.imdbId} title={searchTitle} type={type} />
+                <div className="detail-meta">
+                  {year ? <span>{year}</span> : null}
+                  {cur.certification ? <span className="cert">{cur.certification}</span> : null}
+                  {cur.runtime ? <><span className="dot" /><span>{formatRuntime(cur.runtime, lang)}</span></> : null}
+                  {type === 'series' && !sName && seasonCount ? <><span className="dot" /><span>{seasonCount} {t('seasons')}</span></> : null}
+                </div>
+              </>
+            )}
             <div className="chips">{(meta.genres || []).slice(0, 5).map((g) => <span className="chip" key={g}>{genreLabel(g, lang)}</span>)}</div>
             {description ? <LocalDesc text={description} /> : null}
             <div className="detail-actions">
-              {type === 'movie' && <DownloadButton disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
+              {type === 'movie' && !isTv && <DownloadButton disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
               {upcoming ? (
                 // not released yet: no torrents exist, so say when it comes out instead of a play button that finds nothing
                 <button type="button" className="btn btn-primary" disabled title={upcoming}>
@@ -953,7 +990,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               </div>
               {type === 'movie' ? (
                 isTv ? (
-                  <button type="button" className={`btn btn-glass btn-round ${history?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}
+                  <button type="button" className={`btn btn-glass btn-round detail-watched ${history?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={history?.finished ? t('watched') : t('markWatched')}
                     onClick={() => markWatched(meta, meta.imdbId || id, undefined, undefined, !history?.finished)}><IconEye seen={!!history?.finished} /></button>
                 ) : (
                   <motion.button type="button" whileTap={{ scale: 0.8 }} className={`btn btn-glass btn-round ${history?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}
@@ -969,19 +1006,21 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               </div>
             ) : null}
           </motion.div>
-          <motion.div className="detail-side" initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.7, delay: 0.2 }}>
-            {poster ? (
-              <Img
-                key={poster}
-                className="detail-poster"
-                src={poster}
-                fallbacks={[cur.poster !== poster ? cur.poster : undefined]}
-                mediaType={type}
-                alt=""
-              />
-            ) : null}
-            {hasCollectionSection && fr ? <FilmSeries fr={fr} current={meta.imdbId || id} className="fs-side" /> : null}
-          </motion.div>
+          {!isTv ? (
+            <motion.div className="detail-side" initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.7, delay: 0.2 }}>
+              {poster ? (
+                <Img
+                  key={poster}
+                  className="detail-poster"
+                  src={poster}
+                  fallbacks={[cur.poster !== poster ? cur.poster : undefined]}
+                  mediaType={type}
+                  alt=""
+                />
+              ) : null}
+              {hasCollectionSection && fr ? <FilmSeries fr={fr} current={meta.imdbId || id} className="fs-side" /> : null}
+            </motion.div>
+          ) : null}
         </div>
 
         {hasEpisodesSection ? (
@@ -1215,6 +1254,7 @@ function Episodes({
     if (pillKeys.includes('s:0')) out.push({ key: 's:0' }); // specials always last
     return out;
   })();
+  const isTvEps = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
   const seasonTabsEl = (
     <div className={phoneMode ? 'season-tabs dp-season-tabs' : 'season-tabs'}>
       {orderedPills.map((entry) => {
@@ -1223,7 +1263,7 @@ function Episodes({
           const label = localSeasonLabel(resolvedSpinoffs[sp.key]?.name || sp.name, t);
           return (
             <button key={sp.key} className={`spin-tab ${extraSpinTab?.key === sp.key ? 'active' : ''}`} onClick={() => openExtraSpin(sp)}>
-              {extraSpinTab?.key === sp.key && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
+              {extraSpinTab?.key === sp.key && (isTvEps ? <span className="pill" /> : <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />)}
               <span dir="auto">{label}</span>
             </button>
           );
@@ -1233,7 +1273,7 @@ function Episodes({
           const s = Number(key.slice(2));
           return (
             <button key={key} className={s === season && !spinTab && !extraSpinTab ? 'active' : ''} onClick={() => { setSeason(s); if (spinTab) openSpin(null); else if (extraSpinTab) setExtraSpinTab(null); }}>
-              {s === season && !spinTab && !extraSpinTab && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
+              {s === season && !spinTab && !extraSpinTab && (isTvEps ? <span className="pill" /> : <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />)}
               <span>{s === 0 ? t('specials') : `${t('season')} ${s}`}</span>
             </button>
           );
@@ -1250,7 +1290,7 @@ function Episodes({
         }
         return (
           <button key={key} className={`spin-tab ${spinTab?.imdb === f.imdb ? 'active' : ''}`} onClick={() => openSpin(f)}>
-            {spinTab?.imdb === f.imdb && <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
+            {spinTab?.imdb === f.imdb && (isTvEps ? <span className="pill" /> : <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />)}
             <span dir="auto">{localSeasonLabel(fItemName(f, lang), t)}</span>
           </button>
         );
@@ -1389,7 +1429,7 @@ function Episodes({
           <div className="ep-title" dir="auto">{(ep.title && !hasCjk(ep.title) ? ep.title : cleanCjkText(ep.title, lang)) || `${t('episode')} ${ep.episode}`}</div>
           {ep.overview && !hasCjk(ep.overview) ? <div className="ep-over" dir="auto">{ep.overview}</div> : null}
         </div>
-        <DownloadButton compact disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />
+        {!isTv ? <DownloadButton compact disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} /> : null}
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }} className="hide-sm">
           {ep.released ? <span className="ep-date">{new Date(ep.released).toLocaleDateString(lang === 'he' ? 'he-IL' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' })}</span> : null}
           <button className={`ep-watched ${p?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}

@@ -154,15 +154,20 @@ export async function testMdblistKey(key: string) {
 const imdbCache = new Map<string, number | null>();
 const imdbWaiting = new Map<string, ((v: number | null) => void)[]>();
 let imdbTimer: ReturnType<typeof setTimeout> | undefined;
+const isImdbPending = () => typeof window !== 'undefined' && (window as any).__acImdbReady === false;
+
 function flushImdb() {
   imdbTimer = undefined;
   const ids = [...imdbWaiting.keys()];
   for (let i = 0; i < ids.length; i += 200) {
     const chunk = ids.slice(i, i + 200);
     api(`/api/imdb?ids=${chunk.join(',')}`).then((r) => r.json()).catch(() => ({})).then((j: Record<string, number>) => {
+      const pending = isImdbPending();
       for (const id of chunk) {
-        const v = j[id] ?? null;
-        imdbCache.set(id, v);
+        const hasVal = typeof j[id] === 'number';
+        const v = hasVal ? j[id] : null;
+        // While imdb-ratings.bin is still loading in the background, don't cache misses as permanent nulls
+        if (hasVal || !pending) imdbCache.set(id, v);
         (imdbWaiting.get(id) || []).forEach((cb) => cb(v));
         imdbWaiting.delete(id);
       }
@@ -176,7 +181,10 @@ export async function imdbVotes(ids: string[]): Promise<Map<string, number>> {
   for (let i = 0; i < need.length; i += 200) {
     const chunk = need.slice(i, i + 200);
     const j: Record<string, number> = await api(`/api/imdb?votes=1&ids=${chunk.join(',')}`).then((r) => r.json()).catch(() => ({}));
-    chunk.forEach((id) => votesCache.set(id, j[id] || 0));
+    const pending = isImdbPending();
+    chunk.forEach((id) => {
+      if (typeof j[id] === 'number' || !pending) votesCache.set(id, j[id] || 0);
+    });
   }
   return votesCache;
 }
@@ -189,12 +197,24 @@ export function imdbRating(imdbId: string): Promise<number | null> {
 }
 export function useImdbFallback(it: Item, have?: number): number | null | undefined {
   const id = it.imdbId || (it.id.startsWith('tt') ? it.id : undefined);
-  const [v, setV] = useState<number | null | undefined>(() => (id ? imdbCache.get(id) : undefined));
+  const [st, setSt] = useState<{ id?: string; v: number | null | undefined }>(() => ({
+    id,
+    v: id ? imdbCache.get(id) : undefined,
+  }));
+  const v = st.id === id ? st.v : (id ? imdbCache.get(id) : undefined);
   useEffect(() => {
     if (have || !id) return;
     let live = true;
-    imdbRating(id).then((x) => live && setV(x));
-    return () => { live = false; };
+    const load = () => {
+      imdbRating(id).then((x) => { if (live) setSt({ id, v: x }); });
+    };
+    load();
+    const onReady = () => { if (live) load(); };
+    window.addEventListener('ac-imdb-ready', onReady);
+    return () => {
+      live = false;
+      window.removeEventListener('ac-imdb-ready', onReady);
+    };
   }, [id, have]);
   return have ?? v;
 }

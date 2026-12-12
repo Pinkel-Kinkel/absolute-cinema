@@ -49,9 +49,11 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -72,10 +74,27 @@ public class CinemaNativePlugin extends Plugin {
     private static final int MAX_REDIRECTS = 5;
 
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(3);
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean apkCancelled = new AtomicBoolean(false);
     private final AtomicBoolean apkDownloading = new AtomicBoolean(false);
-    private final AtomicBoolean nativePlaying = new AtomicBoolean(false);
-    private File nativeRequestDir;
+    private final AtomicReference<PlaySession> activePlaySession = new AtomicReference<>(null);
+
+    private static final class PlaySession {
+        final String id = UUID.randomUUID().toString();
+        final PluginCall call;
+        final AtomicBoolean settled = new AtomicBoolean(false);
+        volatile File requestDir;
+        volatile boolean launched;
+        volatile long lastPositionMs;
+        volatile long lastDurationMs;
+        volatile String lastDiag = "";
+        volatile Bundle finalBundle;
+
+        PlaySession(PluginCall call, long startMs) {
+            this.call = call;
+            this.lastPositionMs = Math.max(0L, startMs);
+        }
+    }
 
     private volatile boolean immersiveActive = false;
     private LocalMediaServer mediaServer;
@@ -113,12 +132,34 @@ public class CinemaNativePlugin extends Plugin {
                 activity.runOnUiThread(() -> applySystemBarsHidden(activity, true));
             }
         }
+        // Safeguard: if NativePlayerActivity was destroyed by the system or singleTask without
+        // delivering an ActivityResult, settle the pending playVideo call once after resume.
+        PlaySession session = activePlaySession.get();
+        if (session != null && session.launched && !session.settled.get()) {
+            mainHandler.postDelayed(() -> {
+                if (session.settled.get()) return;
+                if (NativePlayerActivity.isSessionActive(session.id)) return;
+                Bundle finalData = session.finalBundle;
+                if (finalData != null) {
+                    settleFromBundle(session, finalData);
+                } else {
+                    settleReject(session, "native_player_cancelled", "native_player_cancelled",
+                        buildErrorDetails(session, "native_player_cancelled"));
+                }
+            }, 300);
+        }
     }
 
     @Override
     protected void handleOnDestroy() {
         super.handleOnDestroy();
         apkCancelled.set(true);
+        mainHandler.removeCallbacksAndMessages(null);
+        PlaySession session = activePlaySession.get();
+        if (session != null) {
+            settleReject(session, "native_player_destroyed", "native_player_destroyed",
+                buildErrorDetails(session, "native_player_destroyed"));
+        }
         if (downloadCompleteReceiver != null) {
             try {
                 getContext().unregisterReceiver(downloadCompleteReceiver);
@@ -137,64 +178,124 @@ public class CinemaNativePlugin extends Plugin {
     /** The promise stays pending until the native player closes. Keep VTT text out of Binder extras. */
     @PluginMethod
     public void playVideo(PluginCall call) {
+        if (call == null) return;
         String url = call.getString("url");
-        Uri uri = url == null ? null : Uri.parse(url);
+        Uri uri;
+        try {
+            uri = url == null ? null : Uri.parse(url);
+        } catch (Exception ignored) {
+            uri = null;
+        }
         if (uri == null || (!"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme()))
             || uri.getHost() == null) {
             call.reject("invalid_video_url");
             return;
         }
         Activity activity = getActivity();
-        if (activity == null) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             call.reject("no_activity");
             return;
         }
-        if (!nativePlaying.compareAndSet(false, true)) {
+        if (ioExecutor.isShutdown()) {
+            call.reject("native_player_unavailable");
+            return;
+        }
+        long startMs = 0L;
+        try {
+            JSObject dataObj = call.getData();
+            if (dataObj != null) startMs = Math.max(0L, dataObj.optLong("startMs", 0L));
+        } catch (Exception ignored) {}
+        final PlaySession session = new PlaySession(call, startMs);
+        if (!activePlaySession.compareAndSet(null, session)) {
             call.reject("native_player_busy");
             return;
         }
-        ioExecutor.execute(() -> {
-            try {
-                File dir = new File(getContext().getCacheDir(), "native-player-" + java.util.UUID.randomUUID());
-                nativeRequestDir = dir;
-                File request = new File(dir, "request.json");
-                // Preserve optional player fields (skipIntro, creditsMs, nextTitle) verbatim.
-                writeTextFile(request, call.getData().toString());
-                Intent intent = new Intent(activity, NativePlayerActivity.class);
-                intent.putExtra("requestPath", request.getAbsolutePath());
-                intent.putExtra("progressReceiver", new ResultReceiver(new Handler(Looper.getMainLooper())) {
-                    @Override
-                    protected void onReceiveResult(int resultCode, Bundle data) {
-                        if (!nativePlaying.get() || data == null) return;
-                        JSObject progress = new JSObject();
-                        progress.put("positionMs", data.getLong("positionMs", 0L));
-                        progress.put("durationMs", data.getLong("durationMs", 0L));
-                        progress.put("diag", data.getString("diag", ""));
-                        notifyListeners("nativeProgress", progress);
-                    }
-                });
-                activity.runOnUiThread(() -> {
-                    try {
-                        startActivityForResult(call, intent, "nativePlayerResult");
-                    } catch (Exception e) {
-                        clearNativeRequest();
-                        call.reject("native_player_launch_failed");
-                    }
-                });
-            } catch (Exception e) {
-                clearNativeRequest();
-                call.reject("native_player_setup_failed");
-            }
-        });
+        final String payload = call.getData() != null ? call.getData().toString() : "{}";
+        try {
+            ioExecutor.execute(() -> {
+                try {
+                    if (session.settled.get()) return;
+                    File dir = new File(getContext().getCacheDir(), "native-player-" + session.id);
+                    session.requestDir = dir;
+                    File request = new File(dir, "request.json");
+                    // Preserve optional player fields (skipIntro, creditsMs, nextTitle) verbatim.
+                    writeTextFile(request, payload);
+                    Intent intent = new Intent(activity, NativePlayerActivity.class);
+                    intent.putExtra("requestPath", request.getAbsolutePath());
+                    intent.putExtra("sessionId", session.id);
+                    intent.putExtra("progressReceiver", new ResultReceiver(mainHandler) {
+                        @Override
+                        protected void onReceiveResult(int resultCode, Bundle data) {
+                            if (data == null || session.settled.get()) return;
+                            long pos = data.getLong("positionMs", session.lastPositionMs);
+                            long dur = data.getLong("durationMs", session.lastDurationMs);
+                            String diag = data.getString("diag", session.lastDiag);
+                            session.lastPositionMs = Math.max(0L, pos);
+                            session.lastDurationMs = Math.max(0L, dur);
+                            if (diag != null) session.lastDiag = diag;
+                            if (resultCode == NativePlayerActivity.RESULT_FINAL) {
+                                session.finalBundle = new Bundle(data);
+                                return;
+                            }
+                            if (activePlaySession.get() != session) return;
+                            JSObject progress = new JSObject();
+                            progress.put("positionMs", session.lastPositionMs);
+                            progress.put("durationMs", session.lastDurationMs);
+                            progress.put("diag", session.lastDiag);
+                            notifyListeners("nativeProgress", progress);
+                        }
+                    });
+                    activity.runOnUiThread(() -> {
+                        if (session.settled.get()) {
+                            deleteRecursive(session.requestDir);
+                            return;
+                        }
+                        if (activity.isFinishing() || activity.isDestroyed()) {
+                            settleReject(session, "no_activity", "no_activity", buildErrorDetails(session, "no_activity"));
+                            return;
+                        }
+                        try {
+                            startActivityForResult(call, intent, "nativePlayerResult");
+                            // If Capacitor rejected synchronously due to missing launcher, do not reject twice.
+                            if (getBridge() != null && getBridge().getSavedCall(call.getCallbackId()) == null) {
+                                cleanupSessionWithoutCall(session);
+                                return;
+                            }
+                            session.launched = true;
+                        } catch (Throwable t) {
+                            settleReject(session, "native_player_launch_failed", t.getClass().getSimpleName(),
+                                buildErrorDetails(session, "native_player_launch_failed"));
+                        }
+                    });
+                } catch (Throwable t) {
+                    settleReject(session, "native_player_setup_failed", t.getClass().getSimpleName(),
+                        buildErrorDetails(session, "native_player_setup_failed"));
+                }
+            });
+        } catch (Throwable t) {
+            settleReject(session, "native_player_unavailable", t.getClass().getSimpleName(),
+                buildErrorDetails(session, "native_player_unavailable"));
+        }
     }
 
     @ActivityCallback
     private void nativePlayerResult(PluginCall call, ActivityResult result) {
-        clearNativeRequest();
+        PlaySession session = activePlaySession.get();
+        if (session != null && (call == null || session.call == call
+                || (call.getCallbackId() != null && call.getCallbackId().equals(session.call.getCallbackId())))) {
+            settleFromActivityResult(session, result);
+            return;
+        }
         if (call == null) return;
-        Intent data = result.getData();
+        // Process-recreation fallback: settle directly without an in-memory PlaySession.
+        Intent data = result != null ? result.getData() : null;
         if (data == null || result.getResultCode() != Activity.RESULT_OK) {
-            call.reject("native_player_cancelled");
+            JSObject details = new JSObject();
+            details.put("positionMs", 0L);
+            details.put("durationMs", 0L);
+            details.put("code", "native_player_cancelled");
+            details.put("diag", "");
+            call.reject("native_player_cancelled", "native_player_cancelled", details);
             return;
         }
         if (data.hasExtra("error")) {
@@ -218,10 +319,106 @@ public class CinemaNativePlugin extends Plugin {
         call.resolve(out);
     }
 
-    private void clearNativeRequest() {
-        deleteRecursive(nativeRequestDir);
-        nativeRequestDir = null;
-        nativePlaying.set(false);
+    private void settleFromActivityResult(PlaySession session, ActivityResult result) {
+        Intent data = result != null ? result.getData() : null;
+        if (data == null || result.getResultCode() != Activity.RESULT_OK) {
+            Bundle finalData = session.finalBundle;
+            if (finalData != null) {
+                settleFromBundle(session, finalData);
+                return;
+            }
+            settleReject(session, "native_player_cancelled", "native_player_cancelled",
+                buildErrorDetails(session, "native_player_cancelled"));
+            return;
+        }
+        if (data.hasExtra("error")) {
+            String message = data.getStringExtra("error");
+            if (message == null || message.isEmpty()) message = "native_player_error";
+            String code = data.getStringExtra("errorCode");
+            if (code == null || code.isEmpty()) code = message;
+            JSObject details = new JSObject();
+            details.put("positionMs", data.getLongExtra("positionMs", session.lastPositionMs));
+            details.put("durationMs", data.getLongExtra("durationMs", session.lastDurationMs));
+            details.put("code", code);
+            String diag = data.getStringExtra("diag");
+            details.put("diag", diag != null ? diag : session.lastDiag);
+            settleReject(session, message, code, details);
+            return;
+        }
+        JSObject out = new JSObject();
+        out.put("positionMs", data.getLongExtra("positionMs", session.lastPositionMs));
+        out.put("durationMs", data.getLongExtra("durationMs", session.lastDurationMs));
+        out.put("ended", data.getBooleanExtra("ended", false));
+        out.put("next", data.getBooleanExtra("next", false));
+        String diag = data.getStringExtra("diag");
+        out.put("diag", diag != null ? diag : session.lastDiag);
+        settleResolve(session, out);
+    }
+
+    private void settleFromBundle(PlaySession session, Bundle data) {
+        String err = data.getString("error");
+        if (err != null && !err.isEmpty()) {
+            String code = data.getString("errorCode");
+            if (code == null || code.isEmpty()) code = err;
+            JSObject details = new JSObject();
+            details.put("positionMs", data.getLong("positionMs", session.lastPositionMs));
+            details.put("durationMs", data.getLong("durationMs", session.lastDurationMs));
+            details.put("code", code);
+            details.put("diag", data.getString("diag", session.lastDiag));
+            settleReject(session, err, code, details);
+            return;
+        }
+        JSObject out = new JSObject();
+        out.put("positionMs", data.getLong("positionMs", session.lastPositionMs));
+        out.put("durationMs", data.getLong("durationMs", session.lastDurationMs));
+        out.put("ended", data.getBoolean("ended", false));
+        out.put("next", data.getBoolean("next", false));
+        out.put("diag", data.getString("diag", session.lastDiag));
+        settleResolve(session, out);
+    }
+
+    private JSObject buildErrorDetails(PlaySession session, String code) {
+        JSObject details = new JSObject();
+        details.put("positionMs", session.lastPositionMs);
+        details.put("durationMs", session.lastDurationMs);
+        details.put("code", code);
+        details.put("diag", session.lastDiag);
+        return details;
+    }
+
+    private void cleanupSessionWithoutCall(PlaySession session) {
+        session.settled.set(true);
+        activePlaySession.compareAndSet(session, null);
+        deleteRecursive(session.requestDir);
+        session.requestDir = null;
+    }
+
+    private void settleResolve(PlaySession session, JSObject out) {
+        if (!session.settled.compareAndSet(false, true)) return;
+        activePlaySession.compareAndSet(session, null);
+        deleteRecursive(session.requestDir);
+        session.requestDir = null;
+        try {
+            session.call.resolve(out);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to resolve playVideo call", t);
+        }
+    }
+
+    private void settleReject(PlaySession session, String message, String code, JSObject details) {
+        if (!session.settled.compareAndSet(false, true)) return;
+        activePlaySession.compareAndSet(session, null);
+        deleteRecursive(session.requestDir);
+        session.requestDir = null;
+        try {
+            if (details != null) {
+                session.call.reject(message, code, details);
+            } else {
+                session.call.reject(message, code);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to reject playVideo call", t);
+        }
     }
 
     /** Local same-origin address for a remote video (lets the player read its audio for subtitle sync). */

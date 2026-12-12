@@ -17,6 +17,12 @@ export interface Ctx {
   /** small JSON blobs kept between runs (caches, the app's state) */
   load(name: string): Promise<any>;
   save(name: string, value: any): void;
+  /** true when running inside the client app (Capacitor/browser), false on the Node server */
+  appMode?: boolean;
+  /** override URL for imdb-ratings.bin (tests) */
+  imdbBinUrl?: string;
+  /** override idle delay (ms) before falling back to TSV download when .bin is missing (tests) */
+  imdbFallbackDelayMs?: number;
 }
 export interface Out { status: number; body: string | Uint8Array; type: string }
 export interface In { method?: string; headers?: Record<string, string>; body?: string }
@@ -84,6 +90,124 @@ function mergeRatings(prev: Record<string, any> | undefined, next: Record<string
 
 function isHttpUrl(u: string | null): u is string {
   try { const p = new URL(u || ''); return p.protocol === 'http:' || p.protocol === 'https:'; } catch { return false; }
+}
+
+export const IMDB_BIN_VERSION = 1;
+export const IMDB_BIN_HEADER_BYTES = 16;
+
+export interface ImdbRatingsTable {
+  ids: Int32Array;
+  vals: Uint8Array;
+  votes: Uint32Array;
+  buildDate: number;
+}
+
+/** Decode a prebuilt little-endian aligned imdb-ratings.bin ArrayBuffer into typed-array views. */
+export function decodeImdbRatingsBin(buf: ArrayBuffer): ImdbRatingsTable | null {
+  if (!buf || buf.byteLength < IMDB_BIN_HEADER_BYTES) return null;
+  const dv = new DataView(buf);
+  if (
+    dv.getUint8(0) !== 0x49 || // 'I'
+    dv.getUint8(1) !== 0x4d || // 'M'
+    dv.getUint8(2) !== 0x44 || // 'D'
+    dv.getUint8(3) !== 0x42    // 'B'
+  ) return null;
+  if (dv.getUint32(4, true) !== IMDB_BIN_VERSION) return null;
+  const count = dv.getUint32(8, true);
+  const buildDate = dv.getUint32(12, true);
+  const idsOffset = IMDB_BIN_HEADER_BYTES;
+  const valsOffset = idsOffset + count * 4;
+  const votesOffset = (valsOffset + count + 3) & ~3;
+  const expectedBytes = votesOffset + count * 4;
+  if (buf.byteLength < expectedBytes) return null;
+  const isLe = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+  if (isLe) {
+    return {
+      ids: new Int32Array(buf, idsOffset, count),
+      vals: new Uint8Array(buf, valsOffset, count),
+      votes: new Uint32Array(buf, votesOffset, count),
+      buildDate,
+    };
+  }
+  const ids = new Int32Array(count);
+  const vals = new Uint8Array(buf, valsOffset, count);
+  const votes = new Uint32Array(count);
+  for (let i = 0; i < count; i++) {
+    ids[i] = dv.getInt32(idsOffset + i * 4, true);
+    votes[i] = dv.getUint32(votesOffset + i * 4, true);
+  }
+  return { ids, vals, votes, buildDate };
+}
+
+/** Binary search for `tt...` in a decoded IMDb ratings table. */
+export function lookupImdbInTable(table: Pick<ImdbRatingsTable, 'ids' | 'vals' | 'votes'>, tt: string, wantVotes = false): number | undefined {
+  const n = Number(tt.slice(2));
+  let lo = 0, hi = table.ids.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const v = table.ids[mid];
+    if (v === n) return wantVotes ? table.votes[mid] : table.vals[mid] / 10;
+    if (v < n) lo = mid + 1; else hi = mid - 1;
+  }
+  return undefined;
+}
+
+const IMDB_IDB_NAME = 'ac-imdb';
+const IMDB_IDB_STORE = 'ratings';
+const IMDB_IDB_KEY = 'v1';
+
+function openImdbIdb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IMDB_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IMDB_IDB_STORE)) db.createObjectStore(IMDB_IDB_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readImdbIdb(): Promise<{ at: number; buf: ArrayBuffer } | null> {
+  const db = await openImdbIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IMDB_IDB_STORE, 'readonly');
+      const req = tx.objectStore(IMDB_IDB_STORE).get(IMDB_IDB_KEY);
+      req.onsuccess = () => {
+        const v = req.result;
+        db.close();
+        if (v && typeof v.at === 'number' && v.buf instanceof ArrayBuffer) resolve(v);
+        else resolve(null);
+      };
+      req.onerror = () => { db.close(); resolve(null); };
+    } catch {
+      try { db.close(); } catch { /* ignore */ }
+      resolve(null);
+    }
+  });
+}
+
+async function writeImdbIdb(at: number, buf: ArrayBuffer): Promise<void> {
+  const db = await openImdbIdb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IMDB_IDB_STORE, 'readwrite');
+      tx.objectStore(IMDB_IDB_STORE).put({ at, buf }, IMDB_IDB_KEY);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); resolve(); };
+    } catch {
+      try { db.close(); } catch { /* ignore */ }
+      resolve();
+    }
+  });
 }
 
 export function createBackend(ctx: Ctx) {
@@ -380,11 +504,40 @@ export function createBackend(ctx: Ctx) {
 
   // ---------- IMDb ratings for every title: IMDb's own daily file (free for personal use) ----------
   // kept compact: sorted title numbers + ratings x10, about 3 MB for ~630k titles
+  const IMDB_TTL_MS = 24 * 3600 * 1000;
+  const isApp = ctx.appMode ?? (typeof window !== 'undefined' && typeof globalThis.fetch === 'function');
   let imdbIds: Int32Array | null = null;
   let imdbVals: Uint8Array | null = null;
   let imdbVotes: Uint32Array | null = null; // how many people rated: a popularity signal for search
   let imdbAt = 0;
   let imdbLoading: Promise<void> | null = null;
+  let imdbAppLoading: Promise<void> | null = null;
+  let imdbBinCheckedAt = 0;
+  let imdbIdbChecked = false;
+  let imdbFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastActivityAt = Date.now();
+  let activityListening = false;
+
+  if (isApp) (globalThis as any).__acImdbReady = false;
+
+  function notifyImdbReady() {
+    if (!isApp) return;
+    (globalThis as any).__acImdbReady = true;
+    try {
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('ac-imdb-ready'));
+      }
+    } catch { /* ignore */ }
+  }
+
+  function applyImdbTable(table: ImdbRatingsTable, at: number) {
+    imdbIds = table.ids;
+    imdbVals = table.vals;
+    imdbVotes = table.votes;
+    imdbAt = at;
+    notifyImdbReady();
+  }
+
   async function loadImdb() {
     const r = await ctx.fetch('https://datasets.imdbws.com/title.ratings.tsv.gz', {}, 90000);
     if (!r.ok) throw new Error('imdb ' + r.status);
@@ -412,22 +565,99 @@ export function createBackend(ctx: Ctx) {
     imdbVals = Uint8Array.from(order, (i) => vals[i]);
     imdbVotes = Uint32Array.from(order, (i) => votes[i]);
     imdbAt = Date.now();
+    notifyImdbReady();
   }
+
+  async function fetchImdbBin(): Promise<{ buf: ArrayBuffer; table: ImdbRatingsTable } | null> {
+    try {
+      const url = ctx.imdbBinUrl || './imdb-ratings.bin';
+      const r = await globalThis.fetch(url, { cache: 'no-cache' });
+      if (!r.ok) return null;
+      const buf = await r.arrayBuffer();
+      const table = decodeImdbRatingsBin(buf);
+      if (!table) return null;
+      return { buf, table };
+    } catch {
+      return null;
+    }
+  }
+
+  function trackUserActivity() {
+    if (activityListening || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    activityListening = true;
+    const bump = () => { lastActivityAt = Date.now(); };
+    window.addEventListener('pointerdown', bump, { passive: true });
+    window.addEventListener('keydown', bump, { passive: true });
+  }
+
+  function scheduleImdbFallback() {
+    if (imdbFallbackTimer || imdbIds || imdbLoading) return;
+    trackUserActivity();
+    const delayMs = ctx.imdbFallbackDelayMs ?? 20000;
+    const tick = (waitMs: number) => {
+      imdbFallbackTimer = setTimeout(() => {
+        imdbFallbackTimer = null;
+        if (imdbIds || imdbLoading) return;
+        const hash = (typeof location !== 'undefined' && location.hash) || '';
+        if (hash.startsWith('#/watch') || hash.startsWith('#/torrent-play')) {
+          tick(delayMs);
+          return;
+        }
+        const idleFor = Date.now() - lastActivityAt;
+        if (idleFor < delayMs) {
+          tick(Math.max(500, delayMs - idleFor));
+          return;
+        }
+        imdbLoading ??= loadImdb().catch(() => {}).finally(() => { imdbLoading = null; });
+      }, waitMs);
+    };
+    tick(delayMs);
+  }
+
+  function ensureImdbApp() {
+    if (imdbAppLoading) return imdbAppLoading;
+    const now = Date.now();
+    if (imdbIds && now - imdbAt < IMDB_TTL_MS) return Promise.resolve();
+    if (now - imdbBinCheckedAt < 5 * 60 * 1000) return Promise.resolve();
+
+    imdbAppLoading = (async () => {
+      try {
+        if (!imdbIdbChecked) {
+          imdbIdbChecked = true;
+          const cached = await readImdbIdb();
+          if (cached) {
+            const table = decodeImdbRatingsBin(cached.buf);
+            if (table) {
+              applyImdbTable(table, cached.at);
+              if (Date.now() - cached.at < IMDB_TTL_MS) return;
+            }
+          }
+        }
+        imdbBinCheckedAt = Date.now();
+        const fresh = await fetchImdbBin();
+        if (fresh) {
+          const ts = Date.now();
+          applyImdbTable(fresh.table, ts);
+          void writeImdbIdb(ts, fresh.buf);
+          return;
+        }
+        if (!imdbIds) scheduleImdbFallback();
+      } finally {
+        imdbAppLoading = null;
+      }
+    })();
+    return imdbAppLoading;
+  }
+
   function imdbLookup(tt: string, wantVotes = false): number | undefined {
     if (!imdbIds || !imdbVals || !imdbVotes) return undefined;
-    const n = Number(tt.slice(2));
-    let lo = 0, hi = imdbIds.length - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const v = imdbIds[mid];
-      if (v === n) return wantVotes ? imdbVotes[mid] : imdbVals[mid] / 10;
-      if (v < n) lo = mid + 1; else hi = mid - 1;
-    }
-    return undefined;
+    return lookupImdbInTable({ ids: imdbIds, vals: imdbVals, votes: imdbVotes }, tt, wantVotes);
   }
   async function imdb(q: URLSearchParams): Promise<Out> {
     const ids = (q.get('ids') || '').split(',').filter((x) => /^tt\d+$/.test(x)).slice(0, 200);
-    if (!imdbIds || Date.now() - imdbAt > 24 * 3600 * 1000) {
+    if (isApp) {
+      if (!imdbIds || Date.now() - imdbAt > IMDB_TTL_MS) void ensureImdbApp();
+    } else if (!imdbIds || Date.now() - imdbAt > IMDB_TTL_MS) {
       imdbLoading ??= loadImdb().catch(() => {}).finally(() => { imdbLoading = null; });
       await imdbLoading;
     }

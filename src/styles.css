@@ -1888,7 +1888,12 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .skel::after { display: none !important; }
 :root.tv .hero-bg img, :root.tv .hero-bg video { transform: none !important; }
 :root.tv .hero-logo, :root.tv .detail-logo, :root.tv .row-arrow svg, :root.tv .reaction span { filter: none !important; }
-:root.tv .detail-backdrop { position: absolute; height: 100vh; }
+:root.tv .detail-backdrop { position: absolute; top: 0; inset-inline-start: -132px; inset-inline-end: 0; height: 100vh; }
+:root.tv .detail-backdrop::after {
+  background:
+    linear-gradient(to top, var(--bg) 0%, rgba(7, 7, 11, 0.85) 24%, rgba(7, 7, 11, 0.16) 58%, rgba(7, 7, 11, 0.32) 100%),
+    linear-gradient(var(--hero-dir, to left), rgba(7, 7, 11, 0.96) 0%, rgba(7, 7, 11, 0.84) 34%, rgba(7, 7, 11, 0.36) 58%, rgba(7, 7, 11, 0) 80%);
+}
 :root.tv .detail-backdrop img.from-poster { filter: brightness(0.42) !important; transform: none !important; }
 :root.tv .hero-title, :root.tv .hero-desc { text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85); }
 :root.tv .card .card-inner, :root.tv .wcard .wcard-inner, :root.tv .detail-poster,
@@ -2200,24 +2205,30 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   font-size: 20px;
   font-weight: 700;
 }
-/* ---------- TV title page (Netflix TV): one column of big labelled buttons, Play first ---------- */
-:root.tv .detail-actions { flex-direction: column; flex-wrap: nowrap; align-items: stretch; width: min(400px, 42vw); gap: 10px; }
-:root.tv .detail-actions > * { order: 2; }
-:root.tv .detail-actions > .btn-primary { order: 0; background: rgba(255, 255, 255, 0.86); color: #0b0b0f; }
-:root.tv .detail-actions > .btn-glass:first-child { order: 6; } /* download: last */
-:root.tv .detail-actions .btn { width: 100%; height: 58px; padding: 0 22px; border-radius: 14px; font-size: 20px; justify-content: flex-start; gap: 14px; }
-:root.tv .detail-actions .btn-round { width: 100%; height: 58px; border-radius: 14px; justify-content: flex-start; padding: 0 22px; gap: 14px; }
+/* ---------- TV title page (10-foot Netflix/Apple TV): one horizontal row of pill actions, Play first ---------- */
+:root.tv .detail-actions { flex-direction: row; flex-wrap: nowrap; align-items: center; width: auto; max-width: 100%; gap: 12px; }
+:root.tv .detail-actions > .btn-primary { order: 0; min-width: 190px; height: 54px; padding: 0 30px; border-radius: 999px; font-size: 19px; font-weight: 800; justify-content: center; gap: 10px; background: rgba(255, 255, 255, 0.92); color: #0b0b0f; }
+:root.tv .detail-actions > .btn-glass { order: 1; }
+:root.tv .detail-actions > .btn-round { order: 2; }
+:root.tv .detail-actions > .btn-round.detail-watched { order: 3; }
+:root.tv .detail-actions .btn { width: auto; height: 50px; padding: 0 20px; border-radius: 999px; font-size: 17px; font-weight: 600; justify-content: center; gap: 9px; background: rgba(255, 255, 255, 0.14); color: #fff; }
+:root.tv .detail-actions .btn-primary { height: 54px; padding: 0 30px; font-size: 19px; font-weight: 800; background: rgba(255, 255, 255, 0.92); color: #0b0b0f; }
 /* icon-only buttons say what they do on a TV (no mouse to hover for a tooltip) */
-:root.tv .detail-actions .btn-round::after { content: attr(aria-label); font-size: 20px; font-weight: 600; }
-:root.tv .detail-actions .rate-group { order: 3; justify-content: flex-start; gap: 10px; }
-:root.tv .detail-actions .rate-btn { width: 58px; height: 58px; }
-:root.tv .detail-actions .btn:focus, :root.tv .detail-actions .rate-btn:focus { background: #fff !important; color: #000 !important; outline: 4px solid #fff !important; outline-offset: 4px !important; transform: scale(1.03); box-shadow: none !important; }
+:root.tv .detail-actions .btn-round::after { content: attr(aria-label); font-size: 17px; font-weight: 600; }
+:root.tv .detail-actions .btn-round.on { background: rgba(61, 220, 132, 0.16); border: 1px solid rgba(61, 220, 132, 0.45); color: #e2ffe9; }
+:root.tv .detail-actions .rate-group { order: 4; height: 50px; padding: 0 5px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); justify-content: center; gap: 4px; }
+:root.tv .detail-actions .rate-btn { width: 40px; height: 40px; }
+:root.tv .detail-actions .rate-btn.on { background: rgba(255, 255, 255, 0.28); color: #fff; }
+:root.tv .detail-actions .rate-btn.love.on { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; }
+:root.tv .detail-actions .fs-inline { order: 5; display: block; }
+:root.tv .detail-actions .fs-btn { height: 50px; padding: 0 20px; font-size: 17px; background: rgba(255, 255, 255, 0.14); border: 0; color: #fff; }
+:root.tv .detail-actions .btn:focus, :root.tv .detail-actions .rate-btn:focus, :root.tv .detail-actions .fs-btn:focus { background: #fff !important; color: #000 !important; outline: 4px solid #fff !important; outline-offset: 4px !important; transform: scale(1.04); box-shadow: none !important; border-color: #fff !important; }
 /* 10-foot text */
-:root.tv .detail p { font-size: 20px; line-height: 1.55; }
-:root.tv .detail .people { font-size: 18px; }
+:root.tv .detail p { font-size: 19px; line-height: 1.5; }
+:root.tv .detail .people { font-size: 16px; color: var(--muted); gap: 4px; margin-top: 4px; }
 /* the buttons stay on screen: three lines of story, like the TV apps (the full text is on the phone/PC) */
-:root.tv .detail .detail-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; max-width: 60ch; }
-:root.tv .detail .detail-name, :root.tv .detail .dp-title { font-size: 56px; }
+:root.tv .detail .detail-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; max-width: 62ch; margin: 2px 0 0; }
+:root.tv .detail .detail-name, :root.tv .detail .dp-title { font-size: 48px; line-height: 1.08; }
 /* ---------- TV home (Netflix TV): the banner stays at the top and shows the poster you are on;
    the rows move up under it, one row at a time ---------- */
 :root.tv .tv-pinned-hero > .hero { position: sticky; top: 0; z-index: 4; height: 54vh; min-height: 0; background: var(--bg); }

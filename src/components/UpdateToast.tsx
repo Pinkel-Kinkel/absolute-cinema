@@ -67,11 +67,13 @@ export function UpdateToast() {
         const info: VersionInfo = await r.json();
         if (!info || typeof info.build !== 'string' || !info.build || cancelled) return;
         loadedBuild = info.build;
+        // the toast follows the commit: the daily ratings redeploy makes a new build time, not a new version
+        const id = info.commit && info.commit !== 'local' ? info.commit : info.build;
 
         const prev = readStorage(localStorage, LAST_BUILD_KEY);
         const reloadedFor = readStorage(sessionStorage, RELOADED_BUILD_KEY);
-        if (prev !== info.build) {
-          writeStorage(localStorage, LAST_BUILD_KEY, info.build);
+        if (prev !== id) {
+          writeStorage(localStorage, LAST_BUILD_KEY, id);
           if (prev !== null || reloadedFor === info.build) {
             showUpdatedToast();
           }
