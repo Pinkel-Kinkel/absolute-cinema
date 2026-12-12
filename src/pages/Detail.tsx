@@ -4,6 +4,8 @@ import '../components/qualityGate.css';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { getMeta, getRatings, searchTitles, seasonEpisodes } from '../api/meta';
+import { cinemetaMeta } from '../api/cinemeta';
+import { getJson } from '../api/http';
 import { cleanCjkText, hasCjk, isHebrewPosterUrl, resolveDetailTitles, sanitizePeopleNames, selectDisplayLogo } from '../api/tmdb';
 import { markManyWatched, markWatched, rate, rememberItem, setSeriesAudio, toggleMyList, useStore } from '../store';
 import { formatRuntime, genreLabel, useLang, useT, type TKey } from '../i18n';
@@ -36,7 +38,7 @@ import './detail.css';
 import '../components/detailPhone.css';
 import { checkReleaseAlertsNow, requestSystemNotificationPermission } from '../lib/releaseWatch';
 import { WatchOrder } from '../components/WatchOrder';
-import { trailerKeys } from '../lib/trailers';
+import { rankTrailerVideos, resolveDetailTrailerKeys, trailerKeys } from '../lib/trailers';
 import { backgroundTrailerUrl, useBackgroundTrailer } from '../lib/ytPlayer';
 import { buildWatchOrder } from '../lib/watchOrder';
 import { pickSeasonTarget } from '../lib/playTarget';
@@ -148,10 +150,20 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   useEffect(() => {
     if (!rateOpen) return;
     const close = (e: Event) => { if (!(e.target as HTMLElement).closest?.('.dp-rate-wrap')) setRateOpen(false); };
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setRateOpen(false); };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack') {
+        e.preventDefault(); e.stopPropagation(); setRateOpen(false);
+      }
+    };
+    const onBack = (e: Event) => { if (e.defaultPrevented) return; e.preventDefault(); setRateOpen(false); };
     document.addEventListener('pointerdown', close);
-    document.addEventListener('keydown', key);
-    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', key); };
+    document.addEventListener('keydown', key, true);
+    window.addEventListener('ac-back', onBack);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', key, true);
+      window.removeEventListener('ac-back', onBack);
+    };
   }, [rateOpen]);
   const [sheetFor, setSheetFor] = useState<{ videoId: string; title: string } | null>(null);
   const omdbKey = useStore((s) => s.settings.omdbKey + '|' + s.settings.mdblistKey);
@@ -271,16 +283,62 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const seasonTrailers = useSeasonTrailers(meta, activeSeason);
   useEffect(() => { setTrailer(null); }, [id, spin?.id, activeSeason]);
 
+  // Deterministic trailer fallback: if cached meta came back without trailers (e.g. a transient video
+  // request failure on an earlier load), retry once via TMDB /videos + Cinemeta so the Trailer button
+  // appears consistently across loads of the same title.
+  const inlineLater = type === 'series' && !spin && activeSeason !== undefined && activeSeason > 1 && !!tmdbKey;
+  const inlineScope = `${id}|${spin?.id || ''}|${activeSeason ?? ''}`;
+  const [fallbackTrailers, setFallbackTrailers] = useState<{ scope: string; keys: string[] }>({ scope: '', keys: [] });
+  const baseTrailerCount = trailerKeys([
+    ...(spin?.trailers || []),
+    ...(seasonTrailers || []),
+    ...(meta?.trailers || []),
+  ]).length;
+  useEffect(() => {
+    if (!meta || spin || inlineLater || baseTrailerCount > 0) return;
+    if (fallbackTrailers.scope === inlineScope) return;
+    let live = true;
+    const imdbId = meta.imdbId || (/^tt\d+$/.test(meta.id) ? meta.id : undefined);
+    const tmdbId = meta.tmdbId || (meta.id.startsWith('tmdb:') ? Number(meta.id.split(':')[2]) || undefined : undefined);
+    const fetchTmdbEnVideos = async (): Promise<string[]> => {
+      if (!tmdbKey || !tmdbId) return [];
+      const bearer = tmdbKey.startsWith('eyJ');
+      const qs = new URLSearchParams({ language: 'en-US' });
+      if (!bearer) qs.set('api_key', tmdbKey);
+      const tPath = meta.type === 'movie' ? 'movie' : 'tv';
+      const j = await getJson(`https://api.themoviedb.org/3/${tPath}/${tmdbId}/videos?${qs}`, {
+        auth: bearer ? `Bearer ${tmdbKey}` : undefined,
+      }).catch(() => null);
+      return rankTrailerVideos(j?.results, lang);
+    };
+    const fetchCineTrailers = async (): Promise<string[]> => {
+      if (!imdbId) return [];
+      const c = await cinemetaMeta(meta.type, imdbId).catch(() => null);
+      return c?.trailers || [];
+    };
+    void Promise.all([fetchTmdbEnVideos(), fetchCineTrailers()]).then(([tm, ci]) => {
+      if (!live) return;
+      setFallbackTrailers({ scope: inlineScope, keys: trailerKeys([...tm, ...ci]) });
+    });
+    return () => { live = false; };
+  }, [meta, spin, inlineLater, baseTrailerCount, inlineScope, fallbackTrailers.scope, tmdbKey, lang]);
+  const activeFallbackTrailers = fallbackTrailers.scope === inlineScope ? fallbackTrailers.keys : [];
+
   // Netflix-like: resting at the top of the page plays the trailer muted inside the picture
   const inlineRef = useRef<HTMLIFrameElement>(null);
   const [inlineKey, setInlineKey] = useState<string | null>(null);
   const inlineState = useBackgroundTrailer(inlineRef, inlineKey, { revealDelayMs: 2800 });
   const inlinePlaying = inlineState.playing && !inlineState.error;
-  const inlineLater = type === 'series' && !spin && activeSeason !== undefined && activeSeason > 1 && !!tmdbKey;
-  const inlineScope = `${id}|${spin?.id || ''}|${activeSeason ?? ''}`;
-  const inlineCandidates = spin ? [...(spin.trailers || []), ...(meta?.trailers || [])]
-    : inlineLater ? (seasonTrailers || []) : [...(seasonTrailers || []), ...(meta?.trailers || [])];
-  const firstInline = trailerKeys(inlineCandidates)[0] || null;
+  const resolvedTrailers = resolveDetailTrailerKeys({
+    spinTrailers: spin?.trailers,
+    metaTrailers: meta?.trailers,
+    seasonTrailers,
+    fallbackTrailers: activeFallbackTrailers,
+    isSpin: !!spin,
+    laterSeason: inlineLater,
+    failed: failedTrailers.includes(inlineScope),
+  });
+  const firstInline = resolvedTrailers[0] || null;
   useEffect(() => {
     setInlineKey(null);
     if (!isPhone || !firstInline || failedTrailers.includes(inlineScope)) return;
@@ -349,30 +407,25 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const castNames = sanitizePeopleNames(cur.cast?.length ? cur.cast : meta.cast, lang);
   const year = (!spin && (sInfo?.year || sMeta?.year)) || cur.year;
   const isAnime = !!meta.anime;
-  const trailerScope = `${id}|${spin?.id || ''}|${activeSeason ?? ''}`;
-  // a later season plays only its own videos: the show-level trailer is season 1's
-  const laterSeason = type === 'series' && !spin && activeSeason !== undefined && activeSeason > 1 && !!tmdbKey;
-  const hasTrailer = !failedTrailers.includes(trailerScope) && (spin
-    ? !!(spin.trailers?.length || meta.trailers?.length)
-    : laterSeason ? seasonTrailers === undefined || seasonTrailers.length > 0
-    : !!(seasonTrailers?.length || meta.trailers?.length));
+  const trailerScope = inlineScope;
+  const hasTrailer = resolvedTrailers.length > 0;
   const openTrailer = async () => {
     const show = (keys: string[]) => { if (keys.length) setTrailer([...new Set(keys)]); };
-    if (spin) {
-      show([...(spin.trailers || []), ...(meta.trailers || [])]);
+    if (resolvedTrailers.length) {
+      show(resolvedTrailers);
       return;
     }
-    if (type === 'series' && activeSeason !== undefined && tmdbKey) {
+    if (type === 'series' && !spin && activeSeason !== undefined && tmdbKey) {
       const vids = seasonTrailers !== undefined ? seasonTrailers : await getSeasonTrailers(meta, activeSeason, tmdbKey, lang);
       if (activeSeason > 1) {
         if (vids.length) show(vids);
         else toast(t('noTrailer'));
         return;
       }
-      show([...vids, ...(meta.trailers || [])]);
+      show([...vids, ...(meta.trailers || []), ...activeFallbackTrailers]);
       return;
     }
-    show(meta.trailers || []);
+    show([...(meta.trailers || []), ...activeFallbackTrailers]);
   };
   const pick = (videoId: string) => (s: StreamInfo) => {
     rememberPick(videoId, s);
@@ -398,7 +451,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   });
   const activePhoneTab = phoneTabIds.includes(phoneTab) ? phoneTab : phoneTabIds[0];
   const resumeProgress = getResumeProgress(type, target, history, spinHistory, !!spin);
-  const primaryTrailerKey = spin ? (spin.trailers?.[0] || meta.trailers?.[0]) : (seasonTrailers?.[0] || meta.trailers?.[0]);
+  const primaryTrailerKey = resolvedTrailers[0];
   const trailerStill = primaryTrailerKey ? `https://i.ytimg.com/vi/${primaryTrailerKey}/hqdefault.jpg` : undefined;
   const phoneMediaSrc = (!bgFromPoster && backdrop) ? backdrop : (trailerStill || backdrop || poster);
   const shareTitle = async () => {
@@ -793,26 +846,41 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     );
   }
 
+  const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
+  const backdropInner = backdrop ? (
+    isTv ? (
+      <div style={{ width: '100%', height: '100%' }}>
+        <Img
+          className={bgFromPoster ? 'from-poster' : undefined}
+          src={backdrop}
+          fallbacks={[cur.background !== backdrop ? cur.background : undefined]}
+          mediaType={type}
+          alt=""
+        />
+      </div>
+    ) : (
+      <motion.div
+        key={(bgFromPoster ? 's' : '') + backdrop}
+        style={{ width: '100%', height: '100%' }}
+        initial={bgFromPoster ? { opacity: 0 } : { scale: 1.06, opacity: 0 }}
+        animate={bgFromPoster ? { opacity: 1 } : { scale: 1, opacity: 1 }}
+        transition={bgFromPoster ? { duration: 0.6 } : { duration: 0.9, ease: [0.22, 1, 0.36, 1] }}
+      >
+        <Img
+          className={bgFromPoster ? 'from-poster' : undefined}
+          src={backdrop}
+          fallbacks={[cur.background !== backdrop ? cur.background : undefined]}
+          mediaType={type}
+          alt=""
+        />
+      </motion.div>
+    )
+  ) : null;
+
   return (
-    <motion.div className="detail" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.5 }}>
+    <motion.div className="detail" initial={isTv ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={isTv ? { duration: 0 } : { duration: 0.5 }}>
       <div className="detail-backdrop">
-        {backdrop ? (
-          <motion.div
-            key={(bgFromPoster ? 's' : '') + backdrop}
-            style={{ width: '100%', height: '100%' }}
-            initial={bgFromPoster ? { opacity: 0 } : { scale: 1.06, opacity: 0 }}
-            animate={bgFromPoster ? { opacity: 1 } : { scale: 1, opacity: 1 }}
-            transition={bgFromPoster ? { duration: 0.6 } : { duration: 0.9, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <Img
-              className={bgFromPoster ? 'from-poster' : undefined}
-              src={backdrop}
-              fallbacks={[cur.background !== backdrop ? cur.background : undefined]}
-              mediaType={type}
-              alt=""
-            />
-          </motion.div>
-        ) : null}
+        {backdropInner}
       </div>
       <div className="detail-body">
         <div className="detail-top">
@@ -846,30 +914,51 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               {type === 'movie' && <DownloadButton disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
               {upcoming ? (
                 // not released yet: no torrents exist, so say when it comes out instead of a play button that finds nothing
-                <button className="btn btn-primary" disabled title={upcoming}>
+                <button type="button" className="btn btn-primary" disabled title={upcoming}>
                   {lang === 'he' ? 'עוד לא יצא' : 'Not out yet'}<span className="detail-play-sub">{upcoming}</span>
                 </button>
               ) : (
-                <button className={`btn btn-primary ${gateBlocked ? 'quality-gate-muted' : ''}`} disabled={!target} onClick={() => target && navigate(watchHref(type, target.showId, target.videoId))}>
+                <button type="button" className={`btn btn-primary ${gateBlocked ? 'quality-gate-muted' : ''}`} disabled={!target} onClick={() => target && navigate(watchHref(type, target.showId, target.videoId))}>
                   <IconPlay />{gateBlocked ? t('qualityGateOnlyCam') : target?.label || t('play')}{target?.sub ? <span className="detail-play-sub">{target.sub}</span> : null}
                 </button>
               )}
-              {hasTrailer ? <button className="btn btn-glass" onClick={openTrailer}><IconFilm />{t('trailer')}</button> : null}
-              <motion.button whileTap={{ scale: 0.85 }} className={`btn btn-glass btn-round ${inList ? 'on' : ''}`} onClick={() => toggleMyList(meta)} title={inList ? t('inList') : t('addList')} aria-label={inList ? t('inList') : t('addList')}>
-                <AnimatePresence mode="wait" initial={false}>
-                  <motion.span key={String(inList)} initial={{ rotate: -90, opacity: 0 }} animate={{ rotate: 0, opacity: 1 }} exit={{ rotate: 90, opacity: 0 }} style={{ display: 'grid' }}>
-                    <IconBookmark fill={inList ? 'currentColor' : 'none'} />
-                  </motion.span>
-                </AnimatePresence>
-              </motion.button>
+              {hasTrailer ? <button type="button" className="btn btn-glass" onClick={openTrailer}><IconFilm />{t('trailer')}</button> : null}
+              {isTv ? (
+                <button type="button" className={`btn btn-glass btn-round ${inList ? 'on' : ''}`} onClick={() => toggleMyList(meta)} aria-pressed={inList} title={inList ? t('inList') : t('addList')} aria-label={inList ? t('inList') : t('addList')}>
+                  <IconBookmark fill={inList ? 'currentColor' : 'none'} />
+                </button>
+              ) : (
+                <motion.button type="button" whileTap={{ scale: 0.85 }} className={`btn btn-glass btn-round ${inList ? 'on' : ''}`} onClick={() => toggleMyList(meta)} aria-pressed={inList} title={inList ? t('inList') : t('addList')} aria-label={inList ? t('inList') : t('addList')}>
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.span key={String(inList)} initial={{ rotate: -90, opacity: 0 }} animate={{ rotate: 0, opacity: 1 }} exit={{ rotate: 90, opacity: 0 }} style={{ display: 'grid' }}>
+                      <IconBookmark fill={inList ? 'currentColor' : 'none'} />
+                    </motion.span>
+                  </AnimatePresence>
+                </motion.button>
+              )}
               <div className="rate-group">
-                <motion.button whileTap={{ scale: 0.8 }} className={`rate-btn ${myRating === -1 ? 'on' : ''}`} onClick={() => rate(meta, -1)} title={t('dislike')} aria-label={t('dislike')}><IconThumbDown /></motion.button>
-                <motion.button whileTap={{ scale: 0.8 }} className={`rate-btn ${myRating === 1 ? 'on' : ''}`} onClick={() => rate(meta, 1)} title={t('like')} aria-label={t('like')}><IconThumbUp /></motion.button>
-                <motion.button whileTap={{ scale: 0.8 }} className={`rate-btn love ${myRating === 2 ? 'on' : ''}`} onClick={() => rate(meta, 2)} title={t('love')} aria-label={t('love')}><IconLove /></motion.button>
+                {isTv ? (
+                  <>
+                    <button type="button" className={`rate-btn ${myRating === -1 ? 'on' : ''}`} onClick={() => rate(meta, -1)} title={t('dislike')} aria-label={t('dislike')}><IconThumbDown /></button>
+                    <button type="button" className={`rate-btn ${myRating === 1 ? 'on' : ''}`} onClick={() => rate(meta, 1)} title={t('like')} aria-label={t('like')}><IconThumbUp /></button>
+                    <button type="button" className={`rate-btn love ${myRating === 2 ? 'on' : ''}`} onClick={() => rate(meta, 2)} title={t('love')} aria-label={t('love')}><IconLove /></button>
+                  </>
+                ) : (
+                  <>
+                    <motion.button type="button" whileTap={{ scale: 0.8 }} className={`rate-btn ${myRating === -1 ? 'on' : ''}`} onClick={() => rate(meta, -1)} title={t('dislike')} aria-label={t('dislike')}><IconThumbDown /></motion.button>
+                    <motion.button type="button" whileTap={{ scale: 0.8 }} className={`rate-btn ${myRating === 1 ? 'on' : ''}`} onClick={() => rate(meta, 1)} title={t('like')} aria-label={t('like')}><IconThumbUp /></motion.button>
+                    <motion.button type="button" whileTap={{ scale: 0.8 }} className={`rate-btn love ${myRating === 2 ? 'on' : ''}`} onClick={() => rate(meta, 2)} title={t('love')} aria-label={t('love')}><IconLove /></motion.button>
+                  </>
+                )}
               </div>
               {type === 'movie' ? (
-                <motion.button whileTap={{ scale: 0.8 }} className={`btn btn-glass btn-round ${history?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}
-                  onClick={() => markWatched(meta, meta.imdbId || id, undefined, undefined, !history?.finished)}><IconEye seen={!!history?.finished} /></motion.button>
+                isTv ? (
+                  <button type="button" className={`btn btn-glass btn-round ${history?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}
+                    onClick={() => markWatched(meta, meta.imdbId || id, undefined, undefined, !history?.finished)}><IconEye seen={!!history?.finished} /></button>
+                ) : (
+                  <motion.button type="button" whileTap={{ scale: 0.8 }} className={`btn btn-glass btn-round ${history?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}
+                    onClick={() => markWatched(meta, meta.imdbId || id, undefined, undefined, !history?.finished)}><IconEye seen={!!history?.finished} /></motion.button>
+                )
               ) : null}
               {hasCollectionSection && fr ? <FilmSeries fr={fr} current={meta.imdbId || id} className="fs-inline" /> : null}
             </div>
@@ -1275,6 +1364,47 @@ function Episodes({
     );
   }
 
+  const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
+  const renderEpisodeRows = (list: Episode[]) => list.map((ep, i) => {
+    const p = history?.videos[ep.id];
+    const pct = p && p.duration ? p.position / p.duration : 0;
+    const future = ep.released && ep.released.slice(0, 10) > today;
+    const epImdb = spinMeta?.imdbId || meta.imdbId || (/^tt\d+$/.test(meta.id) ? meta.id : undefined);
+    const epThumb = ep.thumbnail || (epImdb && ep.season > 0 ? `https://episodes.metahub.space/${epImdb}/${ep.season}/${ep.episode}/w780.jpg` : undefined);
+    const inner = (
+      <>
+        <div className="ep-num">{spinTab && (spinMeta?.seasons || []).filter((x) => x > 0).length > 1 ? `${ep.season}·${ep.episode}` : ep.episode}</div>
+        <button className="ep-thumb" onClick={() => onPlay(ep, spinTab?.imdb)} aria-label={ep.title || `${t('episode')} ${ep.episode}`}>
+          <Img
+            src={epThumb || seasonBackdrop || meta.background}
+            fallbacks={[seasonBackdrop, meta.background, meta.poster]}
+            mediaType="series"
+            alt=""
+            loading="lazy"
+          />
+          {!isTv ? <span className="wcard-play"><IconPlay /></span> : null}
+          {pct > 0.02 && !p?.finished ? <div className="card-progress"><span style={{ width: `${pct * 100}%` }} /></div> : null}
+        </button>
+        <div className="ep-side" style={{ minWidth: 0 }}>
+          <div className="ep-title" dir="auto">{(ep.title && !hasCjk(ep.title) ? ep.title : cleanCjkText(ep.title, lang)) || `${t('episode')} ${ep.episode}`}</div>
+          {ep.overview && !hasCjk(ep.overview) ? <div className="ep-over" dir="auto">{ep.overview}</div> : null}
+        </div>
+        <DownloadButton compact disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }} className="hide-sm">
+          {ep.released ? <span className="ep-date">{new Date(ep.released).toLocaleDateString(lang === 'he' ? 'he-IL' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' })}</span> : null}
+          <button className={`ep-watched ${p?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}
+            onClick={() => markWatched(meta, ep.id, ep.season, ep.episode, !p?.finished)}><IconCheck /></button>
+        </div>
+      </>
+    );
+    if (isTv) return <div key={ep.id} className="ep" style={{ opacity: future ? 0.5 : 1 }}>{inner}</div>;
+    return (
+      <motion.div key={ep.id} className="ep" style={{ opacity: future ? 0.5 : 1 }} initial={{ opacity: 0, y: 10 }} animate={{ opacity: future ? 0.5 : 1, y: 0 }} transition={{ delay: Math.min(i, 10) * 0.03 }}>
+        {inner}
+      </motion.div>
+    );
+  });
+
   return (
     <div className="section" ref={sectionRef}>
       <h2 className="section-title">
@@ -1286,7 +1416,18 @@ function Episodes({
         <div className="spinoff-list">
           <SpinoffCard sp={extraSpinTab} resolved={resolvedSpinoffs[extraSpinTab.key]} />
         </div>
-      ) : !eps ? <Spinner /> : (
+      ) : !eps ? <Spinner /> : isTv ? (
+        <div key={spinTab ? spinTab.imdb : season} className="episodes">
+          {spinTab ? (
+            <div className="spin-head-link">
+              <a className="btn btn-glass btn-sm" href={'#' + titleHref(spinTab.type, spinTab.imdb)}>
+                <IconTv /><span dir="auto">{fItemName(spinTab, lang)}</span>
+              </a>
+            </div>
+          ) : null}
+          {renderEpisodeRows(eps)}
+        </div>
+      ) : (
         <AnimatePresence mode="wait">
           <motion.div key={spinTab ? spinTab.imdb : season} className="episodes" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.3 }}>
             {spinTab ? (
@@ -1296,39 +1437,7 @@ function Episodes({
                 </a>
               </div>
             ) : null}
-            {eps.map((ep, i) => {
-              const p = history?.videos[ep.id];
-              const pct = p && p.duration ? p.position / p.duration : 0;
-              const future = ep.released && ep.released.slice(0, 10) > today;
-              const epImdb = spinMeta?.imdbId || meta.imdbId || (/^tt\d+$/.test(meta.id) ? meta.id : undefined);
-              const epThumb = ep.thumbnail || (epImdb && ep.season > 0 ? `https://episodes.metahub.space/${epImdb}/${ep.season}/${ep.episode}/w780.jpg` : undefined);
-              return (
-                <motion.div key={ep.id} className="ep" style={{ opacity: future ? 0.5 : 1 }} initial={{ opacity: 0, y: 10 }} animate={{ opacity: future ? 0.5 : 1, y: 0 }} transition={{ delay: Math.min(i, 10) * 0.03 }}>
-                  <div className="ep-num">{spinTab && (spinMeta?.seasons || []).filter((x) => x > 0).length > 1 ? `${ep.season}·${ep.episode}` : ep.episode}</div>
-                  <button className="ep-thumb" onClick={() => onPlay(ep, spinTab?.imdb)} aria-label={ep.title}>
-                    <Img
-                      src={epThumb || seasonBackdrop || meta.background}
-                      fallbacks={[seasonBackdrop, meta.background, meta.poster]}
-                      mediaType="series"
-                      alt=""
-                      loading="lazy"
-                    />
-                    <span className="wcard-play"><IconPlay /></span>
-                    {pct > 0.02 && !p?.finished ? <div className="card-progress"><span style={{ width: `${pct * 100}%` }} /></div> : null}
-                  </button>
-                  <div className="ep-side" style={{ minWidth: 0 }}>
-                    <div className="ep-title" dir="auto">{(ep.title && !hasCjk(ep.title) ? ep.title : cleanCjkText(ep.title, lang)) || `${t('episode')} ${ep.episode}`}</div>
-                    {ep.overview && !hasCjk(ep.overview) ? <div className="ep-over" dir="auto">{ep.overview}</div> : null}
-                  </div>
-                  <DownloadButton compact disabled={!!future} request={{ type: 'series', id: spinMeta?.id || meta.id, videoId: ep.id, title: (spinMeta?.name || meta.name) + ' - ' + ep.season + 'x' + ep.episode, poster: spinMeta?.poster || meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }} className="hide-sm">
-                    {ep.released ? <span className="ep-date">{new Date(ep.released).toLocaleDateString(lang === 'he' ? 'he-IL' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' })}</span> : null}
-                    <button className={`ep-watched ${p?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}
-                      onClick={() => markWatched(meta, ep.id, ep.season, ep.episode, !p?.finished)}><IconCheck /></button>
-                  </div>
-                </motion.div>
-              );
-            })}
+            {renderEpisodeRows(eps)}
           </motion.div>
         </AnimatePresence>
       )}
@@ -1380,25 +1489,47 @@ function FilmSeries({ fr, current, className }: { fr: Franchise; current: string
   const t = useT();
   const lang = useLang();
   const [open, setOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const popRef = useRef<HTMLDivElement | null>(null);
   const i = fr.collection.findIndex((f) => f.imdb === current);
   useEffect(() => {
     if (!open) return;
+    const raf = requestAnimationFrame(() => {
+      if (document.documentElement.classList.contains('tv')) {
+        popRef.current?.querySelector<HTMLElement>('a[href]')?.focus({ preventScroll: true });
+      }
+    });
+    const closeAndFocus = () => {
+      setOpen(false);
+      btnRef.current?.focus({ preventScroll: true });
+    };
     const close = (e: Event) => { if (!(e.target as HTMLElement).closest?.('.film-series')) setOpen(false); };
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack') {
+        e.preventDefault(); e.stopPropagation(); closeAndFocus();
+      }
+    };
+    const onBack = (e: Event) => { if (e.defaultPrevented) return; e.preventDefault(); closeAndFocus(); };
     document.addEventListener('pointerdown', close);
-    document.addEventListener('keydown', key);
-    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', key); };
+    document.addEventListener('keydown', key, true);
+    window.addEventListener('ac-back', onBack);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', key, true);
+      window.removeEventListener('ac-back', onBack);
+    };
   }, [open]);
   return (
     <div className={`film-series ${className}`}>
-      <button className={`fs-btn ${open ? 'on' : ''}`} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+      <button ref={btnRef} type="button" className={`fs-btn ${open ? 'on' : ''}`} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <IconStack />
         <span>{t('inTheSeries')}</span>
         <b>{i >= 0 ? `${i + 1}/${fr.collection.length}` : fr.collection.length}</b>
       </button>
       <AnimatePresence>
         {open && (
-          <motion.div className="fs-pop" initial={{ opacity: 0, y: 8, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 6, scale: 0.98 }} transition={{ duration: 0.18 }}>
+          <motion.div ref={popRef} className="fs-pop" initial={{ opacity: 0, y: 8, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 6, scale: 0.98 }} transition={{ duration: 0.18 }}>
             {fr.collection.map((f) => {
               const here = f.imdb === current;
               const next = fr.next?.imdb === f.imdb;

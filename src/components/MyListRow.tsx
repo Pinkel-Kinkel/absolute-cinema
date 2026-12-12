@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import type { HistoryEntry, Item } from '../types';
 import { titleHref, watchHref } from '../router';
@@ -16,7 +16,7 @@ import './mylistRow.css';
 
 const MAX_ROW_ITEMS = 30;
 
-function MyListCard({
+const MyListCard = memo(function MyListCard({
   item,
   localizedName,
   history,
@@ -27,6 +27,7 @@ function MyListCard({
   history: Record<string, HistoryEntry>;
   index: number;
 }) {
+  const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
   const t = useT();
   const lang = useLang();
   const tmdbKey = useStore((s) => s.settings.tmdbKey);
@@ -106,6 +107,55 @@ function MyListCard({
     return vid ? watchHref('series', item.id, vid) : `${titleHref('series', item.id)}?play=1`;
   }, [hasNewEp, epStatus.nextEpisode, item, data?.imdbId]);
 
+  const content = (
+    <div className="mlcard-frame" ref={frameRef}>
+      <a
+        href={'#' + titleHref(item.type, item.id)}
+        className="mlcard-link"
+        aria-label={shownName}
+        onFocus={isTv ? () => window.dispatchEvent(new CustomEvent('tv-focus-item', { detail: enrichedItem })) : undefined}
+      >
+        <Img
+          className={`mlcard-bg${isPosterOnly ? ' is-poster' : ''}`}
+          src={primaryBg}
+          fallbacks={fallbackBgs}
+          mediaType={item.type}
+          alt=""
+          loading="lazy"
+          fallback={<div className="mlcard-fallback-bg" />}
+        />
+        <div className={`mlcard-shade${hasNewEp ? ' has-badge' : ''}`} />
+        <div className={`mlcard-brand${hasNewEp ? ' lifted' : ''}`}>
+          {logoUrl ? (
+            <img
+              className="mlcard-logo"
+              src={logoUrl}
+              alt={shownName}
+              loading="lazy"
+              onError={() => setFailedLogos((m) => (m[logoUrl] ? m : { ...m, [logoUrl]: true }))}
+            />
+          ) : (
+            <span className="mlcard-title" dir="auto">{shownName}</span>
+          )}
+        </div>
+      </a>
+      {hasNewEp ? (
+        <a
+          href={'#' + watchTargetHref}
+          className="mlcard-ep-pill"
+          data-tv-skip={isTv ? '1' : undefined}
+          tabIndex={isTv ? -1 : undefined}
+          aria-label={`${t('newEpisode')} · ${t('watchNow')} · ${shownName}`}
+        >
+          <span className="mlcard-ep-new">{t('newEpisode')}</span>
+          <span className="mlcard-ep-watch">{t('watchNow')}</span>
+        </a>
+      ) : null}
+    </div>
+  );
+
+  if (isTv) return <div className="mlcard">{content}</div>;
+
   return (
     <motion.div
       className="mlcard"
@@ -113,50 +163,10 @@ function MyListCard({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.42, delay: Math.min(index, 8) * 0.035, ease: [0.22, 1, 0.36, 1] }}
     >
-      <div className="mlcard-frame" ref={frameRef}>
-        <a
-          href={'#' + titleHref(item.type, item.id)}
-          className="mlcard-link"
-          aria-label={shownName}
-        >
-          <Img
-            className={`mlcard-bg${isPosterOnly ? ' is-poster' : ''}`}
-            src={primaryBg}
-            fallbacks={fallbackBgs}
-            mediaType={item.type}
-            alt=""
-            loading="lazy"
-            fallback={<div className="mlcard-fallback-bg" />}
-          />
-          <div className={`mlcard-shade${hasNewEp ? ' has-badge' : ''}`} />
-          <div className={`mlcard-brand${hasNewEp ? ' lifted' : ''}`}>
-            {logoUrl ? (
-              <img
-                className="mlcard-logo"
-                src={logoUrl}
-                alt={shownName}
-                loading="lazy"
-                onError={() => setFailedLogos((m) => (m[logoUrl] ? m : { ...m, [logoUrl]: true }))}
-              />
-            ) : (
-              <span className="mlcard-title" dir="auto">{shownName}</span>
-            )}
-          </div>
-        </a>
-        {hasNewEp ? (
-          <a
-            href={'#' + watchTargetHref}
-            className="mlcard-ep-pill"
-            aria-label={`${t('newEpisode')} · ${t('watchNow')} · ${shownName}`}
-          >
-            <span className="mlcard-ep-new">{t('newEpisode')}</span>
-            <span className="mlcard-ep-watch">{t('watchNow')}</span>
-          </a>
-        ) : null}
-      </div>
+      {content}
     </motion.div>
   );
-}
+});
 
 /** Home page My List row: landscape 16:9 logo cards, newest-added first, with new-episode badges. */
 export function MyListRow() {
@@ -187,22 +197,32 @@ export function MyListRow() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listKey, lang]);
 
+  const prevLang = useRef(lang);
+  const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
   const updateEdges = () => {
+    if (isTv) return;
     const el = track.current;
     if (!el) return;
     const max = el.scrollWidth - el.clientWidth;
     const pos = Math.abs(el.scrollLeft);
-    setEdges({ start: pos < 8, end: max <= 8 || pos > max - 8 });
+    const start = pos < 8;
+    const end = max <= 8 || pos > max - 8;
+    setEdges((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
   };
 
   useEffect(() => {
-    updateEdges();
+    if (isTv) return;
     const el = track.current;
+    if (prevLang.current !== lang) {
+      prevLang.current = lang;
+      if (el) el.scrollLeft = 0;
+    }
+    updateEdges();
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(updateEdges);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [list.length]);
+  }, [list.length, isTv, lang]);
 
   const scroll = (dir: 1 | -1) => {
     const el = track.current;
@@ -218,7 +238,12 @@ export function MyListRow() {
     <section className="row mylist-row" aria-label={t('myList')}>
       <div className="row-head">
         <h2 className="row-title">
-          <a href="#/list" className="mylist-row-link">
+          <a
+            href="#/list"
+            className="mylist-row-link"
+            data-tv-skip={isTv ? '1' : undefined}
+            tabIndex={isTv ? -1 : undefined}
+          >
             <span>{t('myList')}</span>
             <span className="mylist-row-chev" aria-hidden="true">
               {rtl ? <IconBack /> : <IconFwd />}
@@ -226,17 +251,19 @@ export function MyListRow() {
           </a>
         </h2>
       </div>
-      <button
-        type="button"
-        className="row-arrow start"
-        hidden={edges.start}
-        tabIndex={-1}
-        onClick={() => scroll(-1)}
-        aria-label="previous"
-      >
-        {rtl ? <IconFwd /> : <IconBack />}
-      </button>
-      <div className="row-track" ref={track} onScroll={updateEdges}>
+      {!isTv ? (
+        <button
+          type="button"
+          className="row-arrow start"
+          hidden={edges.start}
+          tabIndex={-1}
+          onClick={() => scroll(-1)}
+          aria-label="previous"
+        >
+          {rtl ? <IconFwd /> : <IconBack />}
+        </button>
+      ) : null}
+      <div className="row-track" ref={track} onScroll={isTv ? undefined : updateEdges}>
         {list.map((it, i) => (
           <MyListCard
             key={it.id}
@@ -247,16 +274,18 @@ export function MyListRow() {
           />
         ))}
       </div>
-      <button
-        type="button"
-        className="row-arrow end"
-        hidden={edges.end}
-        tabIndex={-1}
-        onClick={() => scroll(1)}
-        aria-label="next"
-      >
-        {rtl ? <IconBack /> : <IconFwd />}
-      </button>
+      {!isTv ? (
+        <button
+          type="button"
+          className="row-arrow end"
+          hidden={edges.end}
+          tabIndex={-1}
+          onClick={() => scroll(1)}
+          aria-label="next"
+        >
+          {rtl ? <IconBack /> : <IconFwd />}
+        </button>
+      ) : null}
     </section>
   );
 }

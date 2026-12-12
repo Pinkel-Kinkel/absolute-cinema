@@ -1,24 +1,33 @@
 import { useState } from 'react';
-import { activeProfile, switchProfile, updateProfile, useStore } from '../../store';
-import { isValidEmail, normEmail, setProfileEmail } from '../../api/family';
-import { useAccount } from '../../api/firebase';
-import { toast } from '../../components/ui';
-import type { ProfileMeta } from '../../types';
+import { AnimatePresence } from 'framer-motion';
+import {
+  removeDeviceProfile,
+  switchDeviceProfile,
+  useDeviceProfiles,
+} from '../../api/firebase';
+import { primaryProfileId } from '../../api/accountSyncCore';
+import { getState, removeProfile, switchProfile, useStore } from '../../store';
 import { useT } from '../../i18n';
 import { navigate } from '../../router';
 import {
+  AddProfileDialog,
   Avatar,
   getAskProfileEveryLaunch,
   setAskProfileEveryLaunch,
+  useActiveProfileDisplay,
+  useUnifiedProfileTiles,
+  type UnifiedProfileTile,
 } from '../../components/Profiles';
-import { IconCheck } from '../../components/Icons';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { IconCheck, IconPlus, IconTrash } from '../../components/Icons';
+import { toast } from '../../components/ui';
 import { SettingsCard, SettingsRow, SettingsSwitchRow } from './controls';
 
 export function ProfilesGroup() {
   const t = useT();
-  const profiles = useStore((x) => x.profiles);
-  const activeId = useStore((x) => x.activeProfile);
-  const me = activeProfile();
+  const activeDisplay = useActiveProfileDisplay();
+  const tiles = useUnifiedProfileTiles();
+  const deviceProfiles = useDeviceProfiles();
   const stats = {
     titles: useStore((x) => Object.keys(x.history).length),
     views: useStore((x) => x.watchLog.length),
@@ -26,19 +35,80 @@ export function ProfilesGroup() {
     likes: useStore((x) => Object.values(x.ratings).filter((v) => v > 0).length),
   };
   const [askEveryLaunch, setAskEveryLaunch] = useState<boolean>(getAskProfileEveryLaunch);
+  const [addOpen, setAddOpen] = useState(false);
+  const [switchingKey, setSwitchingKey] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<UnifiedProfileTile | null>(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
 
   const onToggleAsk = (next: boolean) => {
     setAskEveryLaunch(next);
     setAskProfileEveryLaunch(next);
   };
 
+  const handleSelect = async (tile: UnifiedProfileTile) => {
+    if (tile.isActive || switchingKey) return;
+    setSwitchingKey(tile.key);
+    try {
+      if (tile.kind === 'google') {
+        await switchDeviceProfile(tile.slotId);
+        const s = getState();
+        const pId = primaryProfileId(s);
+        if (s.activeProfile !== pId && s.profiles.some((p) => p.id === pId)) {
+          switchProfile(pId);
+        }
+      } else {
+        if (tile.slotId) await switchDeviceProfile(tile.slotId);
+        switchProfile(tile.subId);
+      }
+    } finally {
+      setSwitchingKey(null);
+    }
+  };
+
+  const handleConfirmRemove = async () => {
+    if (!confirmRemove || removeBusy) return;
+    setRemoveBusy(true);
+    try {
+      if (confirmRemove.kind === 'google') {
+        await removeDeviceProfile(confirmRemove.slotId);
+      } else {
+        if (confirmRemove.slotId) await switchDeviceProfile(confirmRemove.slotId);
+        const s = getState();
+        const pId = primaryProfileId(s);
+        if (s.activeProfile === confirmRemove.subId) {
+          const fallbackId = pId !== confirmRemove.subId ? pId : s.profiles.find((p) => p.id !== confirmRemove.subId)?.id;
+          if (fallbackId) switchProfile(fallbackId);
+        }
+        removeProfile(confirmRemove.subId);
+      }
+      toast(t('profileRemovedToast'));
+      setConfirmRemove(null);
+    } catch {
+      toast(t('error'));
+    } finally {
+      setRemoveBusy(false);
+    }
+  };
+
+  const hasLegacy = tiles.some((x) => x.kind === 'legacy');
+  const canAddMore = deviceProfiles.profiles.length < 6;
+
   return (
     <>
       <SettingsCard title={t('cardActiveProfile')} className="set-card-padded">
         <div className="set-profile-hero">
-          <Avatar profile={me} size={68} />
+          <Avatar
+            profile={{ name: activeDisplay.name || '?', color: activeDisplay.color, photo: activeDisplay.photo }}
+            size={68}
+          />
           <div className="set-profile-meta">
-            <div className="set-profile-name">{me.name}</div>
+            <div className="set-profile-name" dir="auto">{activeDisplay.name || t('statusSignedOut')}</div>
+            {activeDisplay.email && activeDisplay.email !== activeDisplay.name ? (
+              <div className="set-profile-email" dir="ltr">{activeDisplay.email}</div>
+            ) : null}
+            {activeDisplay.isLegacySub ? (
+              <span className="set-legacy-pill">{t('legacyLocalProfileBadge')}</span>
+            ) : null}
             <div className="set-profile-stats">
               <span><b>{stats.titles}</b> {t('statTitles')}</span>
               <span><b>{stats.views}</b> {t('statViews')}</span>
@@ -49,30 +119,52 @@ export function ProfilesGroup() {
         </div>
       </SettingsCard>
 
-      <FamilyCard />
-
-      <SettingsCard title={t('cardSwitchProfile')}>
-        {profiles.length > 1 ? (
+      <SettingsCard
+        title={t('cardSwitchProfile')}
+        description={hasLegacy ? t('legacyLocalProfileHint') : undefined}
+      >
+        {tiles.length > 0 ? (
           <div className="set-profiles-list">
-            {profiles.map((p) => {
-              const isCurrent = p.id === activeId;
+            {tiles.map((tile) => {
+              const deletable = tile.kind === 'google' || !tile.isPrimarySignedOut;
               return (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`set-profile-pick${isCurrent ? ' active' : ''}`}
-                  onClick={() => { if (!isCurrent) switchProfile(p.id); }}
-                  aria-current={isCurrent ? 'true' : undefined}
-                >
-                  <Avatar profile={p} size={36} radius={9} />
-                  <span className="set-profile-pick-name">{p.name}</span>
-                  {isCurrent ? (
-                    <span className="set-status-pill ok">
-                      <IconCheck width={13} height={13} />
-                      {t('profileActive')}
+                <div key={tile.key} className={`set-profile-row${tile.isActive ? ' active' : ''}`}>
+                  <button
+                    type="button"
+                    className={`set-profile-pick${tile.isActive ? ' active' : ''}`}
+                    disabled={Boolean(switchingKey)}
+                    onClick={() => { void handleSelect(tile); }}
+                    aria-current={tile.isActive ? 'true' : undefined}
+                  >
+                    <Avatar profile={{ name: tile.name, color: tile.color, photo: tile.photo }} size={36} radius={9} />
+                    <span className="set-profile-pick-meta">
+                      <span className="set-profile-pick-name" dir="auto">{tile.name}</span>
+                      {tile.kind === 'google' && tile.email && tile.email !== tile.name ? (
+                        <span className="set-profile-pick-sub" dir="ltr">{tile.email}</span>
+                      ) : null}
+                      {tile.kind === 'legacy' ? (
+                        <span className="set-legacy-pill">{t('legacyLocalProfileBadge')}</span>
+                      ) : null}
                     </span>
+                    {tile.isActive ? (
+                      <span className="set-status-pill ok">
+                        <IconCheck width={13} height={13} />
+                        {t('profileActive')}
+                      </span>
+                    ) : null}
+                  </button>
+                  {deletable ? (
+                    <button
+                      type="button"
+                      className="btn btn-glass btn-sm set-profile-del"
+                      onClick={() => setConfirmRemove(tile)}
+                      aria-label={`${tile.kind === 'google' ? t('removeProfileFromDevice') : t('deleteProfile')}: ${tile.name}`}
+                      title={tile.kind === 'google' ? t('removeProfileFromDevice') : t('deleteProfile')}
+                    >
+                      <IconTrash width={15} height={15} />
+                    </button>
                   ) : null}
-                </button>
+                </div>
               );
             })}
           </div>
@@ -80,9 +172,19 @@ export function ProfilesGroup() {
 
         <SettingsRow
           title={t('profiles')}
-          description={`${profiles.length} · ${t('profilesHint')}`}
+          description={`${tiles.length} · ${t('profilesHint')}`}
           control={(
             <div className="set-actions">
+              {canAddMore ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => setAddOpen(true)}
+                >
+                  <IconPlus width={15} height={15} />
+                  {t('addProfile')}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="btn btn-glass btn-sm"
@@ -90,7 +192,7 @@ export function ProfilesGroup() {
               >
                 {t('manageProfiles')}
               </button>
-              {profiles.length > 1 ? (
+              {tiles.length > 1 ? (
                 <button
                   type="button"
                   className="btn btn-glass btn-sm"
@@ -110,58 +212,32 @@ export function ProfilesGroup() {
           onChange={onToggleAsk}
         />
       </SettingsCard>
+
+      <AnimatePresence>
+        {addOpen ? (
+          <AddProfileDialog
+            key="add-prof-set"
+            open={addOpen}
+            onClose={() => setAddOpen(false)}
+          />
+        ) : null}
+        {confirmRemove ? (
+          <ConfirmDialog
+            key="rm-prof-set"
+            open={Boolean(confirmRemove)}
+            title={confirmRemove.name}
+            message={
+              confirmRemove.kind === 'google'
+                ? t('removeProfileFromDeviceConfirm')
+                : t('deleteProfileConfirm')
+            }
+            confirmLabel={confirmRemove.kind === 'google' ? t('removeProfileFromDevice') : t('deleteProfile')}
+            busy={removeBusy}
+            onConfirm={() => void handleConfirmRemove()}
+            onCancel={() => setConfirmRemove(null)}
+          />
+        ) : null}
+      </AnimatePresence>
     </>
-  );
-}
-
-/**
- * Family: each profile can have its own Gmail. Signing in with it opens that profile inside this
- * account: own history and list, shared keys (Real-Debrid, Gemini), add-ons and settings.
- */
-function FamilyCard() {
-  const t = useT();
-  const profiles = useStore((s) => s.profiles);
-  const account = useAccount();
-  const isOwner = account.status === 'signedIn' && !!account.accountUid && account.accountUid === account.authUid;
-  if (!isOwner) return null;
-  return (
-    <SettingsCard title={t('familyTitle')} description={t('familyCardHint')}>
-      <div className="set-family-list">
-        {profiles.map((p) => <FamilyRow key={p.id} profile={p} ownerUid={account.accountUid!} ownerEmail={account.profile?.email || ''} />)}
-      </div>
-    </SettingsCard>
-  );
-}
-
-function FamilyRow({ profile, ownerUid, ownerEmail }: { profile: ProfileMeta; ownerUid: string; ownerEmail: string }) {
-  const t = useT();
-  const [email, setEmail] = useState(profile.email || '');
-  const [busy, setBusy] = useState(false);
-  const mail = email.trim() ? normEmail(email) : '';
-  const changed = mail !== (profile.email || '');
-  const valid = !mail || (isValidEmail(mail) && mail !== normEmail(ownerEmail));
-  const save = async () => {
-    if (!changed || !valid) return;
-    setBusy(true);
-    try {
-      await setProfileEmail(ownerUid, profile.id, profile.name, profile.email, mail);
-      updateProfile(profile.id, { email: mail || undefined });
-      toast(mail ? t('familyInviteSaved') : t('familyInviteRemoved'));
-    } catch {
-      toast(t('familyInviteFailed'));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="set-family-row">
-      <Avatar profile={profile} size={32} radius={8} />
-      <span className="set-family-name">{profile.name}</span>
-      <input className="input" type="email" dir="ltr" placeholder={t('familyEmailPlaceholder')} value={email}
-        onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void save()} />
-      <button type="button" className="btn btn-glass btn-sm" disabled={!changed || !valid || busy} onClick={() => void save()}>
-        {mail || !profile.email ? t('save') : t('remove')}
-      </button>
-    </div>
   );
 }

@@ -3,11 +3,12 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { getStreams, type StreamResult } from '../api/addons';
 import { rankStreams } from '../lib/streams';
 import { useStore } from '../store';
-import { useT } from '../i18n';
-import type { Kind, StreamInfo } from '../types';
+import { useLang, useT } from '../i18n';
+import type { Kind, Lang, StreamInfo } from '../types';
 import { IconAlert, IconPuzzle, IconX } from './Icons';
 import { Spinner } from './ui';
 import { navigate } from '../router';
+import { isFocusableControl, restoreTvFocus } from '../lib/tvnav';
 
 export function audioTags(s: StreamInfo, t: ReturnType<typeof useT>, anime: boolean) {
   const tags: { text: string; cls?: string }[] = [];
@@ -36,6 +37,7 @@ export function useStreams(type: Kind, videoId: string | null, ctx: { originalLa
 
 export function NoSources({ res }: { res: StreamResult }) {
   const t = useT();
+  const lang = useLang();
   if (!res.streamAddons) {
     return (
       <div className="empty">
@@ -59,6 +61,7 @@ export function SourcesSheet({ open, onClose, type, videoId, title, anime, origi
   onPick: (s: StreamInfo) => void;
 }) {
   const t = useT();
+  const lang = useLang();
   const animeAudio = useStore((s) => (seriesId && s.seriesPrefs[seriesId]?.audio) || s.settings.animeAudio);
   const res = useStreams(type, open ? videoId : null, { originalLang, anime });
   const [q, setQ] = useState<number | 'all'>('all');
@@ -69,6 +72,33 @@ export function SourcesSheet({ open, onClose, type, videoId, title, anime, origi
   const shown = playable.filter((s) => (q === 'all' || s.quality === q) && (audio === 'all' || s.audioLangs.includes(audio)));
   const hiddenTorrents = (res?.streams || []).filter((s) => !s.url).length;
 
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.activeElement as HTMLElement | null;
+    const raf = requestAnimationFrame(() => {
+      const first = document.querySelector<HTMLElement>('.sheet .source, .sheet .filters button, .sheet .icon-btn');
+      first?.focus({ preventScroll: true });
+    });
+    const onBack = (e: Event) => { if (e.defaultPrevented) return; e.preventDefault(); onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack') {
+        e.preventDefault(); e.stopPropagation(); onClose();
+      }
+    };
+    window.addEventListener('ac-back', onBack);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('ac-back', onBack);
+      window.removeEventListener('keydown', onKey, true);
+      if (prev && document.contains(prev) && isFocusableControl(prev)) {
+        prev.focus({ preventScroll: true });
+      } else {
+        restoreTvFocus(null, { immediate: true });
+      }
+    };
+  }, [open, onClose]);
+
   return (
     <AnimatePresence>
       {open && (
@@ -76,9 +106,9 @@ export function SourcesSheet({ open, onClose, type, videoId, title, anime, origi
           <motion.div className="scrim" onClick={onClose} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
           <motion.aside
             className="sheet"
-            initial={{ x: sheetFrom(), opacity: 0.5 }}
+            initial={{ x: sheetFrom(lang), opacity: 0.5 }}
             animate={{ x: 0, opacity: 1 }}
-            exit={{ x: sheetFrom(), opacity: 0 }}
+            exit={{ x: sheetFrom(lang), opacity: 0 }}
             transition={{ type: 'spring', stiffness: 380, damping: 40 }}
           >
             <div className="sheet-head">
@@ -142,7 +172,7 @@ export function SourcesSheet({ open, onClose, type, videoId, title, anime, origi
   );
 }
 
-export const sheetFrom = () => (document.documentElement.dir === 'rtl' ? '-100%' : '100%');
+export const sheetFrom = (lang?: Lang) => ((lang ? lang === 'he' : document.documentElement.dir === 'rtl') ? '-100%' : '100%');
 
 export function rememberPick(videoId: string, s: StreamInfo) {
   try { sessionStorage.setItem('ac-pick', JSON.stringify({ videoId, s })); } catch { /* ignore */ }

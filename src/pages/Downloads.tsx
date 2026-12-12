@@ -87,7 +87,7 @@ export function Downloads() {
       {playback && <div className="dl-player">
         <button className="btn btn-glass btn-sm" onClick={() => setPlayback(null)}>{t('back')}</button>
         <h2 dir="auto">{playback.name}</h2>
-        <video key={playback.url} src={playback.url} controls autoPlay playsInline crossOrigin="anonymous" onError={() => setError(true)}>
+        <video key={playback.url} src={playback.url} poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" controls autoPlay playsInline crossOrigin="anonymous" onError={() => setError(true)}>
           {playback.tracks.map((track, i) => <track key={track.lang} kind="subtitles" src={track.url} srcLang={track.lang === 'heb' ? 'he' : 'en'} label={track.lang === 'heb' ? t('hebrew') : t('english')} default={i === 0} />)}
         </video>
       </div>}

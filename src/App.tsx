@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react';
 import { toast } from './components/ui';
 import { NativeUpdateBanner } from './components/NativeUpdate';
 import { MotionConfig } from 'framer-motion';
@@ -8,6 +8,7 @@ import {
   isProfileChosenThisSession,
   ProfilePicker,
   shouldShowProfileGate,
+  useTotalProfileCount,
 } from './components/Profiles';
 import { useT } from './i18n';
 import { navigate, parseRoute, useRoute, watchHref } from './router';
@@ -42,16 +43,21 @@ export function App({ introActive = false }: { introActive?: boolean }) {
   const lang = useStore((s) => s.settings.lang);
   // TVs: no motion animations at all (their CPUs drop to a few frames a second on them)
   const reduce = useStore((s) => s.settings.reduceMotion) || document.documentElement.classList.contains('tv');
-  const profileCount = useStore((s) => s.profiles.length);
+  const profileCount = useTotalProfileCount();
   const [picked, setPicked] = useState(isProfileChosenThisSession);
   const [askEveryLaunch] = useState(getAskProfileEveryLaunch);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'he' ? 'rtl' : 'ltr';
   }, [lang]);
 
-  useEffect(() => { const id = setTimeout(warmSearchIndex, 5000); return () => clearTimeout(id); }, [lang]);
+  // Skip eager 44-request search-index crawl on TV (it blocks the slow ARM CPU & eMMC storage during browsing)
+  useEffect(() => {
+    if (document.documentElement.classList.contains('tv')) return;
+    const id = setTimeout(warmSearchIndex, 5000);
+    return () => clearTimeout(id);
+  }, [lang]);
   // the player's code is fetched quietly once the home screen is up, so opening a film stays instant
   useEffect(() => { const id = setTimeout(() => { void import('./pages/Player'); }, 6000); return () => clearTimeout(id); }, []);
   // Real-Debrid refusing every torrent (error 35): say so once, playback carries on with the app's engine
@@ -59,6 +65,12 @@ export function App({ introActive = false }: { introActive?: boolean }) {
     const on = () => toast(t('rdBlocked'), undefined, 9000);
     window.addEventListener('rd-blocked', on);
     return () => window.removeEventListener('rd-blocked', on);
+  }, [t]);
+  // TV home double-Back exit confirmation so a stray Back press never leaves the app silently
+  useEffect(() => {
+    const on = () => toast(t('pressBackAgainToExit'), undefined, 2500);
+    window.addEventListener('tv-exit-prompt', on);
+    return () => window.removeEventListener('tv-exit-prompt', on);
   }, [t]);
 
   // a magnet link pasted, or a .torrent file dropped, anywhere in the app plays it
@@ -119,7 +131,7 @@ export function App({ introActive = false }: { introActive?: boolean }) {
   if (head === 'profiles') {
     return (
       <MotionConfig reducedMotion={reduce ? 'always' : 'user'}>
-        <ProfilePicker startManaging={query.get('manage') === '1'} autoFocus={!introActive} onDone={() => { setPicked(true); navigate('/', true); }} />
+        <ProfilePicker startManaging={query.get('manage') === '1'} startAdding={query.get('add') === '1'} autoFocus={!introActive} onDone={() => { setPicked(true); navigate('/', true); }} />
         <Toasts />
       </MotionConfig>
     );

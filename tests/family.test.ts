@@ -19,5 +19,11 @@ test('family invites: rules let only the invited Gmail join, and members use the
 test('a device switching to another account forgets the previous account first (no merging into a family profile)', () => {
   const src = read('src/api/accountSync.ts');
   assert.match(src, /ledger\.lastSyncedAccountUid !== accountUid\) \{\s*wipeLocalAccountData\(\);/);
-  assert.match(src, /switchProfile\(pid\)/);
+});
+
+test('family resolution and remote snapshots never change the locally selected profile', () => {
+  const src = read('src/api/accountSync.ts');
+  assert.match(src, /const activeId = nextProfiles\.some\(\(p\) => p\.id === s\.activeProfile\) \? s\.activeProfile : pId;/);
+  assert.doesNotMatch(src, /switchProfile\(/);
+  assert.doesNotMatch(src, /applyFamilyProfile/);
 });

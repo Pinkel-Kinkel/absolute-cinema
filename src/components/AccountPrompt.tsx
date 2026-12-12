@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useT } from '../i18n';
 import {
@@ -6,15 +6,16 @@ import {
   getSignInUiCapabilities,
   isGoogleSignInCancelled,
   isPhoneOrTvClient,
-  signInWithGoogle,
   signInWithGoogleOrBrowser,
   useAccount,
+  useDeviceProfiles,
 } from '../api/firebase';
+import { isFocusableControl, restoreTvFocus } from '../lib/tvnav';
 import { BrowserSignInWait, GoogleLogo, PairingCodeBox } from './AccountSection';
 import { IconX } from './Icons';
 import { toast } from './ui';
 
-const PROMPT_DISMISSED_KEY = 'ac-account-prompt-dismissed';
+export const PROMPT_DISMISSED_KEY = 'ac-account-prompt-dismissed';
 
 /**
  * First-run account sign-in prompt on Android phone & Android TV.
@@ -23,24 +24,77 @@ const PROMPT_DISMISSED_KEY = 'ac-account-prompt-dismissed';
 export function AccountPrompt() {
   const t = useT();
   const account = useAccount();
+  const deviceProfiles = useDeviceProfiles();
   const [dismissed, setDismissed] = useState(() => {
     try { return localStorage.getItem(PROMPT_DISMISSED_KEY) === '1'; } catch { return false; }
   });
   const [showCode, setShowCode] = useState(() => getSignInUiCapabilities().surface === 'tv');
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleErr, setGoogleErr] = useState('');
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
 
-  if (!isPhoneOrTvClient()) return null;
-  if (dismissed || account.status !== 'signedOut') return null;
+  const isOpen = isPhoneOrTvClient() && !dismissed && account.status === 'signedOut' && deviceProfiles.profiles.length === 0;
 
-  const ui = getSignInUiCapabilities();
-
-  const dismiss = () => {
+  const dismiss = useCallback(() => {
     setDismissed(true);
     setShowCode(false);
     setGoogleErr('');
     try { localStorage.setItem(PROMPT_DISMISSED_KEY, '1'); } catch { /* ignore */ }
-  };
+    restoreTvFocus(prevFocusRef.current, { immediate: true });
+  }, []);
+
+  // Capture sensible return focus, handle Android TV Back (ac-back) & browser Escape/GoBack while open
+  useEffect(() => {
+    if (!isOpen) return;
+    const active = document.activeElement as HTMLElement | null;
+    prevFocusRef.current =
+      active &&
+      isFocusableControl(active) &&
+      !active.closest('.acct-prompt-card') &&
+      !active.closest('.tv-rail')
+        ? active
+        : null;
+
+    const onBack = (e: Event) => {
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      dismiss();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack') {
+        e.preventDefault();
+        e.stopPropagation();
+        dismiss();
+      }
+    };
+    window.addEventListener('ac-back', onBack);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('ac-back', onBack);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [isOpen, dismiss]);
+
+  // Keep TV focus on a real button inside the prompt when opened or when switching code/button views
+  useEffect(() => {
+    if (!isOpen) return;
+    const raf = requestAnimationFrame(() => {
+      const card = cardRef.current;
+      if (!card) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (active && card.contains(active) && isFocusableControl(active)) return;
+      const first = card.querySelector<HTMLElement>(
+        '.acct-prompt-actions button:not([disabled]), .acct-pair-box button:not([disabled]), .acct-prompt-close:not([disabled])',
+      );
+      first?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isOpen, showCode]);
+
+  if (!isOpen) return null;
+
+  const ui = getSignInUiCapabilities();
 
   const handleGoogleSignIn = async () => {
     if (googleBusy) return;
@@ -83,6 +137,7 @@ export function AccountPrompt() {
         aria-label={t('accountPromptTitle')}
       >
         <motion.div
+          ref={cardRef}
           className="acct-prompt-card"
           initial={{ opacity: 0, y: 18, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -96,7 +151,7 @@ export function AccountPrompt() {
           <p className="acct-prompt-desc">{ui.canGoogle ? t('accountGmailPromptDesc') : t('accountPromptDesc')}</p>
 
           {showCode && ui.showCodeOption ? (
-            <PairingCodeBox compact onCancel={() => setShowCode(false)} onPaired={dismiss} />
+            <PairingCodeBox compact onCancel={ui.canGoogle ? () => setShowCode(false) : dismiss} onPaired={dismiss} />
           ) : (
             <>
               <div className="acct-prompt-actions" style={{ alignItems: 'center' }}>

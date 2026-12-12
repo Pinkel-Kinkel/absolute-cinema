@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
+import { memo, useEffect, useId, useRef, useState, type PointerEvent } from 'react';
 import { motion } from 'framer-motion';
 import type { Item, HistoryEntry } from '../types';
 import { navigate, titleHref, watchHref } from '../router';
@@ -141,19 +141,51 @@ export function observeCard(el: Element, cb: () => void) {
   return () => { cardCallbacks.delete(el); cardObserver?.unobserve(el); };
 }
 
-export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; index?: number; showMatch?: boolean }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const instanceId = useId();
+function PosterCardHover({
+  instanceId,
+  innerRef,
+  item,
+  shownName,
+  poster,
+  match,
+  onOpenChange,
+}: {
+  instanceId: string;
+  innerRef: React.RefObject<HTMLDivElement>;
+  item: Item;
+  shownName: string;
+  poster?: string;
+  match: number | null;
+  onOpenChange: (open: boolean) => void;
+}) {
   const activeHover = useHoverPreviewActive(instanceId);
   const isPreviewOpen = !!activeHover;
+  useEffect(() => {
+    onOpenChange(isPreviewOpen);
+    if (isPreviewOpen && innerRef.current) innerRef.current.style.transform = '';
+  }, [isPreviewOpen, innerRef, onOpenChange]);
+  return (
+    <HoverPreviewPortal
+      instanceId={instanceId}
+      activeHover={activeHover}
+      item={item}
+      shownName={shownName}
+      poster={poster}
+      match={match}
+    />
+  );
+}
+
+export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch = true }: { item: Item; index?: number; showMatch?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const instanceId = useId();
+  const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
+  const [isPreviewOpen, setPreviewOpen] = useState(false);
   const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
   useEffect(() => {
     if (near || !ref.current) return;
     return observeCard(ref.current, () => setNear(true));
   }, [near]);
-  useEffect(() => {
-    if (isPreviewOpen && ref.current) ref.current.style.transform = '';
-  }, [isPreviewOpen]);
   const profile = useProfile();
   const h = useStore((s) => s.history[item.id]);
   const match = showMatch ? matchPercent(profile, item) : null;
@@ -169,19 +201,18 @@ export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; 
   const hasRt = typeof r.rt === 'number' && !Number.isNaN(r.rt);
   const showTmdb = r.imdb === undefined && !hasRt && item.tmdbRating;
 
-  const onEnter = (e: PointerEvent) => {
+  const onEnter = isTv ? undefined : (e: PointerEvent) => {
     if (e.pointerType !== 'mouse') return;
     const el = ref.current;
     if (el) scheduleHoverPreview(instanceId, el, { x: e.clientX, y: e.clientY });
   };
-  const onMove = (e: PointerEvent) => {
+  const onMove = isTv ? undefined : (e: PointerEvent) => {
     if (e.pointerType !== 'mouse') return;
     const el = ref.current;
     if (!el) return;
     updateHoverPointer(instanceId, el, e.clientX, e.clientY);
-
   };
-  const onLeave = () => {
+  const onLeave = isTv ? undefined : () => {
     const el = ref.current;
     if (el) el.style.transform = '';
     cancelPendingHover(instanceId);
@@ -195,12 +226,12 @@ export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; 
         onPointerEnter={onEnter}
         onPointerMove={onMove}
         onPointerLeave={onLeave}
-        onFocus={() => { if (document.documentElement.classList.contains('tv')) window.dispatchEvent(new CustomEvent('tv-focus-item', { detail: item })); }}
-        onClick={() => closeHoverPreview()}
+        onFocus={isTv ? () => window.dispatchEvent(new CustomEvent('tv-focus-item', { detail: item })) : undefined}
+        onClick={isTv ? undefined : () => closeHoverPreview()}
       >
         <div className="card-inner" ref={ref}>
           <Img src={poster} alt={shownName} loading="lazy" fallback={<div className="card-fallback">{shownName}</div>} />
-          <div className="card-shine" />
+          {!isTv ? <div className="card-shine" /> : null}
           {/* same match as on the title page; low matches in a quieter colour */}
           {match ? <span className={`card-badge${match < 70 ? ' low' : ''}`}>{match}%</span> : null}
           {r.imdb !== undefined || hasRt || showTmdb ? (
@@ -217,19 +248,23 @@ export function PosterCard({ item, index = 0, showMatch = true }: { item: Item; 
         <div className="card-label" dir="auto">{shownName}</div>
         {item.year ? <div className="card-year">{item.year}</div> : null}
       </a>
-      <HoverPreviewPortal
-        instanceId={instanceId}
-        activeHover={activeHover}
-        item={item}
-        shownName={shownName}
-        poster={poster}
-        match={match}
-      />
+      {!isTv ? (
+        <PosterCardHover
+          instanceId={instanceId}
+          innerRef={ref}
+          item={item}
+          shownName={shownName}
+          poster={poster}
+          match={match}
+          onOpenChange={setPreviewOpen}
+        />
+      ) : null}
     </>
   );
-}
+});
 
-export function ContinueCard({ entry, onRemove, index = 0 }: { entry: HistoryEntry; onRemove: () => void; index?: number }) {
+export const ContinueCard = memo(function ContinueCard({ entry, onRemove, index = 0 }: { entry: HistoryEntry; onRemove: () => void; index?: number }) {
+  const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
   const t = useT();
   const it = entry.item;
   const season = entry.season ?? (it.type === 'series' && entry.lastVideoId ? (() => {
@@ -249,6 +284,24 @@ export function ContinueCard({ entry, onRemove, index = 0 }: { entry: HistoryEnt
     ? `${t('season')} ${entry.season} · ${t('episode')} ${entry.episode}${safeEpTitle ? ' · ' + safeEpTitle : ''}`
     : left ? `${left} ${t('minutesLeft')}` : '';
   const play = () => navigate(watchHref(it.type, it.id, entry.lastVideoId));
+  const body = (
+    <>
+      <button className="wcard-inner" style={{ width: '100%' }} onClick={play} onFocus={isTv ? () => window.dispatchEvent(new CustomEvent('tv-focus-item', { detail: it })) : undefined} aria-label={name}>
+        <Img src={bg} alt="" loading="lazy" style={isPoster ? { objectPosition: 'center 22%' } : undefined} />
+        <div className="wcard-shade" />
+        {!isTv ? <span className="wcard-play"><IconPlay /></span> : null}
+        <div className="wcard-text" style={{ textAlign: 'start' }}>
+          <div className="wcard-title">{name}</div>
+          {sub ? <div className="wcard-sub">{sub}</div> : null}
+        </div>
+        <div className="card-progress"><span style={{ width: `${Math.max(2, pct * 100)}%` }} /></div>
+      </button>
+      {!isTv ? <button className="wcard-x" onClick={onRemove} aria-label={t('removeFromRow')} title={t('removeFromRow')}><IconX /></button> : null}
+      {/* (i): open the title page instead of playing (Netflix-like) */}
+      {!isTv ? <button className="wcard-info" onClick={() => navigate(titleHref(it.type, it.id))} aria-label={t('moreInfo')} title={t('moreInfo')}><IconInfo /></button> : null}
+    </>
+  );
+  if (isTv) return <div className="wcard">{body}</div>;
   return (
     <motion.div
       className="wcard"
@@ -258,22 +311,10 @@ export function ContinueCard({ entry, onRemove, index = 0 }: { entry: HistoryEnt
       transition={{ duration: 0.45, delay: index * 0.05 }}
       layout
     >
-      <button className="wcard-inner" style={{ width: '100%' }} onClick={play} onFocus={() => { if (document.documentElement.classList.contains('tv')) window.dispatchEvent(new CustomEvent('tv-focus-item', { detail: it })); }} aria-label={name}>
-        <Img src={bg} alt="" loading="lazy" style={isPoster ? { objectPosition: 'center 22%' } : undefined} />
-        <div className="wcard-shade" />
-        <span className="wcard-play"><IconPlay /></span>
-        <div className="wcard-text" style={{ textAlign: 'start' }}>
-          <div className="wcard-title">{name}</div>
-          {sub ? <div className="wcard-sub">{sub}</div> : null}
-        </div>
-        <div className="card-progress"><span style={{ width: `${Math.max(2, pct * 100)}%` }} /></div>
-      </button>
-      <button className="wcard-x" onClick={onRemove} aria-label={t('removeFromRow')} title={t('removeFromRow')}><IconX /></button>
-      {/* (i): open the title page instead of playing (Netflix-like) */}
-      <button className="wcard-info" onClick={() => navigate(titleHref(it.type, it.id))} aria-label={t('moreInfo')} title={t('moreInfo')}><IconInfo /></button>
+      {body}
     </motion.div>
   );
-}
+});
 
 export function SkeletonRow({ wide = false }: { wide?: boolean }) {
   return (

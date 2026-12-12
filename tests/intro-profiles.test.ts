@@ -77,20 +77,28 @@ test('intro.css draws, ignites and flies through the A with transform/opacity on
   assert.match(css, /\.intro-overlay\.reduced/);
 });
 
-test('ProfilePicker reuses store profiles, supports ask-every-launch, session memory, and TV D-pad focus', () => {
+test('ProfilePicker uses Google-account device profiles, legacy sub-profile cleanup, ask-every-launch, session memory, and TV D-pad focus', () => {
   const src = read('src/components/Profiles.tsx');
 
   assert.match(src, /import '\.\/profileGate\.css';/);
   assert.match(src, /from '\.\.\/store'/);
+  assert.match(src, /useDeviceProfiles/);
+  assert.match(src, /switchDeviceProfile/);
+  assert.match(src, /removeDeviceProfile/);
   assert.match(src, /switchProfile/);
-  assert.match(src, /addProfile/);
-  assert.match(src, /updateProfile/);
   assert.match(src, /removeProfile/);
+  // Local profile creation is removed: profiles are Google accounts
+  assert.doesNotMatch(src, /\baddProfile\s*\(/);
+  assert.doesNotMatch(src, /import[^;]*\baddProfile\b/);
+  assert.doesNotMatch(src, /\bupdateProfile\b/);
 
   // Keeps all existing exports intact for Nav, Settings, MobileTabs, App
   assert.match(src, /export function Avatar\b/);
   assert.match(src, /export function ProfilePicker\b/);
   assert.match(src, /export function ProfileMenu\b/);
+  assert.match(src, /export function AddProfileDialog\b/);
+  assert.match(src, /export function useActiveProfileDisplay\b/);
+  assert.match(src, /export function useTotalProfileCount\b/);
   assert.match(src, /export function shouldShowProfileGate\b/);
 
   // Session choice memory + ask every launch setting
@@ -101,7 +109,7 @@ test('ProfilePicker reuses store profiles, supports ask-every-launch, session me
   assert.match(src, /t\('manageProfiles'\)/);
   assert.match(src, /t\('askEveryLaunch'\)/);
 
-  // TV D-pad focus management and Escape handling
+  // TV D-pad focus management and Escape/Back handling
   assert.match(src, /autoFocus = true/);
   assert.match(src, /target\.focus\(\{ preventScroll: true \}\)/);
   assert.match(src, /e\.key !== 'Escape'/);

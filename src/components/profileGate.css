@@ -384,3 +384,120 @@
   background: rgba(255, 255, 255, 0.16);
   color: #fff;
 }
+
+.pg-email {
+  max-width: 100%;
+  font-size: 12px;
+  color: var(--muted, #a3a3b2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: -6px;
+}
+
+.pg-legacy-tag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #ffd38a;
+  background: rgba(255, 179, 71, 0.14);
+  border: 1px solid rgba(255, 179, 71, 0.3);
+  margin-top: -4px;
+}
+
+.pg-del-badge {
+  background: rgba(140, 20, 30, 0.68);
+  color: #ffd7dc;
+}
+
+/* Add-profile and Confirm modal dialogs (no backdrop-filter for TV smoothness) */
+.pg-modal {
+  z-index: 120;
+}
+
+.pg-dialog-card {
+  position: relative;
+  z-index: 121;
+  width: min(440px, calc(100vw - 32px));
+  padding: 26px 24px 22px;
+  border-radius: 20px;
+  background: #14131c;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.pg-dialog-card.wide {
+  width: min(640px, calc(100vw - 32px));
+}
+
+.pg-dialog-close {
+  position: absolute;
+  top: 10px;
+  inset-inline-end: 10px;
+}
+
+.pg-dialog-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 800;
+  color: var(--text, #f4f4f7);
+}
+
+.pg-dialog-desc {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted, #a3a3b2);
+  max-width: 38ch;
+}
+
+.pg-dialog-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.pg-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.pd-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  text-align: start;
+}
+
+.pd-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pd-sub {
+  font-size: 11.5px;
+  color: var(--muted, #a3a3b2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root.tv .pg-dialog-card button:focus {
+  outline: 3px solid var(--accent-2, #ffb347);
+  outline-offset: 3px;
+}

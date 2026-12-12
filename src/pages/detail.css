@@ -65,6 +65,12 @@
   text-align: right;
 }
 
+[dir='ltr'] .detail .detail-name,
+[dir='ltr'] .detail .detail-orig,
+[dir='ltr'] .detail .detail-desc {
+  text-align: left;
+}
+
 .detail .detail-main .ratings {
   margin: 0;
   gap: 10px;
@@ -230,6 +236,10 @@
 
 [dir='rtl'] .spinoff-title {
   text-align: right;
+}
+
+[dir='ltr'] .spinoff-title {
+  text-align: left;
 }
 
 .spinoff-meta {
@@ -788,8 +798,7 @@
   :root:not(.tv) .detail-phone .dp-tab-bar {
     position: absolute;
     top: 0;
-    left: 0;
-    right: 0;
+    inset-inline: 0;
     height: 3px;
     border-radius: 0 0 3px 3px;
     background: var(--accent);
@@ -1038,6 +1047,17 @@
   :root:not(.tv)[dir='rtl'] .detail-phone .dp-ep-over,
   :root:not(.tv)[dir='rtl'] .detail-phone .dp-col-name {
     text-align: right;
+  }
+
+  :root:not(.tv)[dir='ltr'] .detail-phone .dp-title,
+  :root:not(.tv)[dir='ltr'] .detail-phone .dp-orig,
+  :root:not(.tv)[dir='ltr'] .detail-phone .dp-desc,
+  :root:not(.tv)[dir='ltr'] .detail-phone .dp-ep-title,
+  :root:not(.tv)[dir='ltr'] .detail-phone .dp-ep-over,
+  :root:not(.tv)[dir='ltr'] .detail-phone .dp-col-name,
+  :root:not(.tv)[dir='ltr'] .detail-phone .dp-people-line,
+  :root:not(.tv)[dir='ltr'] .detail-phone .dp-season-info p {
+    text-align: left;
   }
 }
 

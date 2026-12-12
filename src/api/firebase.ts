@@ -1,7 +1,7 @@
 // Firebase Auth + Firestore initialization, Google sign-in, anonymous device pairing,
 // and connected device management. Never logs tokens, authKeys, or private user data.
 import { useSyncExternalStore } from 'react';
-import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import { deleteApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   getRedirectResult,
@@ -19,6 +19,7 @@ import {
 import {
   arrayRemove,
   arrayUnion,
+  clearIndexedDbPersistence,
   deleteDoc,
   deleteField,
   doc,
@@ -31,6 +32,7 @@ import {
   persistentMultipleTabManager,
   persistentSingleTabManager,
   setDoc,
+  terminate,
   updateDoc,
   type Firestore,
   type Unsubscribe,
@@ -38,14 +40,23 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { firebaseConfig } from './firebaseConfig.ts';
 import { isTV } from '../lib/tvnav.ts';
+import type { ProfileMeta } from '../types.ts';
 import {
   buildExternalBrowserPairUrls,
   createPairingManager,
+  DEFAULT_FIREBASE_SLOT,
+  emptyDeviceProfilesRegistry,
+  generateSlotId,
   isPairCodeValid,
   isPairExpired,
   normalizePairCode,
   PAIR_TTL_MS,
+  removeDeviceProfileFromRegistry,
+  setActiveDeviceSlot,
   stripUndefined,
+  upsertDeviceProfile,
+  type DeviceProfileEntry,
+  type DeviceProfilesRegistry,
 } from './accountSyncCore.ts';
 
 // ---------- types ----------
@@ -71,6 +82,7 @@ export interface ConnectedDevice {
 
 export interface AccountState {
   status: 'loading' | 'signedOut' | 'signedIn';
+  slotId?: string | null;
   accountUid: string | null;
   authUid: string | null;
   isPaired: boolean;
@@ -78,8 +90,6 @@ export interface AccountState {
   devices: ConnectedDevice[];
   deviceId: string;
   revokedNotice: boolean;
-  /** signed in as a family member of another account: the profile that is theirs */
-  familyProfileId?: string | null;
 }
 
 export interface PairingSession {
@@ -119,6 +129,9 @@ export interface PairPreview {
 // ---------- local storage helpers (device-only keys) ----------
 
 const DEVICE_ID_KEY = 'ac-account-device-id';
+const DEVICE_PROFILES_KEY = 'ac-device-profiles-v1';
+const SLOT_PAIRS_KEY = 'ac-account-slot-pairs-v1';
+const SLOT_SIGNED_IN_KEY = 'ac-account-slot-signedin-v1';
 const PAIRED_KEY = 'ac-account-paired';
 const SIGNED_IN_AT_KEY = 'ac-account-signed-in-at';
 const PENDING_PAIR_KEY = 'ac-account-pending-pair';
@@ -218,6 +231,7 @@ interface StoredPairLink {
 interface StoredPendingPair {
   code: string;
   anonUid: string;
+  slotId?: string;
 }
 
 function readJson<T>(key: string): T | null {
@@ -731,46 +745,202 @@ export async function executeNativeSignOut(
   } catch { /* ignore if native plugin missing or fails */ }
 }
 
-// ---------- Firebase singletons ----------
+// ---------- Firebase multi-slot instances (one isolated FirebaseApp per Google account on this device) ----------
 
-let fbApp: FirebaseApp | null = null;
-let fbAuth: Auth | null = null;
-let fbDb: Firestore | null = null;
+interface SlotInstance {
+  app: FirebaseApp;
+  auth: Auth;
+  db: Firestore | null;
+}
 
-export function getFirebaseApp(): FirebaseApp {
-  if (!fbApp) {
-    const apps = getApps();
-    fbApp = apps.length ? apps[0] : initializeApp(firebaseConfig);
+const slotInstances = new Map<string, SlotInstance>();
+
+function readRegistry(): DeviceProfilesRegistry {
+  const raw = readJson<DeviceProfilesRegistry>(DEVICE_PROFILES_KEY);
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.profiles)) {
+    return emptyDeviceProfilesRegistry();
   }
-  return fbApp;
+  const profiles = raw.profiles.filter(
+    (p): p is DeviceProfileEntry => Boolean(p && typeof p.slotId === 'string' && typeof p.accountUid === 'string' && p.slotId && p.accountUid),
+  );
+  const activeSlotId = raw.activeSlotId && profiles.some((p) => p.slotId === raw.activeSlotId)
+    ? raw.activeSlotId
+    : profiles[0]?.slotId || null;
+  return { activeSlotId, profiles };
 }
 
-export function getFirebaseAuth(): Auth {
-  return (fbAuth ??= getAuth(getFirebaseApp()));
+let registryState: DeviceProfilesRegistry = readRegistry();
+const registryListeners = new Set<() => void>();
+
+function saveRegistry(next: DeviceProfilesRegistry) {
+  registryState = next;
+  writeJson(DEVICE_PROFILES_KEY, next);
+  registryListeners.forEach((l) => l());
 }
 
-export function getFirebaseDb(): Firestore {
-  if (fbDb) return fbDb;
-  const app = getFirebaseApp();
+export function getDeviceProfiles(): DeviceProfilesRegistry {
+  return registryState;
+}
+
+export function useDeviceProfiles(): DeviceProfilesRegistry {
+  return useSyncExternalStore(
+    (cb) => { registryListeners.add(cb); return () => registryListeners.delete(cb); },
+    () => registryState,
+  );
+}
+
+export function updateSlotLegacySubProfiles(slotId: string, subs: ProfileMeta[]): void {
+  const cur = registryState.profiles.find((p) => p.slotId === slotId);
+  if (!cur) return;
+  const clean = subs.map((s) => stripUndefined({ ...s }));
+  const prevJson = JSON.stringify(cur.legacySubProfiles || []);
+  const nextJson = JSON.stringify(clean);
+  if (prevJson === nextJson) return;
+  const nextProfiles = registryState.profiles.map((p) =>
+    p.slotId === slotId
+      ? stripUndefined({ ...p, legacySubProfiles: clean.length ? clean : undefined })
+      : p,
+  );
+  saveRegistry({ ...registryState, profiles: nextProfiles });
+}
+
+let activeSlotId: string = registryState.activeSlotId || registryState.profiles[0]?.slotId || DEFAULT_FIREBASE_SLOT;
+
+export function getActiveSlotId(): string {
+  return activeSlotId;
+}
+
+export function allocateAddProfileSlot(): string {
+  if (!registryState.profiles.length && accountState.status !== 'signedIn') {
+    return DEFAULT_FIREBASE_SLOT;
+  }
+  return generateSlotId();
+}
+
+export function getFirebaseAppForSlot(slotId = activeSlotId): FirebaseApp {
+  const existing = slotInstances.get(slotId);
+  if (existing) return existing.app;
+  const found = getApps().find((a) => a.name === slotId);
+  const app = found || (slotId === DEFAULT_FIREBASE_SLOT ? initializeApp(firebaseConfig) : initializeApp(firebaseConfig, slotId));
+  const auth = getAuth(app);
+  slotInstances.set(slotId, { app, auth, db: null });
+  return app;
+}
+
+export function getFirebaseAuthForSlot(slotId = activeSlotId): Auth {
+  const existing = slotInstances.get(slotId);
+  if (existing) return existing.auth;
+  getFirebaseAppForSlot(slotId);
+  return slotInstances.get(slotId)!.auth;
+}
+
+export function getFirebaseDbForSlot(slotId = activeSlotId): Firestore {
+  const existing = slotInstances.get(slotId);
+  if (existing?.db) return existing.db;
+  const app = getFirebaseAppForSlot(slotId);
+  const slot = slotInstances.get(slotId)!;
   // The WebChannel stream errors inside the Android app's WebView ('Listen stream transport errored'),
   // so live updates (a pairing approval, changes from the PC) never arrive; long polling works there.
   const transport = isCapacitorNative() || isEmbeddedAndroidWebView() ? { experimentalForceLongPolling: true } : {};
+  let db: Firestore;
   try {
-    fbDb = initializeFirestore(app, {
+    db = initializeFirestore(app, {
       ...transport,
       localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
     });
   } catch {
     try {
-      fbDb = initializeFirestore(app, {
+      db = initializeFirestore(app, {
         ...transport,
         localCache: persistentLocalCache({ tabManager: persistentSingleTabManager({}) }),
       });
     } catch {
-      fbDb = getFirestore(app);
+      db = getFirestore(app);
     }
   }
-  return fbDb;
+  slot.db = db;
+  return db;
+}
+
+async function disposeSlotApp(slotId: string): Promise<void> {
+  const entry = slotInstances.get(slotId);
+  slotInstances.delete(slotId);
+  const app = entry?.app || getApps().find((a) => a.name === slotId);
+  const auth = entry?.auth || (app ? getAuth(app) : null);
+  const db = entry?.db || null;
+  if (auth) {
+    try { await signOut(auth); } catch { /* ignore */ }
+  }
+  if (db) {
+    try { await terminate(db); } catch { /* ignore */ }
+    try { await clearIndexedDbPersistence(db); } catch { /* ignore */ }
+  }
+  if (app) {
+    try { await deleteApp(app); } catch { /* ignore */ }
+  }
+}
+
+export function getFirebaseApp(): FirebaseApp {
+  return getFirebaseAppForSlot(activeSlotId);
+}
+
+export function getFirebaseAuth(): Auth {
+  return getFirebaseAuthForSlot(activeSlotId);
+}
+
+export function getFirebaseDb(): Firestore {
+  return getFirebaseDbForSlot(activeSlotId);
+}
+
+// ---------- per-slot pairing & session metadata ----------
+
+function readSlotPairLink(slotId: string): StoredPairLink | null {
+  const map = readJson<Record<string, StoredPairLink>>(SLOT_PAIRS_KEY);
+  const hit = map?.[slotId];
+  if (hit && hit.accountUid && hit.anonUid) return hit;
+  if (slotId === DEFAULT_FIREBASE_SLOT) {
+    const legacy = readJson<StoredPairLink>(PAIRED_KEY);
+    if (legacy && legacy.accountUid && legacy.anonUid) return legacy;
+  }
+  const fromReg = registryState.profiles.find((p) => p.slotId === slotId && p.isPaired);
+  if (fromReg) {
+    return {
+      accountUid: fromReg.accountUid,
+      anonUid: fromReg.authUid,
+      profile: fromReg.profile,
+      pairedAt: fromReg.pairedAt || fromReg.addedAt,
+    };
+  }
+  return null;
+}
+
+function writeSlotPairLink(slotId: string, link: StoredPairLink | null) {
+  const map = readJson<Record<string, StoredPairLink>>(SLOT_PAIRS_KEY) || {};
+  if (link) map[slotId] = link;
+  else delete map[slotId];
+  writeJson(SLOT_PAIRS_KEY, map);
+  if (slotId === DEFAULT_FIREBASE_SLOT) {
+    if (link) writeJson(PAIRED_KEY, link);
+    else removeKey(PAIRED_KEY);
+  }
+}
+
+function readSlotSignedInAt(slotId: string): number {
+  const map = readJson<Record<string, number>>(SLOT_SIGNED_IN_KEY);
+  if (map?.[slotId]) return Number(map[slotId]) || 0;
+  if (slotId === DEFAULT_FIREBASE_SLOT) return Number(readJson<number>(SIGNED_IN_AT_KEY) || 0);
+  return 0;
+}
+
+function writeSlotSignedInAt(slotId: string, ts: number) {
+  const map = readJson<Record<string, number>>(SLOT_SIGNED_IN_KEY) || {};
+  if (ts > 0) map[slotId] = ts;
+  else delete map[slotId];
+  writeJson(SLOT_SIGNED_IN_KEY, map);
+  if (slotId === DEFAULT_FIREBASE_SLOT) {
+    if (ts > 0) writeJson(SIGNED_IN_AT_KEY, ts);
+    else removeKey(SIGNED_IN_AT_KEY);
+  }
 }
 
 // ---------- reactive account state ----------
@@ -778,6 +948,7 @@ export function getFirebaseDb(): Firestore {
 const localDeviceId = getLocalDeviceId();
 let accountState: AccountState = {
   status: 'loading',
+  slotId: activeSlotId,
   accountUid: null,
   authUid: null,
   isPaired: false,
@@ -790,13 +961,18 @@ let accountState: AccountState = {
 const listeners = new Set<() => void>();
 const accountChangeHandlers = new Set<(next: AccountState) => void>();
 const beforeSignOutHandlers = new Set<() => Promise<void>>();
+const beforeAccountSwitchHandlers = new Set<
+  (ctx: { outgoingSlotId: string | null; incomingSlotId: string; incomingAccountUid: string }) => Promise<void>
+>();
+const beforeProfileRemoveHandlers = new Set<(ctx: { slotId: string; isActive: boolean }) => Promise<void>>();
 
 function setAccountState(patch: Partial<AccountState>) {
   const prevUid = accountState.accountUid;
   const prevStatus = accountState.status;
+  const prevSlot = accountState.slotId;
   accountState = { ...accountState, ...patch };
   listeners.forEach((l) => l());
-  if (accountState.accountUid !== prevUid || accountState.status !== prevStatus) {
+  if (accountState.accountUid !== prevUid || accountState.status !== prevStatus || accountState.slotId !== prevSlot) {
     accountChangeHandlers.forEach((h) => h(accountState));
   }
 }
@@ -820,6 +996,20 @@ export function onAccountChange(cb: (next: AccountState) => void): () => void {
 export function onBeforeSignOut(cb: () => Promise<void>): () => void {
   beforeSignOutHandlers.add(cb);
   return () => { beforeSignOutHandlers.delete(cb); };
+}
+
+export function onBeforeAccountSwitch(
+  cb: (ctx: { outgoingSlotId: string | null; incomingSlotId: string; incomingAccountUid: string }) => Promise<void>,
+): () => void {
+  beforeAccountSwitchHandlers.add(cb);
+  return () => { beforeAccountSwitchHandlers.delete(cb); };
+}
+
+export function onBeforeProfileRemove(
+  cb: (ctx: { slotId: string; isActive: boolean }) => Promise<void>,
+): () => void {
+  beforeProfileRemoveHandlers.add(cb);
+  return () => { beforeProfileRemoveHandlers.delete(cb); };
 }
 
 export function clearRevokedNotice() {
@@ -873,14 +1063,22 @@ let userDocUnsub: Unsubscribe | null = null;
 let authUnsub: Unsubscribe | null = null;
 let authStarted = false;
 let activePendingPairCode: string | null = null;
+let activePendingPairSlot: string | null = null;
 let pairPageHideBound = false;
-let sessionSignedInAt = Number(readJson<number>(SIGNED_IN_AT_KEY) || 0);
 let ensureUserDocInflight: Promise<void> | null = null;
+let switchQueue: Promise<boolean> = Promise.resolve(true);
 
 function stopUserDocListener() {
   if (userDocUnsub) {
     userDocUnsub();
     userDocUnsub = null;
+  }
+}
+
+function stopAuthListener() {
+  if (authUnsub) {
+    authUnsub();
+    authUnsub = null;
   }
 }
 
@@ -930,9 +1128,9 @@ function parseConnectedDevices(
   return out.sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent) || b.lastSeenAt - a.lastSeenAt);
 }
 
-async function ensureGoogleUserDoc(user: User) {
+async function ensureGoogleUserDoc(slotId: string, user: User) {
   const run = (async () => {
-    const db = getFirebaseDb();
+    const db = getFirebaseDbForSlot(slotId);
     const ref = doc(db, 'users', user.uid);
     const meta = detectDeviceMeta();
     const now = Date.now();
@@ -976,9 +1174,9 @@ async function ensureGoogleUserDoc(user: User) {
   }
 }
 
-async function touchPairedDeviceLastSeen(accountUid: string, anonUid: string) {
+async function touchPairedDeviceLastSeen(slotId: string, accountUid: string, anonUid: string) {
   try {
-    const db = getFirebaseDb();
+    const db = getFirebaseDbForSlot(slotId);
     const meta = detectDeviceMeta();
     await updateDoc(doc(db, 'users', accountUid), {
       [`deviceInfo.${anonUid}.lastSeenAt`]: Date.now(),
@@ -988,22 +1186,54 @@ async function touchPairedDeviceLastSeen(accountUid: string, anonUid: string) {
   } catch { /* ignore if offline */ }
 }
 
-function readFamilyLinkSync(email: string | null): { ownerUid: string; profileId: string } | null {
-  const link = readJson<{ email: string; ownerUid: string; profileId: string }>('ac-family-link');
-  return link && email && link.email === email.trim().toLowerCase() ? link : null;
+function registerAccountInSlot(
+  slotId: string,
+  accountUid: string,
+  authUid: string,
+  isPaired: boolean,
+  profile: AccountProfile,
+  opts: { activate?: boolean; signedInAt?: number; pairedAt?: number } = {},
+) {
+  const now = Date.now();
+  const signedInAt = opts.signedInAt || readSlotSignedInAt(slotId) || now;
+  writeSlotSignedInAt(slotId, signedInAt);
+  const res = upsertDeviceProfile(
+    registryState,
+    {
+      slotId,
+      accountUid,
+      authUid,
+      isPaired,
+      profile,
+      signedInAt,
+      pairedAt: opts.pairedAt,
+    },
+    { activate: opts.activate, now },
+  );
+  saveRegistry(res.registry);
+  return res;
 }
 
-function attachUserDocListener(accountUid: string, authUid: string, isPaired: boolean, initialProfile: AccountProfile | null) {
+function attachUserDocListener(
+  slotId: string,
+  accountUid: string,
+  authUid: string,
+  isPaired: boolean,
+  initialProfile: AccountProfile | null,
+) {
+  if (activeSlotId !== slotId) return;
   stopUserDocListener();
   if (browserSignInState.status !== 'idle') {
     cleanupBrowserSignInRuntime();
     setBrowserSignInState(IDLE_BROWSER_SIGNIN);
   }
-  const db = getFirebaseDb();
+  const db = getFirebaseDbForSlot(slotId);
   const currentKey = isPaired ? authUid : localDeviceId;
+  const signedInAt = readSlotSignedInAt(slotId);
 
   setAccountState({
     status: 'signedIn',
+    slotId,
     accountUid,
     authUid,
     isPaired,
@@ -1014,6 +1244,7 @@ function attachUserDocListener(accountUid: string, authUid: string, isPaired: bo
   userDocUnsub = onSnapshot(
     doc(db, 'users', accountUid),
     (snap) => {
+      if (activeSlotId !== slotId) return;
       if (!snap.exists()) return;
       const data = snap.data() as Record<string, any>;
       const remoteProfile: AccountProfile | null = data?.profile?.email
@@ -1027,21 +1258,36 @@ function attachUserDocListener(accountUid: string, authUid: string, isPaired: bo
       if (isPaired) {
         const list: string[] = Array.isArray(data.devices) ? data.devices : [];
         if (!list.includes(authUid)) {
-          void handleRevokedLocally();
+          void handleRevokedLocally(slotId);
           return;
         }
         // Refresh cached profile locally for faster cold boots
         if (remoteProfile) {
-          const stored = readJson<StoredPairLink>(PAIRED_KEY);
-          if (stored && stored.accountUid === accountUid) {
-            writeJson(PAIRED_KEY, { ...stored, profile: remoteProfile });
-          }
+          const prevPaired = readSlotPairLink(slotId);
+          writeSlotPairLink(slotId, {
+            accountUid,
+            anonUid: authUid,
+            profile: remoteProfile,
+            pairedAt: prevPaired?.pairedAt || Date.now(),
+          });
         }
       } else {
         const revokedAt = Number(data?.revokedDevices?.[localDeviceId] || 0);
-        if (revokedAt > 0 && sessionSignedInAt > 0 && revokedAt > sessionSignedInAt) {
-          void handleRevokedLocally();
+        if (revokedAt > 0 && signedInAt > 0 && revokedAt > signedInAt) {
+          void handleRevokedLocally(slotId);
           return;
+        }
+      }
+
+      if (remoteProfile) {
+        const curReg = registryState.profiles.find((p) => p.slotId === slotId);
+        if (
+          curReg &&
+          (curReg.profile.email !== remoteProfile.email ||
+            curReg.profile.displayName !== remoteProfile.displayName ||
+            curReg.profile.photoURL !== remoteProfile.photoURL)
+        ) {
+          registerAccountInSlot(slotId, accountUid, authUid, isPaired, remoteProfile, { activate: false });
         }
       }
 
@@ -1051,19 +1297,36 @@ function attachUserDocListener(accountUid: string, authUid: string, isPaired: bo
       });
     },
     (err) => {
+      if (activeSlotId !== slotId) return;
       if (isPaired && err?.code === 'permission-denied') {
-        void handleRevokedLocally();
+        void handleRevokedLocally(slotId);
       }
     },
   );
 }
 
-async function handleRevokedLocally() {
+async function handleRevokedLocally(slotId: string) {
+  if (activeSlotId !== slotId) return;
   stopUserDocListener();
-  removeKey(PAIRED_KEY);
-  removeKey(SIGNED_IN_AT_KEY);
+  writeSlotPairLink(slotId, null);
+  writeSlotSignedInAt(slotId, 0);
+  await Promise.all(
+    [...beforeProfileRemoveHandlers].map((fn) =>
+      Promise.race([fn({ slotId, isActive: true }).catch(() => {}), new Promise<void>((r) => setTimeout(r, 1500))]),
+    ),
+  );
+  const { registry: nextReg, nextActiveSlotId } = removeDeviceProfileFromRegistry(registryState, slotId);
+  saveRegistry(nextReg);
+  await disposeSlotApp(slotId);
+  await executeNativeSignOut(isNativeFirebaseAuthAvailable(), loadNativeFirebaseAuth);
+  if (nextActiveSlotId) {
+    await activateExistingSlotAfterActiveRemoval(nextActiveSlotId);
+    return;
+  }
+  activeSlotId = DEFAULT_FIREBASE_SLOT;
   setAccountState({
     status: 'signedOut',
+    slotId: null,
     accountUid: null,
     authUid: null,
     isPaired: false,
@@ -1071,31 +1334,28 @@ async function handleRevokedLocally() {
     devices: [],
     revokedNotice: true,
   });
-  try {
-    await signOut(getFirebaseAuth());
-  } catch { /* ignore */ }
-  await executeNativeSignOut(isNativeFirebaseAuthAvailable(), loadNativeFirebaseAuth);
 }
 
-/** Starts observing Firebase Auth state (idempotent). */
-export function initFirebaseAuth(): void {
-  if (authStarted || typeof window === 'undefined') return;
-  authStarted = true;
-  const auth = getFirebaseAuth();
-  // Ensure Firestore persistence initializes early
-  getFirebaseDb();
+function observeActiveSlotAuth(slotId: string) {
+  stopAuthListener();
+  stopUserDocListener();
+  activeSlotId = slotId;
+  const auth = getFirebaseAuthForSlot(slotId);
+  getFirebaseDbForSlot(slotId);
 
-  let awaitingRedirect = hasRedirectInFlight();
+  let awaitingRedirect = slotId === DEFAULT_FIREBASE_SLOT && hasRedirectInFlight();
   let pendingSignedOutAfterRedirect = false;
 
   const finishRedirectCheck = () => {
     if (!awaitingRedirect) return;
     awaitingRedirect = false;
     clearRedirectInFlight();
+    if (activeSlotId !== slotId) return;
     if (pendingSignedOutAfterRedirect && !auth.currentUser && accountState.status === 'loading') {
       pendingSignedOutAfterRedirect = false;
       setAccountState({
         status: 'signedOut',
+        slotId: registryState.profiles.some((p) => p.slotId === slotId) ? slotId : null,
         accountUid: null,
         authUid: null,
         isPaired: false,
@@ -1108,39 +1368,38 @@ export function initFirebaseAuth(): void {
   let redirectSafetyTimer: ReturnType<typeof setTimeout> | undefined;
   if (awaitingRedirect) {
     redirectSafetyTimer = setTimeout(finishRedirectCheck, 10000);
+    void getRedirectResult(auth)
+      .then((cred) => {
+        clearTimeout(redirectSafetyTimer);
+        clearRedirectInFlight();
+        if (cred?.user && !cred.user.isAnonymous) {
+          if (!readSlotSignedInAt(slotId)) writeSlotSignedInAt(slotId, Date.now());
+          const pendingPair = getPendingRedirectPair();
+          if (pendingPair && typeof location !== 'undefined' && !/^#\/pair\b/i.test(location.hash || '')) {
+            location.hash = `#/pair?code=${encodeURIComponent(pendingPair.code)}${pendingPair.auto ? '&auto=1' : ''}`;
+          }
+        }
+        finishRedirectCheck();
+      })
+      .catch(() => {
+        clearTimeout(redirectSafetyTimer);
+        finishRedirectCheck();
+      });
   }
 
-  void getRedirectResult(auth)
-    .then((cred) => {
-      clearTimeout(redirectSafetyTimer);
-      clearRedirectInFlight();
-      if (cred?.user && !cred.user.isAnonymous) {
-        if (!sessionSignedInAt) {
-          sessionSignedInAt = Date.now();
-          writeJson(SIGNED_IN_AT_KEY, sessionSignedInAt);
-        }
-        const pendingPair = getPendingRedirectPair();
-        if (pendingPair && typeof location !== 'undefined' && !/^#\/pair\b/i.test(location.hash || '')) {
-          location.hash = `#/pair?code=${encodeURIComponent(pendingPair.code)}${pendingPair.auto ? '&auto=1' : ''}`;
-        }
-      }
-      finishRedirectCheck();
-    })
-    .catch(() => {
-      clearTimeout(redirectSafetyTimer);
-      finishRedirectCheck();
-    });
-
   authUnsub = onAuthStateChanged(auth, (user) => {
+    if (activeSlotId !== slotId) return;
+
     if (!user) {
       stopUserDocListener();
-      removeKey(PAIRED_KEY);
+      writeSlotPairLink(slotId, null);
       if (awaitingRedirect) {
         pendingSignedOutAfterRedirect = true;
         return;
       }
       setAccountState({
         status: 'signedOut',
+        slotId: registryState.profiles.some((p) => p.slotId === slotId) ? slotId : null,
         accountUid: null,
         authUid: null,
         isPaired: false,
@@ -1158,55 +1417,38 @@ export function initFirebaseAuth(): void {
     }
 
     if (!user.isAnonymous) {
-      // Signed in directly with Google
-      if (!sessionSignedInAt) {
-        sessionSignedInAt = Date.now();
-        writeJson(SIGNED_IN_AT_KEY, sessionSignedInAt);
-      }
-      removeKey(PAIRED_KEY);
+      // Signed in directly with Google: each Google account IS its own profile at users/{uid}
+      writeSlotPairLink(slotId, null);
       const profile: AccountProfile = {
         email: user.email || '',
         displayName: user.displayName || undefined,
         photoURL: user.photoURL || undefined,
       };
-      void ensureGoogleUserDoc(user);
-      // a family member (their Gmail was given to a profile in someone's account) joins that account
-      const remembered = readFamilyLinkSync(user.email);
-      if (remembered) {
-        attachUserDocListener(remembered.ownerUid, user.uid, false, profile);
-        setAccountState({ familyProfileId: remembered.profileId });
-      } else {
-        attachUserDocListener(user.uid, user.uid, false, profile);
-      }
-      void import('./family').then(({ resolveFamilyLink }) => resolveFamilyLink(user.uid, user.email)).then((link) => {
-        if (getFirebaseAuth().currentUser?.uid !== user.uid) return;
-        const now = accountState.accountUid;
-        if (link && now !== link.ownerUid) {
-          attachUserDocListener(link.ownerUid, user.uid, false, profile);
-          setAccountState({ familyProfileId: link.profileId });
-        } else if (!link && now !== user.uid) {
-          attachUserDocListener(user.uid, user.uid, false, profile);
-          setAccountState({ familyProfileId: null });
-        } else if (link) {
-          setAccountState({ familyProfileId: link.profileId });
-        }
-      }).catch(() => {});
+      registerAccountInSlot(slotId, user.uid, user.uid, false, profile, { activate: true });
+      void ensureGoogleUserDoc(slotId, user);
+      attachUserDocListener(slotId, user.uid, user.uid, false, profile);
       return;
     }
 
-    // Anonymous user: only signed-in if already paired to a Google account
-    const paired = readJson<StoredPairLink>(PAIRED_KEY);
+    // Anonymous user: only signed-in if paired to a Google account
+    const paired = readSlotPairLink(slotId);
     if (paired && paired.accountUid && paired.anonUid === user.uid) {
-      void touchPairedDeviceLastSeen(paired.accountUid, user.uid);
-      attachUserDocListener(paired.accountUid, user.uid, true, paired.profile || null);
+      const profile: AccountProfile = paired.profile || { email: '' };
+      registerAccountInSlot(slotId, paired.accountUid, user.uid, true, profile, {
+        activate: true,
+        pairedAt: paired.pairedAt,
+      });
+      void touchPairedDeviceLastSeen(slotId, paired.accountUid, user.uid);
+      attachUserDocListener(slotId, paired.accountUid, user.uid, true, paired.profile || null);
       return;
     }
 
-    // Anonymous user exists solely for an in-progress pairing code (clean up any abandoned code from a prior reload)
-    void cleanupAbandonedPendingPair(user.uid);
+    // Unpaired anonymous user (e.g. abandoned pending pair code)
+    void cleanupAbandonedPendingPair(slotId, user.uid);
     stopUserDocListener();
     setAccountState({
       status: 'signedOut',
+      slotId: null,
       accountUid: null,
       authUid: user.uid,
       isPaired: false,
@@ -1216,19 +1458,105 @@ export function initFirebaseAuth(): void {
   });
 }
 
+/** Starts observing Firebase Auth state for the active device profile (idempotent). */
+export function initFirebaseAuth(): void {
+  if (authStarted || typeof window === 'undefined') return;
+  authStarted = true;
+  registryState = readRegistry();
+  const bootSlotId = registryState.activeSlotId || registryState.profiles[0]?.slotId || DEFAULT_FIREBASE_SLOT;
+  observeActiveSlotAuth(bootSlotId);
+
+  // If Android reloaded the WebView while a secondary slot was in the middle of browser sign-in, resume checking it
+  const pendingPair = readJson<StoredPendingPair>(PENDING_PAIR_KEY);
+  if (pendingPair?.code && pendingPair.slotId && pendingPair.slotId !== bootSlotId) {
+    const pSlot = pendingPair.slotId;
+    const pAuth = getFirebaseAuthForSlot(pSlot);
+    const unsubTemp = onAuthStateChanged(pAuth, (u) => {
+      unsubTemp();
+      if (u && u.isAnonymous && u.uid === pendingPair.anonUid) {
+        void cleanupAbandonedPendingPair(pSlot, u.uid);
+      }
+    });
+  }
+}
+
+async function activateExistingSlotAfterActiveRemoval(nextSlotId: string): Promise<void> {
+  const nextRec = registryState.profiles.find((p) => p.slotId === nextSlotId);
+  if (!nextRec) return;
+  await Promise.all(
+    [...beforeAccountSwitchHandlers].map((fn) =>
+      Promise.race([
+        fn({ outgoingSlotId: null, incomingSlotId: nextSlotId, incomingAccountUid: nextRec.accountUid }).catch(() => {}),
+        new Promise<void>((r) => setTimeout(r, 2500)),
+      ]),
+    ),
+  );
+  observeActiveSlotAuth(nextSlotId);
+}
+
+/** Explicitly switches the device's active Google-account profile (never called automatically). */
+export function switchDeviceProfile(targetSlotId: string): Promise<boolean> {
+  const run = switchQueue.then(async () => {
+    const target = registryState.profiles.find((p) => p.slotId === targetSlotId);
+    if (!target) return false;
+    if (
+      activeSlotId === targetSlotId &&
+      accountState.status === 'signedIn' &&
+      accountState.accountUid === target.accountUid
+    ) {
+      if (registryState.activeSlotId !== targetSlotId) {
+        saveRegistry(setActiveDeviceSlot(registryState, targetSlotId));
+      }
+      return true;
+    }
+
+    const outgoingSlotId = activeSlotId;
+    cleanupBrowserSignInRuntime();
+    setBrowserSignInState(IDLE_BROWSER_SIGNIN);
+    await Promise.race([cancelActivePairing(), new Promise<void>((r) => setTimeout(r, 1000))]);
+
+    stopUserDocListener();
+    stopAuthListener();
+
+    await Promise.all(
+      [...beforeAccountSwitchHandlers].map((fn) =>
+        Promise.race([
+          fn({
+            outgoingSlotId,
+            incomingSlotId: targetSlotId,
+            incomingAccountUid: target.accountUid,
+          }).catch(() => {}),
+          new Promise<void>((r) => setTimeout(r, 2500)),
+        ]),
+      ),
+    );
+
+    saveRegistry(setActiveDeviceSlot(registryState, targetSlotId));
+    observeActiveSlotAuth(targetSlotId);
+    return true;
+  });
+  switchQueue = run.catch(() => false);
+  return run;
+}
+
 // ---------- Auth actions ----------
 
-export async function signInWithGoogle(opts: { onPickerShown?: () => void } = {}): Promise<AccountProfile> {
-  // Delete any pending pairing doc BEFORE switching auth user so Firestore rules allow delete
-  await Promise.race([cancelActivePairing(), new Promise<void>((r) => setTimeout(r, 1500))]);
-  const auth = getFirebaseAuth();
+async function runGoogleSignInOnSlot(
+  slotId: string,
+  opts: { onPickerShown?: () => void; forceAccountChooser?: boolean } = {},
+): Promise<{ user: User; profile: AccountProfile }> {
+  await Promise.race([cancelPairingForSlot(slotId), new Promise<void>((r) => setTimeout(r, 1500))]);
+  const auth = getFirebaseAuthForSlot(slotId);
   const markSessionStart = () => {
-    sessionSignedInAt = Date.now();
-    writeJson(SIGNED_IN_AT_KEY, sessionSignedInAt);
+    writeSlotSignedInAt(slotId, Date.now());
   };
 
   let u: User;
   if (isCapacitorNative()) {
+    // When adding another profile, clear native GoogleSignInClient cache so Android prompts for an account
+    if (opts.forceAccountChooser) {
+      await executeNativeSignOut(isNativeFirebaseAuthAvailable(), loadNativeFirebaseAuth);
+    }
     u = await executeNativeGoogleSignIn({
       loadPlugin: loadNativeFirebaseAuth,
       createCredential: (idToken) => GoogleAuthProvider.credential(idToken),
@@ -1251,9 +1579,80 @@ export async function signInWithGoogle(opts: { onPickerShown?: () => void } = {}
     displayName: u.displayName || undefined,
     photoURL: u.photoURL || undefined,
   };
-  // The account document is also written by sync; never hold the sign-in screen on it.
-  await stepTimeout(ensureGoogleUserDoc(u), 'account', 15000).catch(() => {});
+  await stepTimeout(ensureGoogleUserDoc(slotId, u), 'account', 15000).catch(() => {});
+  return { user: u, profile };
+}
+
+export async function signInWithGoogle(opts: { onPickerShown?: () => void } = {}): Promise<AccountProfile> {
+  const { profile } = await runGoogleSignInOnSlot(activeSlotId, opts);
   return profile;
+}
+
+/**
+ * Adds a new Google-account profile on this device (Phone / PC) using an isolated Firebase slot,
+ * deduplicates if already present, and switches to it upon completion.
+ */
+export async function signInNewProfileWithGoogle(
+  slotId: string,
+  callbacks: { onPaired?: (accountUid: string) => void; onPickerShown?: () => void } = {},
+): Promise<
+  | { mode: 'native' | 'popup'; profile: AccountProfile; slotId: string; duplicate: boolean }
+  | { mode: 'browser'; session: PairingSession }
+  | { mode: 'cancelled' }
+> {
+  signInSteps = [];
+  logSignInStep(`add-profile native=${isCapacitorNative()} plugin=${isNativeFirebaseAuthAvailable()} slot=${slotId}`);
+
+  const finalizeUser = async (user: User, profile: AccountProfile) => {
+    const regRes = registerAccountInSlot(slotId, user.uid, user.uid, false, profile, {
+      activate: false,
+      signedInAt: readSlotSignedInAt(slotId) || Date.now(),
+    });
+    if (regRes.discardedSlotId) {
+      await disposeSlotApp(regRes.discardedSlotId);
+    }
+    if (regRes.replacedSlotId) {
+      await Promise.all(
+        [...beforeProfileRemoveHandlers].map((fn) =>
+          Promise.race([fn({ slotId: regRes.replacedSlotId!, isActive: false }).catch(() => {}), new Promise<void>((r) => setTimeout(r, 1500))]),
+        ),
+      );
+      await disposeSlotApp(regRes.replacedSlotId);
+    }
+    await switchDeviceProfile(regRes.slotId);
+    return {
+      profile,
+      slotId: regRes.slotId,
+      duplicate: Boolean(regRes.discardedSlotId || regRes.replacedSlotId),
+    };
+  };
+
+  if (isCapacitorNative()) {
+    const res = await runNativeOrBrowserSignIn({
+      nativeAvailable: isNativeFirebaseAuthAvailable(),
+      attemptNative: async (onPickerShown) => {
+        const { user, profile } = await runGoogleSignInOnSlot(slotId, {
+          onPickerShown: () => { onPickerShown(); callbacks.onPickerShown?.(); },
+          forceAccountChooser: slotId !== DEFAULT_FIREBASE_SLOT || registryState.profiles.length > 0,
+        });
+        return finalizeUser(user, profile);
+      },
+      startBrowser: () => startBrowserGoogleSignInForSlot(slotId, { onPaired: callbacks.onPaired }),
+    });
+    if (res.mode === 'native') {
+      return { mode: 'native', ...res.profile };
+    }
+    return res;
+  }
+
+  if (isEmbeddedAndroidWebView()) {
+    const session = await startBrowserGoogleSignInForSlot(slotId, { onPaired: callbacks.onPaired });
+    return { mode: 'browser', session };
+  }
+
+  const { user, profile } = await runGoogleSignInOnSlot(slotId);
+  const done = await finalizeUser(user, profile);
+  return { mode: 'popup', ...done };
 }
 
 /**
@@ -1265,16 +1664,16 @@ export async function signInWithGoogleWeb(opts: {
   autoPairCode?: string;
   autoPair?: boolean;
 } = {}): Promise<'signedIn' | 'redirected'> {
-  await Promise.race([cancelActivePairing(), new Promise<void>((r) => setTimeout(r, 1500))]);
-  const auth = getFirebaseAuth();
+  const slotId = activeSlotId;
+  await Promise.race([cancelPairingForSlot(slotId), new Promise<void>((r) => setTimeout(r, 1500))]);
+  const auth = getFirebaseAuthForSlot(slotId);
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  sessionSignedInAt = Date.now();
-  writeJson(SIGNED_IN_AT_KEY, sessionSignedInAt);
+  writeSlotSignedInAt(slotId, Date.now());
 
   try {
     const cred = await signInWithPopup(auth, provider);
-    await stepTimeout(ensureGoogleUserDoc(cred.user), 'account', 15000).catch(() => {});
+    await stepTimeout(ensureGoogleUserDoc(slotId, cred.user), 'account', 15000).catch(() => {});
     return 'signedIn';
   } catch (err) {
     if (opts.allowRedirectFallback && shouldFallbackToRedirectSignIn(err)) {
@@ -1290,23 +1689,21 @@ export async function signInWithGoogleWeb(opts: {
   }
 }
 
-/**
- * Starts the browser-based Gmail sign-in flow using the existing pairing mechanism (`pairs/{code}`):
- * signs in anonymously, creates a code, opens Chrome/system browser at `/#/pair?code=XXXX&auto=1`,
- * listens for approval, and re-checks immediately whenever the app regains focus.
- */
-export async function startBrowserGoogleSignIn(callbacks: {
-  onPaired?: (accountUid: string) => void;
-  onExpired?: () => void;
-  onError?: (err: Error) => void;
-} = {}): Promise<PairingSession> {
+export async function startBrowserGoogleSignInForSlot(
+  slotId: string,
+  callbacks: {
+    onPaired?: (accountUid: string) => void;
+    onExpired?: () => void;
+    onError?: (err: Error) => void;
+  } = {},
+): Promise<PairingSession> {
   cleanupBrowserSignInRuntime();
   setBrowserSignInState({ status: 'starting', code: null, url: null, expiresAt: 0 });
   browserFlowActive = true;
   logSignInStep('browser flow: creating code');
 
   try {
-    const session = await pairingManager.start(
+    const session = await getPairingManagerForSlot(slotId).start(
       {
         onPaired: (accountUid) => {
           cleanupBrowserSignInRuntime();
@@ -1375,6 +1772,17 @@ export async function startBrowserGoogleSignIn(callbacks: {
   }
 }
 
+/**
+ * Starts the browser-based Gmail sign-in flow using the existing pairing mechanism (`pairs/{code}`).
+ */
+export async function startBrowserGoogleSignIn(callbacks: {
+  onPaired?: (accountUid: string) => void;
+  onExpired?: () => void;
+  onError?: (err: Error) => void;
+} = {}): Promise<PairingSession> {
+  return startBrowserGoogleSignInForSlot(activeSlotId, callbacks);
+}
+
 /** Re-opens the active browser sign-in URL in the system browser if the user wants to return to it. */
 export function reopenBrowserGoogleSignIn(): void {
   if (!browserSignInState.url) return;
@@ -1387,17 +1795,14 @@ export function reopenBrowserGoogleSignIn(): void {
 
 /** Cancels an active browser Gmail sign-in session and deletes its `pairs/{code}` doc. */
 export async function cancelBrowserGoogleSignIn(): Promise<void> {
+  const targetSlot = activePendingPairSlot || activeSlotId;
   cleanupBrowserSignInRuntime();
   setBrowserSignInState(IDLE_BROWSER_SIGNIN);
-  await cancelActivePairing();
+  await cancelPairingForSlot(targetSlot);
 }
 
 /**
- * Unified Google/Gmail sign-in entry point for AccountSection and AccountPrompt:
- * - Capacitor native (phone/TV): tries native plugin with 8s picker wait; if picker never appears or errors,
- *   automatically switches to the system browser pairing flow without asking.
- * - Embedded Android WebView: switches directly to the system browser pairing flow.
- * - Desktop/web browser: runs standard Google popup sign-in.
+ * Unified Google/Gmail sign-in entry point for AccountSection and AccountPrompt.
  */
 // ---------- on-screen sign-in trace (the phone app has no console we can read) ----------
 let signInSteps: string[] = [];
@@ -1421,8 +1826,6 @@ export async function signInWithGoogleOrBrowser(callbacks: {
   signInSteps = [];
   logSignInStep(`start native=${isCapacitorNative()} plugin=${isNativeFirebaseAuthAvailable()}`);
   if (isCapacitorNative()) {
-    // Native Google picker first (fixed: the plugin was resolved through a promise and hung); the
-    // browser flow takes over when the picker does not appear within NATIVE_PICKER_WAIT_MS.
     return runNativeOrBrowserSignIn({
       nativeAvailable: isNativeFirebaseAuthAvailable(),
       attemptNative: (onPickerShown) => signInWithGoogle({ onPickerShown }),
@@ -1437,44 +1840,126 @@ export async function signInWithGoogleOrBrowser(callbacks: {
   return { mode: 'popup', profile };
 }
 
+/**
+ * Removes a Google-account profile from THIS device:
+ * signs its slot out, drops its local cache & Firestore IndexedDB cache,
+ * and removes only this device's entry from users/{uid} (never deletes cloud data).
+ */
+export async function removeDeviceProfile(slotId: string): Promise<void> {
+  const target = registryState.profiles.find((p) => p.slotId === slotId);
+  const isActive = slotId === activeSlotId;
+
+  if (isActive) {
+    cleanupBrowserSignInRuntime();
+    setBrowserSignInState(IDLE_BROWSER_SIGNIN);
+    await Promise.race([cancelPairingForSlot(slotId), new Promise<void>((r) => setTimeout(r, 1500))]);
+
+    await Promise.all(
+      [...beforeSignOutHandlers].map((fn) =>
+        Promise.race([fn().catch(() => {}), new Promise<void>((r) => setTimeout(r, 2500))]),
+      ),
+    );
+
+    const cur = accountState;
+    const db = getFirebaseDbForSlot(slotId);
+    if (cur.status === 'signedIn' && cur.accountUid) {
+      try {
+        const ref = doc(db, 'users', cur.accountUid);
+        if (cur.isPaired && cur.authUid) {
+          await updateDoc(ref, {
+            devices: arrayRemove(cur.authUid),
+            [`deviceInfo.${cur.authUid}`]: deleteField(),
+          });
+        } else {
+          await updateDoc(ref, {
+            [`deviceInfo.${localDeviceId}`]: deleteField(),
+          });
+        }
+      } catch { /* offline or already removed */ }
+    }
+    stopUserDocListener();
+    stopAuthListener();
+  } else if (target) {
+    // Best-effort remove device entry for an inactive slot without switching to it
+    try {
+      const auth = getFirebaseAuthForSlot(slotId);
+      const user = auth.currentUser || await new Promise<User | null>((resolve) => {
+        const timer = setTimeout(() => { unsub(); resolve(null); }, 1200);
+        const unsub = onAuthStateChanged(auth, (u) => {
+          clearTimeout(timer);
+          unsub();
+          resolve(u);
+        });
+      });
+      if (user) {
+        const db = getFirebaseDbForSlot(slotId);
+        const ref = doc(db, 'users', target.accountUid);
+        if (target.isPaired) {
+          await updateDoc(ref, {
+            devices: arrayRemove(target.authUid),
+            [`deviceInfo.${target.authUid}`]: deleteField(),
+          });
+        } else {
+          await updateDoc(ref, {
+            [`deviceInfo.${localDeviceId}`]: deleteField(),
+          });
+        }
+      }
+    } catch { /* offline or already removed */ }
+  }
+
+  await Promise.all(
+    [...beforeProfileRemoveHandlers].map((fn) =>
+      Promise.race([fn({ slotId, isActive }).catch(() => {}), new Promise<void>((r) => setTimeout(r, 1500))]),
+    ),
+  );
+
+  writeSlotPairLink(slotId, null);
+  writeSlotSignedInAt(slotId, 0);
+
+  const { registry: nextReg, nextActiveSlotId } = removeDeviceProfileFromRegistry(registryState, slotId);
+  saveRegistry(nextReg);
+
+  await disposeSlotApp(slotId);
+  if (isActive) {
+    await executeNativeSignOut(isNativeFirebaseAuthAvailable(), loadNativeFirebaseAuth);
+    if (nextActiveSlotId) {
+      await activateExistingSlotAfterActiveRemoval(nextActiveSlotId);
+      return;
+    }
+    activeSlotId = DEFAULT_FIREBASE_SLOT;
+    setAccountState({
+      status: 'signedOut',
+      slotId: null,
+      accountUid: null,
+      authUid: null,
+      isPaired: false,
+      profile: null,
+      devices: [],
+      revokedNotice: false,
+    });
+  }
+}
+
 export async function signOutAccount(): Promise<void> {
-  // Delete any pending pairing doc BEFORE signing out so Firestore rules allow delete
+  if (registryState.profiles.some((p) => p.slotId === activeSlotId)) {
+    await removeDeviceProfile(activeSlotId);
+    return;
+  }
   cleanupBrowserSignInRuntime();
   setBrowserSignInState(IDLE_BROWSER_SIGNIN);
   await Promise.race([cancelActivePairing(), new Promise<void>((r) => setTimeout(r, 1500))]);
-
-  // Best-effort flush of pending sync writes before detaching
   await Promise.all(
     [...beforeSignOutHandlers].map((fn) =>
       Promise.race([fn().catch(() => {}), new Promise<void>((r) => setTimeout(r, 2500))]),
     ),
   );
-
-  const cur = accountState;
-  const db = getFirebaseDb();
-  if (cur.status === 'signedIn' && cur.accountUid) {
-    try {
-      const ref = doc(db, 'users', cur.accountUid);
-      if (cur.isPaired && cur.authUid) {
-        await updateDoc(ref, {
-          devices: arrayRemove(cur.authUid),
-          [`deviceInfo.${cur.authUid}`]: deleteField(),
-        });
-      } else {
-        await updateDoc(ref, {
-          [`deviceInfo.${localDeviceId}`]: deleteField(),
-        });
-      }
-    } catch { /* offline or already removed */ }
-  }
-
   stopUserDocListener();
-  removeKey(PAIRED_KEY);
-  removeKey(SIGNED_IN_AT_KEY);
-  sessionSignedInAt = 0;
-
+  writeSlotPairLink(activeSlotId, null);
+  writeSlotSignedInAt(activeSlotId, 0);
   setAccountState({
     status: 'signedOut',
+    slotId: null,
     accountUid: null,
     authUid: null,
     isPaired: false,
@@ -1482,10 +1967,7 @@ export async function signOutAccount(): Promise<void> {
     devices: [],
     revokedNotice: false,
   });
-
-  try {
-    await signOut(getFirebaseAuth());
-  } catch { /* ignore */ }
+  try { await signOut(getFirebaseAuthForSlot(activeSlotId)); } catch { /* ignore */ }
   await executeNativeSignOut(isNativeFirebaseAuthAvailable(), loadNativeFirebaseAuth);
 }
 
@@ -1496,7 +1978,7 @@ export async function removeConnectedDevice(device: ConnectedDevice): Promise<vo
     await signOutAccount();
     return;
   }
-  const db = getFirebaseDb();
+  const db = getFirebaseDbForSlot(activeSlotId);
   const ref = doc(db, 'users', cur.accountUid);
   if (device.isPaired) {
     await updateDoc(ref, {
@@ -1529,7 +2011,7 @@ function bindPairPageHide(bind: boolean) {
   }
 }
 
-function completePairing(accountUid: string, anonUid: string, rawDoc: Record<string, unknown>) {
+function completePairingForSlot(slotId: string, accountUid: string, anonUid: string, rawDoc: Record<string, unknown>) {
   const rawProfile = rawDoc.profile as Record<string, any> | undefined;
   const profile: AccountProfile | undefined = rawProfile?.email
     ? {
@@ -1538,13 +2020,43 @@ function completePairing(accountUid: string, anonUid: string, rawDoc: Record<str
         photoURL: rawProfile.photoURL ? String(rawProfile.photoURL) : undefined,
       }
     : undefined;
-  writeJson(PAIRED_KEY, {
+  const now = Date.now();
+  writeSlotPairLink(slotId, {
     accountUid,
     anonUid,
     profile,
-    pairedAt: Date.now(),
-  } satisfies StoredPairLink);
-  attachUserDocListener(accountUid, anonUid, true, profile || null);
+    pairedAt: now,
+  });
+
+  const regRes = registerAccountInSlot(
+    slotId,
+    accountUid,
+    anonUid,
+    true,
+    profile || { email: '' },
+    { activate: slotId === activeSlotId, pairedAt: now, signedInAt: now },
+  );
+
+  if (slotId === activeSlotId) {
+    attachUserDocListener(slotId, accountUid, anonUid, true, profile || null);
+    return;
+  }
+
+  // Secondary slot finished pairing (e.g. TV QR "Add profile"): switch to it cleanly
+  void (async () => {
+    if (regRes.discardedSlotId) {
+      await disposeSlotApp(regRes.discardedSlotId);
+    }
+    if (regRes.replacedSlotId) {
+      await Promise.all(
+        [...beforeProfileRemoveHandlers].map((fn) =>
+          Promise.race([fn({ slotId: regRes.replacedSlotId!, isActive: false }).catch(() => {}), new Promise<void>((r) => setTimeout(r, 1500))]),
+        ),
+      );
+      await disposeSlotApp(regRes.replacedSlotId);
+    }
+    await switchDeviceProfile(regRes.slotId);
+  })();
 }
 
 /**
@@ -1552,11 +2064,12 @@ function completePairing(accountUid: string, anonUid: string, rawDoc: Record<str
  * Chrome approving it, so before discarding it check whether it was approved meanwhile (then finish
  * signing in) or is still waiting (then keep polling until it is approved or expires).
  */
-async function cleanupAbandonedPendingPair(anonUid: string) {
+async function cleanupAbandonedPendingPair(slotId: string, anonUid: string) {
   const stored = readJson<StoredPendingPair>(PENDING_PAIR_KEY);
   if (!stored || !stored.code || stored.anonUid !== anonUid) return;
+  if (stored.slotId && stored.slotId !== slotId) return;
   if (stored.code === activePendingPairCode) return;
-  const ref = doc(getFirebaseDb(), 'pairs', stored.code);
+  const ref = doc(getFirebaseDbForSlot(slotId), 'pairs', stored.code);
   const finish = async () => {
     removeKey(PENDING_PAIR_KEY);
     try { await deleteDoc(ref); } catch { /* already gone or offline */ }
@@ -1570,7 +2083,7 @@ async function cleanupAbandonedPendingPair(anonUid: string) {
     if (readJson<StoredPendingPair>(PENDING_PAIR_KEY)?.code !== stored.code) return;
     if (d && d.status === 'paired' && typeof d.uid === 'string' && d.uid) {
       logSignInStep('approved while the app was away, signing in');
-      completePairing(d.uid, anonUid, d);
+      completePairingForSlot(slotId, d.uid, anonUid, d);
       await finish();
       return;
     }
@@ -1581,75 +2094,115 @@ async function cleanupAbandonedPendingPair(anonUid: string) {
   await finish();
 }
 
-const pairingManager = createPairingManager({
-  ensureAnonUid: async () => {
-    const auth = getFirebaseAuth();
-    let user = auth.currentUser;
-    if (!user || !user.isAnonymous) {
-      if (user && !user.isAnonymous) throw new Error('Already signed in');
-      logSignInStep('anonymous sign-in…');
-      const cred = await stepTimeout(signInAnonymously(auth), 'anonymous', 20000);
-      user = cred.user;
-    }
-    logSignInStep('anonymous ok');
-    void cleanupAbandonedPendingPair(user.uid);
-    return user.uid;
-  },
-  getDeviceMeta: detectDeviceMeta,
-  docExists: async (code) => {
-    const snap = await getDoc(doc(getFirebaseDb(), 'pairs', code));
-    return snap.exists();
-  },
-  readDoc: async (code) => {
-    const ref = doc(getFirebaseDb(), 'pairs', code);
-    try {
-      const snap = await getDocFromServer(ref);
-      return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
-    } catch {
-      const snap = await getDoc(ref);
-      return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
-    }
-  },
-  createDoc: async (code, payload) => {
-    await setDoc(doc(getFirebaseDb(), 'pairs', code), payload);
-  },
-  deleteDoc: async (code) => {
-    await deleteDoc(doc(getFirebaseDb(), 'pairs', code));
-  },
-  subscribe: (code, onData, onError) =>
-    onSnapshot(
-      doc(getFirebaseDb(), 'pairs', code),
-      (snap) => onData(snap.exists() ? (snap.data() as Record<string, unknown>) : null),
-      (err) => onError(err),
-    ),
-  onPendingCodeChanged: (pending) => {
-    if (pending) {
-      activePendingPairCode = pending.code;
-      writeJson(PENDING_PAIR_KEY, pending satisfies StoredPendingPair);
-      if (!browserFlowActive) bindPairPageHide(true);
-    } else {
-      activePendingPairCode = null;
-      removeKey(PENDING_PAIR_KEY);
-      bindPairPageHide(false);
-    }
-  },
-  onBeforePaired: (_code, accountUid, anonUid, rawDoc) => completePairing(accountUid, anonUid, rawDoc),
+const pairingManagers = new Map<string, ReturnType<typeof createPairingManager>>();
 
-});
+function getPairingManagerForSlot(slotId: string) {
+  let mgr = pairingManagers.get(slotId);
+  if (mgr) return mgr;
+  mgr = createPairingManager({
+    ensureAnonUid: async () => {
+      const auth = getFirebaseAuthForSlot(slotId);
+      let user = auth.currentUser;
+      if (!user || !user.isAnonymous) {
+        if (user && !user.isAnonymous) throw new Error('Already signed in');
+        logSignInStep('anonymous sign-in…');
+        const cred = await stepTimeout(signInAnonymously(auth), 'anonymous', 20000);
+        user = cred.user;
+      }
+      logSignInStep('anonymous ok');
+      void cleanupAbandonedPendingPair(slotId, user.uid);
+      return user.uid;
+    },
+    getDeviceMeta: detectDeviceMeta,
+    docExists: async (code) => {
+      const snap = await getDoc(doc(getFirebaseDbForSlot(slotId), 'pairs', code));
+      return snap.exists();
+    },
+    readDoc: async (code) => {
+      const ref = doc(getFirebaseDbForSlot(slotId), 'pairs', code);
+      try {
+        const snap = await getDocFromServer(ref);
+        return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+      } catch {
+        const snap = await getDoc(ref);
+        return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+      }
+    },
+    createDoc: async (code, payload) => {
+      await setDoc(doc(getFirebaseDbForSlot(slotId), 'pairs', code), payload);
+    },
+    deleteDoc: async (code) => {
+      await deleteDoc(doc(getFirebaseDbForSlot(slotId), 'pairs', code));
+    },
+    subscribe: (code, onData, onError) =>
+      onSnapshot(
+        doc(getFirebaseDbForSlot(slotId), 'pairs', code),
+        (snap) => onData(snap.exists() ? (snap.data() as Record<string, unknown>) : null),
+        (err) => onError(err),
+      ),
+    onPendingCodeChanged: (pending) => {
+      if (pending) {
+        activePendingPairCode = pending.code;
+        activePendingPairSlot = slotId;
+        writeJson(PENDING_PAIR_KEY, { ...pending, slotId } satisfies StoredPendingPair);
+        if (!browserFlowActive) bindPairPageHide(true);
+      } else {
+        activePendingPairCode = null;
+        activePendingPairSlot = null;
+        removeKey(PENDING_PAIR_KEY);
+        bindPairPageHide(false);
+      }
+    },
+    onBeforePaired: (_code, accountUid, anonUid, rawDoc) => completePairingForSlot(slotId, accountUid, anonUid, rawDoc),
+  });
+  pairingManagers.set(slotId, mgr);
+  return mgr;
+}
+
+export async function cancelPairingForSlot(slotId: string): Promise<void> {
+  const mgr = pairingManagers.get(slotId);
+  if (mgr) await mgr.cancelActive();
+  const stored = readJson<StoredPendingPair>(PENDING_PAIR_KEY);
+  const curUid = slotInstances.get(slotId)?.auth?.currentUser?.uid;
+  if (stored?.code && (!stored.slotId || stored.slotId === slotId) && curUid && stored.anonUid === curUid) {
+    removeKey(PENDING_PAIR_KEY);
+    activePendingPairCode = null;
+    activePendingPairSlot = null;
+    bindPairPageHide(false);
+    try {
+      await deleteDoc(doc(getFirebaseDbForSlot(slotId), 'pairs', stored.code));
+    } catch { /* ignore */ }
+  }
+}
+
+/** Disposes an unused temporary slot (e.g. user cancelled Add Profile modal before signing in). */
+export async function disposeUnusedSlot(slotId: string): Promise<void> {
+  await cancelPairingForSlot(slotId);
+  pairingManagers.delete(slotId);
+  if (registryState.profiles.some((p) => p.slotId === slotId)) return;
+  if (slotId === activeSlotId) return;
+  await disposeSlotApp(slotId);
+}
 
 /** Cancels any active or in-flight pairing session and deletes its `pairs/{code}` document. */
 export async function cancelActivePairing(): Promise<void> {
-  await pairingManager.cancelActive();
-  const stored = readJson<StoredPendingPair>(PENDING_PAIR_KEY);
-  const curUid = fbAuth?.currentUser?.uid;
-  if (stored?.code && curUid && stored.anonUid === curUid) {
-    removeKey(PENDING_PAIR_KEY);
-    activePendingPairCode = null;
-    bindPairPageHide(false);
-    try {
-      await deleteDoc(doc(getFirebaseDb(), 'pairs', stored.code));
-    } catch { /* ignore */ }
-  }
+  const slotId = activePendingPairSlot || activeSlotId;
+  await cancelPairingForSlot(slotId);
+}
+
+export async function startPairingSessionForSlot(
+  slotId: string,
+  callbacks: {
+    onPaired?: (accountUid: string) => void;
+    onExpired?: () => void;
+    onError?: (err: Error) => void;
+  } = {},
+): Promise<PairingSession> {
+  return getPairingManagerForSlot(slotId).start({
+    onPaired: (accountUid) => callbacks.onPaired?.(accountUid),
+    onExpired: callbacks.onExpired,
+    onError: callbacks.onError,
+  });
 }
 
 /**
@@ -1661,18 +2214,14 @@ export async function startPairingSession(callbacks: {
   onExpired?: () => void;
   onError?: (err: Error) => void;
 } = {}): Promise<PairingSession> {
-  return pairingManager.start({
-    onPaired: (accountUid) => callbacks.onPaired?.(accountUid),
-    onExpired: callbacks.onExpired,
-    onError: callbacks.onError,
-  });
+  return startPairingSessionForSlot(activeSlotId, callbacks);
 }
 
 /** Reads pending pair info (for the confirmation screen on /#/pair?code=XXXX). */
 export async function peekPairingCode(rawCode: string): Promise<PairPreview> {
   const code = normalizePairCode(rawCode);
   if (!isPairCodeValid(code)) throw Object.assign(new Error('invalid'), { code: 'INVALID_CODE' });
-  const db = getFirebaseDb();
+  const db = getFirebaseDbForSlot(activeSlotId);
   const snap = await getDoc(doc(db, 'pairs', code));
   if (!snap.exists()) throw Object.assign(new Error('not found'), { code: 'NOT_FOUND' });
   const d = snap.data() as Record<string, any>;
@@ -1701,7 +2250,7 @@ export async function approvePairingCode(rawCode: string): Promise<{ deviceName:
   const code = normalizePairCode(rawCode);
   if (!isPairCodeValid(code)) throw Object.assign(new Error('invalid'), { code: 'INVALID_CODE' });
 
-  const db = getFirebaseDb();
+  const db = getFirebaseDbForSlot(activeSlotId);
   const pairRef = doc(db, 'pairs', code);
   const snap = await getDoc(pairRef);
   if (!snap.exists()) throw Object.assign(new Error('not found'), { code: 'NOT_FOUND' });
@@ -1722,7 +2271,6 @@ export async function approvePairingCode(rawCode: string): Promise<{ deviceName:
   const deviceType = (['tv', 'phone', 'desktop', 'web'].includes(d.deviceType) ? d.deviceType : 'phone') as DevicePlatform;
   const profile = cur.profile ? stripUndefined(cur.profile) : undefined;
 
-  // Ensure any in-flight first-login user doc initialization completes first so it cannot overwrite `devices`
   if (ensureUserDocInflight) {
     await Promise.race([ensureUserDocInflight.catch(() => {}), new Promise<void>((r) => setTimeout(r, 4000))]);
   }
@@ -1765,9 +2313,11 @@ export async function approvePairingCode(rawCode: string): Promise<{ deviceName:
 export function __cleanupFirebaseForTests() {
   cleanupBrowserSignInRuntime();
   setBrowserSignInState(IDLE_BROWSER_SIGNIN);
-  void pairingManager.cancelActive();
+  for (const mgr of pairingManagers.values()) {
+    void mgr.cancelActive();
+  }
   bindPairPageHide(false);
   stopUserDocListener();
-  if (authUnsub) { authUnsub(); authUnsub = null; }
+  stopAuthListener();
   authStarted = false;
 }

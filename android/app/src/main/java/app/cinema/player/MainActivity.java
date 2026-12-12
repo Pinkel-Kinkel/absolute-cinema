@@ -57,8 +57,13 @@ public class MainActivity extends BridgeActivity {
         ViewCompat.setOnApplyWindowInsetsListener(web, (v, insets) -> {
             Insets b = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             float d = getResources().getDisplayMetrics().density;
-            insetsJs = "(function(s){s.setProperty('--sat','" + (b.top / d) + "px');s.setProperty('--sab','" + (b.bottom / d)
-                + "px');s.setProperty('--sal','" + (b.left / d) + "px');s.setProperty('--sar','" + (b.right / d) + "px');})(document.documentElement.style)";
+            String top = (b.top / d) + "px";
+            String bottom = (b.bottom / d) + "px";
+            String left = (b.left / d) + "px";
+            String right = (b.right / d) + "px";
+            // Skip redundant setProperty calls so unchanged insets never trigger full-document style recalcs on TV.
+            insetsJs = "(function(e){if(!e)return;var s=e.style;var m=[['--sat','" + top + "'],['--sab','" + bottom + "'],['--sal','" + left + "'],['--sar','" + right + "']];"
+                + "for(var i=0;i<4;i++){if(s.getPropertyValue(m[i][0])!==m[i][1])s.setProperty(m[i][0],m[i][1]);}})(document.documentElement)";
             pushInsets();
             return insets;
         });

@@ -3,6 +3,7 @@ import { useLang, useT } from '../i18n';
 import {
   approvePairingCode,
   cancelActivePairing,
+  cancelPairingForSlot,
   clearRevokedNotice,
   getSignInUiCapabilities,
   isGoogleSignInCancelled,
@@ -15,6 +16,7 @@ import {
   cancelBrowserGoogleSignIn,
   signOutAccount,
   startPairingSession,
+  startPairingSessionForSlot,
   useAccount,
   type ConnectedDevice,
   type DevicePlatform,
@@ -23,6 +25,7 @@ import {
 import { syncAccountNow, useAccountSyncStatus } from '../api/accountSync';
 import { isPairCodeValid, normalizePairCode } from '../api/accountSyncCore';
 import { AccountQr } from './AccountQr';
+import { ConfirmDialog } from './ConfirmDialog';
 import { IconTrash, IconTv } from './Icons';
 import { Img, toast } from './ui';
 
@@ -102,10 +105,11 @@ function formatLastSeen(ts: number, lang: 'he' | 'en') {
  * Reusable 6-character code + QR box used on signed-out devices (Settings & first-run prompt).
  * TV-friendly: huge readable code, focusable action buttons, auto-closes when paired.
  */
-export function PairingCodeBox({ onCancel, onPaired, compact = false }: {
+export function PairingCodeBox({ onCancel, onPaired, compact = false, slotId }: {
   onCancel?: () => void;
   onPaired?: () => void;
   compact?: boolean;
+  slotId?: string;
 }) {
   const t = useT();
   const [session, setSession] = useState<PairingSession | null>(null);
@@ -117,12 +121,14 @@ export function PairingCodeBox({ onCancel, onPaired, compact = false }: {
   const mountedRef = useRef(true);
   const genRef = useRef(0);
 
+  const cancelSlotOrActive = () => (slotId ? cancelPairingForSlot(slotId) : cancelActivePairing());
+
   const handleCancel = () => {
     genRef.current += 1;
     const prev = sessionRef.current;
     sessionRef.current = null;
     if (prev) void prev.cancel();
-    else void cancelActivePairing();
+    else void cancelSlotOrActive();
     onCancel?.();
   };
 
@@ -135,10 +141,10 @@ export function PairingCodeBox({ onCancel, onPaired, compact = false }: {
     setExpired(false);
     setError('');
     if (prev) await prev.cancel();
-    else await cancelActivePairing();
+    else await cancelSlotOrActive();
     if (!mountedRef.current || genRef.current !== myGen) return;
     try {
-      const s = await startPairingSession({
+      const callbacks = {
         onPaired: () => {
           toast(t('accountPairedSuccess'));
           onPaired?.();
@@ -152,7 +158,10 @@ export function PairingCodeBox({ onCancel, onPaired, compact = false }: {
           if (!mountedRef.current || genRef.current !== myGen) return;
           setError(t('accountPairError'));
         },
-      });
+      };
+      const s = slotId
+        ? await startPairingSessionForSlot(slotId, callbacks)
+        : await startPairingSession(callbacks);
       if (!mountedRef.current || genRef.current !== myGen) {
         void s.cancel();
         return;
@@ -179,7 +188,7 @@ export function PairingCodeBox({ onCancel, onPaired, compact = false }: {
       const prev = sessionRef.current;
       sessionRef.current = null;
       if (prev) void prev.cancel();
-      else void cancelActivePairing();
+      else void cancelSlotOrActive();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -277,6 +286,12 @@ export function AccountSection() {
   const [approveErr, setApproveErr] = useState('');
   const [syncBusy, setSyncBusy] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<
+    | { kind: 'signout'; message: string }
+    | { kind: 'device'; device: ConnectedDevice; message: string }
+    | null
+  >(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const ui = getSignInUiCapabilities();
   const googleLabel = ui.surface === 'desktop' ? t('accountSignInGoogle') : t('accountSignInGmail');
@@ -343,24 +358,36 @@ export function AccountSection() {
     toast(ok ? t('stremioSyncDone') : t('stremioSyncFailed'));
   };
 
-  const handleRemoveDevice = async (dev: ConnectedDevice) => {
+  const handleRemoveDevice = (dev: ConnectedDevice) => {
     if (removingId) return;
     const msg = dev.isCurrent ? t('accountSignOutConfirm') : `${t('accountRemoveDeviceConfirm')} (${dev.name})?`;
-    if (!confirm(msg)) return;
-    setRemovingId(dev.id);
+    setConfirmAction({ kind: 'device', device: dev, message: msg });
+  };
+
+  const handleSignOut = () => {
+    setConfirmAction({ kind: 'signout', message: t('accountSignOutConfirm') });
+  };
+
+  const runConfirmed = async () => {
+    if (!confirmAction || confirmBusy) return;
+    setConfirmBusy(true);
     try {
-      await removeConnectedDevice(dev);
-      toast(dev.isCurrent ? t('accountSignedOutToast') : t('accountDeviceRemovedToast'));
+      if (confirmAction.kind === 'signout') {
+        await signOutAccount();
+        toast(t('accountSignedOutToast'));
+      } else {
+        const dev = confirmAction.device;
+        setRemovingId(dev.id);
+        await removeConnectedDevice(dev);
+        toast(dev.isCurrent ? t('accountSignedOutToast') : t('accountDeviceRemovedToast'));
+      }
     } catch {
       toast(t('error'));
     } finally {
       setRemovingId(null);
+      setConfirmBusy(false);
+      setConfirmAction(null);
     }
-  };
-
-  const handleSignOut = async () => {
-    await signOutAccount();
-    toast(t('accountSignedOutToast'));
   };
 
   if (account.status === 'loading') {
@@ -498,6 +525,15 @@ export function AccountSection() {
             </div>
           )}
         </div>
+
+        <ConfirmDialog
+          open={Boolean(confirmAction)}
+          message={confirmAction?.message || ''}
+          confirmLabel={confirmAction?.kind === 'signout' ? t('accountSignOut') : t('remove')}
+          busy={confirmBusy}
+          onConfirm={() => void runConfirmed()}
+          onCancel={() => setConfirmAction(null)}
+        />
       </>
     );
   }

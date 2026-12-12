@@ -259,8 +259,10 @@ function NavSearch({ path }: { path: string }) {
       setOpen(false);
     } else if (document.activeElement !== input.current) {
       setVal(fromRoute());
-      // Only focus when visible (on phone widths NavSearch is hidden and Search.tsx owns the input)
-      if (input.current && input.current.offsetParent !== null) input.current.focus();
+      // Only focus when visible (on phone widths NavSearch is hidden; on TV never pop the keyboard automatically)
+      if (input.current && input.current.offsetParent !== null && !document.documentElement.classList.contains('tv')) {
+        input.current.focus();
+      }
     }
   }, [onSearch, path]);
 
@@ -269,8 +271,18 @@ function NavSearch({ path }: { path: string }) {
     const onPointerDown = (e: PointerEvent) => {
       if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
     };
+    const onBack = (e: Event) => {
+      e.preventDefault();
+      setOpen(false);
+      setActiveIdx(-1);
+      input.current?.focus({ preventScroll: true });
+    };
     document.addEventListener('pointerdown', onPointerDown);
-    return () => document.removeEventListener('pointerdown', onPointerDown);
+    window.addEventListener('ac-back', onBack);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('ac-back', onBack);
+    };
   }, [open]);
 
   const change = (v: string) => {

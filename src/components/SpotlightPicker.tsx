@@ -528,11 +528,17 @@ export function SpotlightPicker({
         }
       }
     };
+    const onAcBack = (e: Event) => {
+      e.preventDefault();
+      closeRef.current();
+    };
     window.addEventListener('keydown', onKey, true);
+    window.addEventListener('ac-back', onAcBack);
     return () => {
       cancelAnimationFrame(raf);
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('ac-back', onAcBack);
       savedTab.forEach((prev, el) => {
         if (prev === null) el.removeAttribute('tabindex');
         else el.setAttribute('tabindex', prev);

@@ -74,7 +74,8 @@
   .discover-grid .card-inner { border-radius: 9px; }
   .discover-grid .card-label { font-size: 12.5px; margin-top: 6px; }
   .discover-grid .card-year { font-size: 11px; }
-  .discover-grid .card-ratings { transform: scale(.78); transform-origin: top left; }
+  .discover-grid .card-ratings { transform: scale(.78); transform-origin: top right; }
+  [dir='rtl'] .discover-grid .card-ratings { transform-origin: top left; }
   .discover-grid .card-badge, .discover-grid .card-check { transform: scale(.8); }
 }
 
@@ -297,6 +298,16 @@
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+[dir='rtl'] .discover-col-title,
+[dir='rtl'] .discover-col-desc {
+  text-align: right;
+}
+
+[dir='ltr'] .discover-col-title,
+[dir='ltr'] .discover-col-desc {
+  text-align: left;
 }
 
 .discover-col-body {

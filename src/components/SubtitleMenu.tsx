@@ -110,16 +110,17 @@ export function SubtitleMenu(props: {
     </div>
   );
 
+  const rtl = uiLang === 'he';
   const header = (title: string) => (
     <button className="sm-back" onClick={() => setView('main')}>
-      {document.documentElement.dir === 'rtl' ? <IconFwd width={18} height={18} /> : <IconBack width={18} height={18} />}
+      {rtl ? <IconFwd width={18} height={18} /> : <IconBack width={18} height={18} />}
       <span>{title}</span>
     </button>
   );
 
   return (
     <AnimatePresence mode="wait" initial={false}>
-      <motion.div key={view} initial={{ opacity: 0, x: view === 'main' ? -12 : 12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
+      <motion.div key={view} initial={{ opacity: 0, x: (rtl ? -1 : 1) * (view === 'main' ? -12 : 12) }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
         {view === 'main' && (
           <>
             <h4>{t('subtitles')}</h4>

@@ -208,13 +208,13 @@ function ContinueRow({ tab }: { tab: Tab }) {
     return () => { live = false; };
   }, [list, lang]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!list.length) return null;
+  const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
+  const cards = list.map((h: HistoryEntry, i) => (
+    <ContinueCard key={h.item.id} entry={{ ...h, item: localized.lang === lang ? localized.items[h.item.id] || h.item : h.item }} index={i} onRemove={() => removeFromContinue(h.item.id)} />
+  ));
   return (
     <RowShell title={t('continueWatching')} count={list.length}>
-      <AnimatePresence>
-        {list.map((h: HistoryEntry, i) => (
-          <ContinueCard key={h.item.id} entry={{ ...h, item: localized.lang === lang ? localized.items[h.item.id] || h.item : h.item }} index={i} onRemove={() => removeFromContinue(h.item.id)} />
-        ))}
-      </AnimatePresence>
+      {isTv ? cards : <AnimatePresence>{cards}</AnimatePresence>}
     </RowShell>
   );
 }

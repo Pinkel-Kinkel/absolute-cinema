@@ -23,20 +23,34 @@ export function CollectionModal({ collection, onClose }: CollectionModalProps) {
   const [error, setError] = useState(false);
   const [retryTick, setRetryTick] = useState(0);
 
-  // Lock background scroll and close on Escape
+  // Lock background scroll, focus modal on TV, and close on Escape / Android TV Back
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
+    const prevFocused = document.activeElement as HTMLElement | null;
     document.body.style.overflow = 'hidden';
+    const raf = requestAnimationFrame(() => {
+      const first = document.querySelector<HTMLElement>('.discover-col-modal a.card, .discover-col-close');
+      first?.focus({ preventScroll: true });
+    });
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack') {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
-    document.addEventListener('keydown', onKey);
+    const onAcBack = (e: Event) => {
+      e.preventDefault();
+      onClose();
+    };
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('ac-back', onAcBack);
     return () => {
+      cancelAnimationFrame(raf);
       document.body.style.overflow = prevOverflow;
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('ac-back', onAcBack);
+      if (prevFocused && document.contains(prevFocused)) prevFocused.focus({ preventScroll: true });
     };
   }, [onClose]);
 

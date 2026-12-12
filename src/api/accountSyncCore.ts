@@ -2375,3 +2375,236 @@ export function createPairingManager(adapter: PairSessionAdapter) {
 
   return { start, cancelActive };
 }
+
+// ---------- 9. Multi-account device profile registry (one Google account = one profile) ----------
+
+export const DEFAULT_FIREBASE_SLOT = '[DEFAULT]';
+
+export const PROFILE_AVATAR_COLORS = [
+  '#ff4d5a',
+  '#2f80ed',
+  '#f2a93b',
+  '#27ae60',
+  '#9b51e0',
+  '#ff6b26',
+  '#56ccf2',
+  '#eb5757',
+] as const;
+
+export interface DeviceAccountProfile {
+  email: string;
+  displayName?: string;
+  photoURL?: string;
+}
+
+export interface DeviceProfileEntry {
+  slotId: string;
+  accountUid: string;
+  authUid: string;
+  isPaired: boolean;
+  profile: DeviceAccountProfile;
+  signedInAt: number;
+  pairedAt?: number;
+  addedAt: number;
+  color: string;
+  legacySubProfiles?: ProfileMeta[];
+}
+
+export interface DeviceProfilesRegistry {
+  activeSlotId: string | null;
+  profiles: DeviceProfileEntry[];
+}
+
+export function emptyDeviceProfilesRegistry(): DeviceProfilesRegistry {
+  return { activeSlotId: null, profiles: [] };
+}
+
+export function pickSlotColor(index: number, seed?: string): string {
+  if (seed) {
+    let h = 0;
+    for (let i = 0; i < seed.length; i++) h = (Math.imul(31, h) + seed.charCodeAt(i)) | 0;
+    return PROFILE_AVATAR_COLORS[Math.abs(h) % PROFILE_AVATAR_COLORS.length];
+  }
+  return PROFILE_AVATAR_COLORS[Math.abs(index) % PROFILE_AVATAR_COLORS.length];
+}
+
+export function generateSlotId(now = Date.now(), rand?: string): string {
+  const suffix = rand ?? Math.random().toString(36).slice(2, 6);
+  return `prof_${now.toString(36)}_${suffix}`;
+}
+
+export function mergeDeviceAccountProfile(
+  prev: DeviceAccountProfile | null | undefined,
+  next: DeviceAccountProfile | null | undefined,
+): DeviceAccountProfile {
+  const email = (next?.email || prev?.email || '').trim();
+  const displayName = (next?.displayName || prev?.displayName || '').trim() || undefined;
+  const photoURL = (next?.photoURL || prev?.photoURL || '').trim() || undefined;
+  return stripUndefined({ email, displayName, photoURL });
+}
+
+export function getDisplayNameForAccount(
+  profile: DeviceAccountProfile | null | undefined,
+  fallback = '',
+): string {
+  return profile?.displayName?.trim() || profile?.email?.trim() || fallback;
+}
+
+/**
+ * Inserts or updates a Google-account profile in this device's registry.
+ * Deduplicates by `accountUid` so adding an already-present Google account never creates duplicates.
+ * Never changes `activeSlotId` unless `opts.activate` is explicitly true or no active slot exists yet.
+ */
+export function upsertDeviceProfile(
+  reg: DeviceProfilesRegistry,
+  entry: Omit<DeviceProfileEntry, 'addedAt' | 'color'> & { addedAt?: number; color?: string },
+  opts: { activate?: boolean; now?: number } = {},
+): {
+  registry: DeviceProfilesRegistry;
+  slotId: string;
+  discardedSlotId?: string;
+  replacedSlotId?: string;
+} {
+  const now = opts.now ?? Date.now();
+  const existingByUid = reg.profiles.find((p) => p.accountUid === entry.accountUid);
+  const existingBySlot = reg.profiles.find((p) => p.slotId === entry.slotId);
+
+  let nextProfiles = [...reg.profiles];
+  let chosenSlotId = entry.slotId;
+  let discardedSlotId: string | undefined;
+  let replacedSlotId: string | undefined;
+
+  if (existingByUid) {
+    if (existingByUid.slotId === entry.slotId) {
+      const updated: DeviceProfileEntry = stripUndefined({
+        ...existingByUid,
+        authUid: entry.authUid,
+        isPaired: entry.isPaired,
+        profile: mergeDeviceAccountProfile(existingByUid.profile, entry.profile),
+        signedInAt: entry.signedInAt || existingByUid.signedInAt,
+        pairedAt: entry.pairedAt ?? existingByUid.pairedAt,
+        color: entry.color || existingByUid.color,
+        legacySubProfiles: entry.legacySubProfiles ?? existingByUid.legacySubProfiles,
+      });
+      nextProfiles = nextProfiles.map((p) => (p.slotId === existingByUid.slotId ? updated : p));
+    } else if (entry.slotId !== DEFAULT_FIREBASE_SLOT && existingByUid.isPaired === entry.isPaired && existingByUid.authUid === entry.authUid) {
+      // Exact same auth session already registered on an existing slot: keep existing slot, discard temp slot
+      const updated: DeviceProfileEntry = stripUndefined({
+        ...existingByUid,
+        profile: mergeDeviceAccountProfile(existingByUid.profile, entry.profile),
+        signedInAt: entry.signedInAt || existingByUid.signedInAt,
+        pairedAt: entry.pairedAt ?? existingByUid.pairedAt,
+      });
+      nextProfiles = nextProfiles.map((p) => (p.slotId === existingByUid.slotId ? updated : p));
+      chosenSlotId = existingByUid.slotId;
+      discardedSlotId = entry.slotId;
+    } else {
+      // Re-authenticated same account in a new slot (e.g. direct Google or fresh pairing): replace old slot cleanly
+      replacedSlotId = existingByUid.slotId;
+      const updated: DeviceProfileEntry = stripUndefined({
+        slotId: entry.slotId,
+        accountUid: entry.accountUid,
+        authUid: entry.authUid,
+        isPaired: entry.isPaired,
+        profile: mergeDeviceAccountProfile(existingByUid.profile, entry.profile),
+        signedInAt: entry.signedInAt || now,
+        pairedAt: entry.pairedAt ?? existingByUid.pairedAt,
+        addedAt: existingByUid.addedAt,
+        color: entry.color || existingByUid.color,
+        legacySubProfiles: entry.legacySubProfiles ?? existingByUid.legacySubProfiles,
+      });
+      nextProfiles = nextProfiles.map((p) => (p.slotId === existingByUid.slotId ? updated : p));
+      chosenSlotId = entry.slotId;
+    }
+  } else if (existingBySlot) {
+    // A different account signed into an existing slot (e.g. [DEFAULT] after sign-out)
+    const updated: DeviceProfileEntry = stripUndefined({
+      slotId: entry.slotId,
+      accountUid: entry.accountUid,
+      authUid: entry.authUid,
+      isPaired: entry.isPaired,
+      profile: mergeDeviceAccountProfile(null, entry.profile),
+      signedInAt: entry.signedInAt || now,
+      pairedAt: entry.pairedAt,
+      addedAt: entry.addedAt ?? now,
+      color: entry.color || pickSlotColor(nextProfiles.length, entry.accountUid),
+      legacySubProfiles: entry.legacySubProfiles,
+    });
+    nextProfiles = nextProfiles.map((p) => (p.slotId === entry.slotId ? updated : p));
+  } else {
+    const created: DeviceProfileEntry = stripUndefined({
+      slotId: entry.slotId,
+      accountUid: entry.accountUid,
+      authUid: entry.authUid,
+      isPaired: entry.isPaired,
+      profile: mergeDeviceAccountProfile(null, entry.profile),
+      signedInAt: entry.signedInAt || now,
+      pairedAt: entry.pairedAt,
+      addedAt: entry.addedAt ?? now,
+      color: entry.color || pickSlotColor(nextProfiles.length, entry.accountUid),
+      legacySubProfiles: entry.legacySubProfiles,
+    });
+    nextProfiles.push(created);
+  }
+
+  let nextActive = reg.activeSlotId;
+  if (replacedSlotId && nextActive === replacedSlotId) {
+    nextActive = chosenSlotId;
+  }
+  if (opts.activate || !nextActive || !nextProfiles.some((p) => p.slotId === nextActive)) {
+    nextActive = chosenSlotId;
+  }
+
+  return {
+    registry: { activeSlotId: nextActive, profiles: nextProfiles },
+    slotId: chosenSlotId,
+    discardedSlotId,
+    replacedSlotId,
+  };
+}
+
+/**
+ * Removes a profile from this device's registry.
+ * Keeps `activeSlotId` untouched unless the removed slot was the active one.
+ */
+export function removeDeviceProfileFromRegistry(
+  reg: DeviceProfilesRegistry,
+  slotId: string,
+): {
+  registry: DeviceProfilesRegistry;
+  removed: DeviceProfileEntry | null;
+  nextActiveSlotId: string | null;
+} {
+  const removed = reg.profiles.find((p) => p.slotId === slotId) || null;
+  const remaining = reg.profiles.filter((p) => p.slotId !== slotId);
+  let nextActiveSlotId = reg.activeSlotId;
+  if (reg.activeSlotId === slotId || (nextActiveSlotId && !remaining.some((p) => p.slotId === nextActiveSlotId))) {
+    nextActiveSlotId = remaining[0]?.slotId || null;
+  }
+  return {
+    registry: { activeSlotId: nextActiveSlotId, profiles: remaining },
+    removed,
+    nextActiveSlotId,
+  };
+}
+
+/** Explicit user-initiated profile switch. Never alters anything if `slotId` is not registered. */
+export function setActiveDeviceSlot(
+  reg: DeviceProfilesRegistry,
+  slotId: string,
+): DeviceProfilesRegistry {
+  if (!reg.profiles.some((p) => p.slotId === slotId)) return reg;
+  if (reg.activeSlotId === slotId) return reg;
+  return { ...reg, activeSlotId: slotId };
+}
+
+/**
+ * Returns extra old local sub-profiles (beyond the primary profile) from the previous local-partition design.
+ * Normal single-profile accounts return `[]`.
+ */
+export function getLegacySubProfiles(state: Pick<AppState, 'profiles' | 'activeProfile'>): ProfileMeta[] {
+  const list = Array.isArray(state.profiles) ? state.profiles : [];
+  if (list.length <= 1) return [];
+  const primaryId = list[0]?.id;
+  return list.filter((p) => p && p.id && p.id !== primaryId);
+}

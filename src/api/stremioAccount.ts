@@ -1,7 +1,7 @@
 // Stremio account sign-in and two-way sync (addons, library/progress, likes).
 // All network calls go through /api/* so CORS works identically on PC (server), Android (native) and web proxy.
 import { useSyncExternalStore } from 'react';
-import { getState, OPENSUBTITLES_ADDON, setState, updateSettings } from '../store.ts';
+import { getState, onStoreChange, OPENSUBTITLES_ADDON, setState, updateSettings } from '../store.ts';
 import type { AppState, EpisodeProgress, HistoryEntry, Item, Kind, Rating, StremioAccountInfo } from '../types.ts';
 
 let apiFn: typeof import('./backendClient').api | null = null;
@@ -1176,15 +1176,26 @@ function scheduleQuickCheck() {
   }, 80);
 }
 
+/** Resets Stremio sync observer baseline after switching device account profiles. */
+export function resetStremioSyncBaseline() {
+  clearTimers();
+  pendingListIds.clear();
+  pendingProgressIds.clear();
+  const s = getState();
+  lastObservedState = s;
+  syncedAuthKey = s.settings.stremio?.authKey || '';
+}
+
 /** Starts background store observation and (when signed in) runs startup sync once. */
 export function initStremioSync(runInitialSync = true) {
   if (typeof window === 'undefined') return;
   if (!started) {
     started = true;
     lastObservedState = getState();
-    window.setInterval(checkStoreChanges, 1500);
-    window.addEventListener('click', scheduleQuickCheck, { passive: true });
-    window.addEventListener('keyup', scheduleQuickCheck, { passive: true });
+    // Event-driven store observation (no 1.5s background polling that causes periodic TV frame drops)
+    onStoreChange(() => scheduleQuickCheck());
+    // One-shot check after server hydration in case authKey arrived via loadFromServer()
+    window.setTimeout(checkStoreChanges, 2500);
     // Flush progress immediately when playback pauses (capture phase catches non-bubbling <video> pause)
     document.addEventListener('pause', () => {
       window.setTimeout(() => flushPendingSync(false), 150);

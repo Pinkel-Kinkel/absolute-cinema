@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { createParty, joinParty, leaveParty, useParty, broadcast, partyName, onPartyMessage } from '../lib/party';
-import { activeProfile } from '../store';
+import { useActiveProfileDisplay } from './Profiles';
 import { useT } from '../i18n';
 import { toast } from './ui';
 
@@ -20,7 +20,7 @@ export function PartyPanel() {
   const party = useParty();
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
-  const name = activeProfile().name;
+  const name = useActiveProfileDisplay().name || 'Guest';
 
   const create = async () => {
     setBusy(true);

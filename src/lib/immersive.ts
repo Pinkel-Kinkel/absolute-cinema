@@ -36,10 +36,13 @@ export interface ExitImmersiveOptions {
   portrait?: boolean;
 }
 
-/** Enter immersive playback: hide Android status/nav bars + lock landscape on phones. */
+/** Enter immersive playback: hide Android status/nav bars (+ lock landscape on phones only). */
 export async function enterImmersive(opts: EnterImmersiveOptions = {}): Promise<boolean> {
-  if (typeof window === 'undefined' || isTvEnv()) return false;
-  const landscape = opts.landscape !== false;
+  if (typeof window === 'undefined') return false;
+  const tv = isTvEnv();
+  // On TV, never lock orientation (landscape: false only hides system bars + keeps screen on)
+  if (tv && opts.landscape !== false) return false;
+  const landscape = !tv && opts.landscape !== false;
   let ok = false;
 
   if (hasNativePlugin()) {

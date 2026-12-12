@@ -1,10 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
-import { activeProfile, useStore } from '../store';
+import { useStore } from '../store';
 import { useT } from '../i18n';
 import { navigate } from '../router';
 import { useAccount } from '../api/firebase';
-import { Avatar } from '../components/Profiles';
+import { Avatar, useActiveProfileDisplay } from '../components/Profiles';
 import { usePhoneLayout } from '../components/MobileTabs';
 import { IconBack } from '../components/Icons';
 import {
@@ -50,8 +50,7 @@ export function Settings({ group }: { group?: string } = {}) {
   const isPhone = usePhoneLayout();
   const tv = isTvMode();
   const s = useStore((x) => x.settings);
-  useStore((x) => x.activeProfile);
-  const me = activeProfile();
+  const me = useActiveProfileDisplay();
   const account = useAccount();
 
   const activeGroup = getActiveSettingsGroup(group, isPhone);
@@ -63,7 +62,7 @@ export function Settings({ group }: { group?: string } = {}) {
     const first = contentRef.current?.querySelector<HTMLElement>(CONTENT_FOCUSABLE);
     if (first) {
       first.focus({ preventScroll: true });
-      first.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      first.scrollIntoView({ block: 'nearest', behavior: tv ? 'auto' : 'smooth' });
     }
   };
 
@@ -91,13 +90,10 @@ export function Settings({ group }: { group?: string } = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tv]);
 
-  // Handle TV Back (content -> sidebar) and Phone Escape (group -> index)
+  // Handle TV Back (content -> sidebar, both keyboard and Android ac-back) and Phone Escape (group -> index)
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!isBackKey(e.key)) return;
+    const handleBack = (e: Event): boolean => {
       const target = document.activeElement as HTMLElement | null;
-      if (e.key === 'Backspace' && isTextInputElement(target)) return;
-
       const action = resolveBackAction({
         modalOpen: isSettingsModalOpen(),
         isTv: tv,
@@ -111,16 +107,34 @@ export function Settings({ group }: { group?: string } = {}) {
         e.stopPropagation();
         const btn = navBtnRefs.current[activeGroup || DEFAULT_SETTINGS_GROUP];
         btn?.focus({ preventScroll: true });
-        btn?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        btn?.scrollIntoView({ block: 'nearest', behavior: tv ? 'auto' : 'smooth' });
+        return true;
       } else if (action === 'phone-index') {
         e.preventDefault();
         e.stopPropagation();
         navigate('/settings');
+        return true;
       }
+      return false;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isBackKey(e.key)) return;
+      const target = document.activeElement as HTMLElement | null;
+      if (e.key === 'Backspace' && isTextInputElement(target)) return;
+      handleBack(e);
+    };
+    const onAcBack = (e: Event) => {
+      if (isSettingsModalOpen()) return;
+      handleBack(e);
     };
 
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('ac-back', onAcBack);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('ac-back', onAcBack);
+    };
   }, [tv, isPhone, activeGroup]);
 
   // Phone iOS-style category index when on #/settings with no group selected

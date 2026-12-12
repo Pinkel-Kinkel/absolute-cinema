@@ -10,7 +10,7 @@ export function backgroundTrailerUrl(videoId: string, opts: { start?: number; la
   });
   if (opts.start) p.set('start', String(opts.start));
   if (opts.lang) p.set('hl', opts.lang);
-  if (typeof location !== 'undefined') p.set('origin', location.origin);
+  if (typeof location !== 'undefined' && /^https?:\/\//i.test(location.origin)) p.set('origin', location.origin);
   return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?${p.toString()}`;
 }
 

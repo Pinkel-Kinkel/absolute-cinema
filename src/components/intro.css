@@ -62,8 +62,7 @@
 /* thin anamorphic flare across the screen at the moment of ignition */
 .intro-flare {
   position: absolute;
-  left: 0;
-  right: 0;
+  inset-inline: 0;
   top: 50%;
   height: 2px;
   margin-top: -1px;

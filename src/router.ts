@@ -15,7 +15,10 @@ export function useRoute() {
 export function navigate(path: string, replace = false) {
   if (replace) history.replaceState(null, '', '#' + path);
   else location.hash = path;
-  if (replace) subs.forEach((f) => f());
+  if (replace) {
+    subs.forEach((f) => f());
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ac-route'));
+  }
 }
 
 export function back(fallback = '/') {

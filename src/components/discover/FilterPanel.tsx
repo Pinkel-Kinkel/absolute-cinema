@@ -38,24 +38,34 @@ export function FilterPanel({ year, years, yearRequired = false, onYearChange, o
   const [focusIdx, setFocusIdx] = useState(0);
   const [flip, setFlip] = useState(false);
 
-  // Close on outside click or Escape
+  // Close on outside click, Escape, or Android TV Back (ac-back)
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) onOpenChange(false);
     };
+    const closeAndFocus = () => {
+      onOpenChange(false);
+      btnRef.current?.focus({ preventScroll: true });
+    };
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack') {
         e.preventDefault();
-        onOpenChange(false);
-        btnRef.current?.focus();
+        e.stopPropagation();
+        closeAndFocus();
       }
     };
+    const onAcBack = (e: Event) => {
+      e.preventDefault();
+      closeAndFocus();
+    };
     document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('ac-back', onAcBack);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('ac-back', onAcBack);
     };
   }, [open, onOpenChange]);
 
@@ -172,6 +182,7 @@ export function FilterPanel({ year, years, yearRequired = false, onYearChange, o
             >
               {options.map((y, idx) => {
                 const selected = y === year;
+                const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
                 return (
                   <button
                     key={y || 'all'}
@@ -179,9 +190,10 @@ export function FilterPanel({ year, years, yearRequired = false, onYearChange, o
                     role="option"
                     aria-selected={selected}
                     data-idx={idx}
-                    tabIndex={idx === focusIdx ? 0 : -1}
+                    tabIndex={isTv || idx === focusIdx ? 0 : -1}
                     className={`discover-opt ${selected ? 'selected' : ''}`}
                     onClick={() => pick(y)}
+                    onFocus={() => setFocusIdx(idx)}
                     onMouseEnter={() => setFocusIdx(idx)}
                   >
                     <span className="discover-opt-label">{y || t('discoverAllYears')}</span>

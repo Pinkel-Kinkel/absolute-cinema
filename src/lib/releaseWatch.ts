@@ -1006,6 +1006,18 @@ export function getReleaseAlertsRawState(): ReleaseAlertsState {
   return alertState;
 }
 
+/** Reloads release alerts from localStorage (used when switching profiles on this device). */
+export function reloadLocalReleaseAlerts(): void {
+  detachCloudSync();
+  alertState = loadLocalState();
+  emitState({ persist: false, sync: false });
+}
+
+/** Flushes pending release alert writes before switching or removing a profile. */
+export function flushReleaseAlertsBeforeSwitch(): Promise<void> {
+  return flushCloudSync();
+}
+
 // ---------- user actions on the board ----------
 
 export function markAlertRead(id: string): void {

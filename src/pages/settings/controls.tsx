@@ -2,60 +2,21 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useT } from '../../i18n';
 import { isTV } from '../../lib/tvnav';
+import { isModalTrapOpen, useModalFocusTrap } from '../../lib/modalTrap';
 import { usePhoneLayout } from '../../components/MobileTabs';
 import { IconCheck, IconX } from '../../components/Icons';
 import { Segmented, Switch, toast } from '../../components/ui';
 import { isBackKey } from './groups';
 
-const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([type=hidden]), select, [tabindex]:not([tabindex="-1"])';
-
-let openModalCount = 0;
+export { useModalFocusTrap };
 
 export function isSettingsModalOpen(): boolean {
-  return openModalCount > 0 || Boolean(document.querySelector('.spot-modal-wrap'));
+  return isModalTrapOpen() || Boolean(document.querySelector('.spot-modal-wrap, .pg-modal'));
 }
 
 export function isTvMode(): boolean {
   if (typeof document === 'undefined') return false;
   return document.documentElement.classList.contains('tv') || isTV();
-}
-
-/**
- * Temporarily marks focusable elements outside `container` with tabindex="-1"
- * so both standard Tab navigation and `tvnav.ts` D-pad stay trapped inside the open modal.
- */
-export function useModalFocusTrap(open: boolean, containerRef: React.RefObject<HTMLElement | null>) {
-  useEffect(() => {
-    if (!open) return;
-    openModalCount += 1;
-    const prevFocused = document.activeElement as HTMLElement | null;
-    const saved = new Map<HTMLElement, string | null>();
-
-    const applyTrap = () => {
-      const box = containerRef.current;
-      if (!box) return;
-      const all = document.querySelectorAll<HTMLElement>(FOCUSABLE_SEL);
-      all.forEach((el) => {
-        if (box.contains(el)) return;
-        if (el.tabIndex < 0) return;
-        saved.set(el, el.getAttribute('tabindex'));
-        el.setAttribute('tabindex', '-1');
-      });
-    };
-
-    const raf = requestAnimationFrame(applyTrap);
-    return () => {
-      cancelAnimationFrame(raf);
-      openModalCount = Math.max(0, openModalCount - 1);
-      saved.forEach((prev, el) => {
-        if (prev === null) el.removeAttribute('tabindex');
-        else el.setAttribute('tabindex', prev);
-      });
-      if (prevFocused && document.contains(prevFocused)) {
-        try { prevFocused.focus({ preventScroll: true }); } catch { /* ignore */ }
-      }
-    };
-  }, [open, containerRef]);
 }
 
 export function SettingsCard({
@@ -209,11 +170,17 @@ export function SettingsSelectRow<T extends string>({
         next?.focus();
       }
     };
+    const onAcBack = (e: Event) => {
+      e.preventDefault();
+      setOpen(false);
+    };
     window.addEventListener('keydown', onKey, true);
+    window.addEventListener('ac-back', onAcBack);
     return () => {
       window.clearTimeout(focusTimer);
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('ac-back', onAcBack);
     };
   }, [open, tv]);
 

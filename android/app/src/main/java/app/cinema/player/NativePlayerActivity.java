@@ -1,6 +1,7 @@
 package app.cinema.player;
 
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.Canvas;
@@ -48,6 +49,7 @@ import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.PlayerView;
 import androidx.media3.ui.SubtitleView;
@@ -92,7 +94,10 @@ public class NativePlayerActivity extends AppCompatActivity {
     private final List<TextView> buttons = new ArrayList<>();
     private final List<TextView> menuButtons = new ArrayList<>();
     private TextView playButton;
+    private TextView subsButton;
     private TextView actionButton;
+    private String lastPlayLabel = "";
+    private String lastActionLabel = "";
     private Timeline timeline;
     private View menuReturnFocus;
     private boolean controlsVisible;
@@ -107,7 +112,8 @@ public class NativePlayerActivity extends AppCompatActivity {
         @Override public void run() {
             if (player == null || isFinishing()) return;
             refreshControls();
-            handler.postDelayed(this, 250);
+            // Redraw timeline 4x/sec only while controls are visible; poll 1x/sec when hidden for skip/next prompts.
+            handler.postDelayed(this, controlsVisible ? 250 : 1000);
         }
     };
     private PlayerView playerView;
@@ -140,7 +146,14 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             originalDisplayModeId = getWindow().getAttributes().preferredDisplayModeId;
         }
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            | WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
+        getWindow().setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         hideSystemBars();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -191,15 +204,21 @@ public class NativePlayerActivity extends AppCompatActivity {
     private void createPlayerView() {
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
+        root.setFitsSystemWindows(false);
         root.setFocusable(true);
         root.setFocusableInTouchMode(true);
         playerView = new PlayerView(this);
         playerView.setBackgroundColor(Color.BLACK);
+        playerView.setFitsSystemWindows(false);
+        playerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
         playerView.setUseController(false);
+        playerView.setControllerAutoShow(false);
+        playerView.setKeepContentOnPlayerReset(true);
         playerView.setFocusable(false);
         playerView.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
-        root.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(playerView, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
         controls.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
@@ -224,14 +243,14 @@ public class NativePlayerActivity extends AppCompatActivity {
         buttonRow.setOrientation(LinearLayout.HORIZONTAL);
         // Hebrew: the row reads right to left (Play/Pause on the right), like the rest of the app
         buttonRow.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        controls.addView(buttonRow, new LinearLayout.LayoutParams(-1, dp(52)));
+        controls.addView(buttonRow, new LinearLayout.LayoutParams(-1, dp(56)));
         playButton = addControl("Ⅱ  השהה", () -> {
             if (player != null) player.setPlayWhenReady(!player.getPlayWhenReady());
             refreshControls();
         });
         addControl("−10", () -> seekBy(-10000));
         addControl("+10", () -> seekBy(10000));
-        addControl("כתוביות", () -> openTrackMenu(true));
+        subsButton = addControl("כתוביות", () -> openTrackMenu(true));
         addControl("שמע", () -> openTrackMenu(false));
         if (!nextTitle.isEmpty()) addControl("הפרק הבא", this::finishNext);
         root.addView(controls, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
@@ -241,12 +260,15 @@ public class NativePlayerActivity extends AppCompatActivity {
         });
         actionButton.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * .50f));
         actionButton.setVisibility(View.GONE);
-        root.addView(actionButton, new FrameLayout.LayoutParams(-2, dp(52), Gravity.BOTTOM | Gravity.RIGHT));
+        root.addView(actionButton, new FrameLayout.LayoutParams(-2, dp(56), Gravity.BOTTOM | Gravity.RIGHT));
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int safeX = Math.round((r - l) * .05f);
-            int safeY = Math.round((b - t) * .05f);
+            int width = r - l;
+            int height = b - t;
+            int safeX = Math.round(width * .05f);
+            int safeY = Math.round(height * .05f);
             if (controls.getPaddingLeft() != safeX || controls.getPaddingBottom() != safeY)
                 controls.setPadding(safeX, dp(12), safeX, safeY);
+            if (width > 0) actionButton.setMaxWidth(Math.round(width * .50f));
             placeActionButton();
         });
         SubtitleView captions = playerView.getSubtitleView();
@@ -282,17 +304,19 @@ public class NativePlayerActivity extends AppCompatActivity {
 
     private void paintButton(TextView view, boolean focused) {
         GradientDrawable pill = new GradientDrawable();
-        pill.setColor(focused ? Color.WHITE : 0xB82A2A2A);
+        pill.setColor(focused ? Color.WHITE : 0xCC22222A);
         pill.setCornerRadius(dp(28));
-        if (!focused) pill.setStroke(dp(1), 0xFF777777);
+        pill.setStroke(dp(focused ? 2 : 1), focused ? Color.WHITE : 0xFF777777);
         view.setBackground(pill);
         view.setTextColor(focused ? Color.BLACK : Color.WHITE);
+        view.setScaleX(focused ? 1.04f : 1f);
+        view.setScaleY(focused ? 1.04f : 1f);
     }
 
     private TextView addControl(String label, Runnable action) {
         TextView button = makeButton(label, action);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1);
-        params.setMargins(dp(3), 0, dp(3), 0);
+        params.setMargins(dp(4), 0, dp(4), 0);
         buttonRow.addView(button, params);
         buttons.add(button);
         return button;
@@ -305,10 +329,16 @@ public class NativePlayerActivity extends AppCompatActivity {
 
     private void showControls() {
         if (controls == null) return;
+        boolean wasHidden = !controlsVisible;
         controlsVisible = true;
         controls.setVisibility(View.VISIBLE);
         if (trackMenu == null && (getCurrentFocus() == null || getCurrentFocus() == root
                 || !getCurrentFocus().isShown())) playButton.requestFocus();
+        if (wasHidden && player != null) {
+            refreshControls();
+            handler.removeCallbacks(updateUi);
+            handler.postDelayed(updateUi, 250);
+        }
         placeActionButton();
         resetHideTimer();
     }
@@ -338,9 +368,14 @@ public class NativePlayerActivity extends AppCompatActivity {
     private void refreshControls() {
         if (player == null || timeline == null) return;
         capturePosition();
-        timeline.invalidate();
-        placeActionButton();
-        playButton.setText(player.getPlayWhenReady() ? "Ⅱ  השהה" : "▶  נגן");
+        if (controlsVisible) {
+            timeline.invalidate();
+            String playLabel = player.getPlayWhenReady() ? "Ⅱ  השהה" : "▶  נגן";
+            if (!playLabel.equals(lastPlayLabel)) {
+                lastPlayLabel = playLabel;
+                playButton.setText(playLabel);
+            }
+        }
         long remaining = durationMs > 0 ? Math.max(0, durationMs - positionMs) : Long.MAX_VALUE;
         boolean hasNext = !nextTitle.isEmpty();
         long nextAt = creditsMs >= 0 ? creditsMs : (durationMs > 0 ? Math.max(0, durationMs - 45000) : Long.MAX_VALUE);
@@ -349,9 +384,16 @@ public class NativePlayerActivity extends AppCompatActivity {
         boolean changed = actionKind != kind;
         boolean hadFocus = actionButton.hasFocus();
         actionKind = kind;
-        actionButton.setVisibility(kind == 0 || trackMenu != null ? View.GONE : View.VISIBLE);
-        if (kind == 1) actionButton.setText("דלג על הפתיח");
-        if (kind == 2) actionButton.setText("הפרק הבא" + (remaining <= 8000 ? " · " + ((remaining + 999) / 1000) : "") + " · " + nextTitle);
+        int wantVis = kind == 0 || trackMenu != null ? View.GONE : View.VISIBLE;
+        if (actionButton.getVisibility() != wantVis) actionButton.setVisibility(wantVis);
+        String actionLabel = kind == 1 ? "דלג על הפתיח"
+            : kind == 2 ? ("הפרק הבא" + (remaining <= 8000 ? " · " + ((remaining + 999) / 1000) : "") + " · " + nextTitle)
+            : "";
+        if (!actionLabel.equals(lastActionLabel)) {
+            lastActionLabel = actionLabel;
+            if (!actionLabel.isEmpty()) actionButton.setText(actionLabel);
+        }
+        if (controlsVisible || changed) placeActionButton();
         if (trackMenu == null) {
             if (changed && kind != 0) actionButton.requestFocus();
             else if (changed && hadFocus) {
@@ -460,11 +502,13 @@ public class NativePlayerActivity extends AppCompatActivity {
             }
         }
         addMenuOption(list, "חזרה", () -> {});
+        int rw = root.getWidth() > 0 ? root.getWidth() : getResources().getDisplayMetrics().widthPixels;
+        int rh = root.getHeight() > 0 ? root.getHeight() : getResources().getDisplayMetrics().heightPixels;
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
-            Math.round(root.getWidth() * .60f), Math.round(root.getHeight() * .70f), Gravity.CENTER);
+            Math.round(rw * .60f), Math.round(rh * .70f), Gravity.CENTER);
         root.addView(trackMenu, params);
         actionButton.setVisibility(View.GONE);
-        menuButtons.get(0).requestFocus();
+        if (!menuButtons.isEmpty()) menuButtons.get(0).requestFocus();
     }
 
     private void addMenuOption(LinearLayout list, String label, Runnable select) {
@@ -541,6 +585,7 @@ public class NativePlayerActivity extends AppCompatActivity {
                 .build();
             player.setAudioAttributes(AudioAttributes.DEFAULT, true);
             player.setHandleAudioBecomingNoisy(true);
+            player.setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT);
             playerView.setPlayer(player);
             player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -723,6 +768,8 @@ public class NativePlayerActivity extends AppCompatActivity {
             attributes.preferredDisplayModeId = best.getModeId();
             getWindow().setAttributes(attributes);
             displayModeChanged = true;
+            hideSystemBars();
+            if (root != null) root.requestLayout();
         } catch (RuntimeException ignored) {
             // Some TV firmware refuses a mode change. Continue in the current mode.
         }
@@ -777,11 +824,18 @@ public class NativePlayerActivity extends AppCompatActivity {
         int key = event.getKeyCode();
         if (key == KeyEvent.KEYCODE_BACK || playerView == null) return super.dispatchKeyEvent(event);
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
-        boolean center = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_NUMPAD_ENTER;
+        if (key == KeyEvent.KEYCODE_ESCAPE) {
+            if (down && event.getRepeatCount() == 0) getOnBackPressedDispatcher().onBackPressed();
+            return true;
+        }
+        boolean center = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
+            || key == KeyEvent.KEYCODE_NUMPAD_ENTER || key == KeyEvent.KEYCODE_SPACE;
         boolean left = key == KeyEvent.KEYCODE_DPAD_LEFT, right = key == KeyEvent.KEYCODE_DPAD_RIGHT;
         boolean up = key == KeyEvent.KEYCODE_DPAD_UP, bottom = key == KeyEvent.KEYCODE_DPAD_DOWN;
         boolean media = key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || key == KeyEvent.KEYCODE_MEDIA_PLAY || key == KeyEvent.KEYCODE_MEDIA_PAUSE;
-        if (!(center || left || right || up || bottom || media)) {
+        boolean seekKey = key == KeyEvent.KEYCODE_MEDIA_REWIND || key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD;
+        boolean captionsKey = key == KeyEvent.KEYCODE_CAPTIONS;
+        if (!(center || left || right || up || bottom || media || seekKey || captionsKey)) {
             if (down) showControls();
             return super.dispatchKeyEvent(event);
         }
@@ -795,10 +849,28 @@ public class NativePlayerActivity extends AppCompatActivity {
             refreshControls();
             return true;
         }
+        if (seekKey) {
+            long step = event.getRepeatCount() >= 5 ? 30000 : 10000;
+            timeline.requestFocus();
+            seekBy(key == KeyEvent.KEYCODE_MEDIA_REWIND ? -step : step);
+            return true;
+        }
+        if (captionsKey && event.getRepeatCount() == 0) {
+            if (trackMenu == null) openTrackMenu(true);
+            else closeTrackMenu();
+            return true;
+        }
         if (trackMenu != null) {
-            int index = menuButtons.indexOf(getCurrentFocus());
-            if (center && event.getRepeatCount() == 0 && index >= 0) menuButtons.get(index).performClick();
-            else if (up || bottom) menuButtons.get(Math.max(0, Math.min(menuButtons.size() - 1, index + (up ? -1 : 1)))).requestFocus();
+            if (menuButtons.isEmpty()) return true;
+            int index = Math.max(0, menuButtons.indexOf(getCurrentFocus()));
+            if (center && event.getRepeatCount() == 0) {
+                menuButtons.get(index).performClick();
+            } else if (up || bottom) {
+                int nextIdx = Math.max(0, Math.min(menuButtons.size() - 1, index + (up ? -1 : 1)));
+                TextView target = menuButtons.get(nextIdx);
+                target.requestFocus();
+                trackMenu.scrollTo(0, Math.max(0, target.getTop() - dp(40)));
+            }
             return true;
         }
         // A visible prompt retains OK even while the main controls were hidden.
@@ -807,15 +879,34 @@ public class NativePlayerActivity extends AppCompatActivity {
             else if (left || right || up || bottom) timeline.requestFocus();
             return true;
         }
+        long seekStep = event.getRepeatCount() >= 5 ? 30000 : 10000;
         if (wasHidden) {
-            if (left || right) { timeline.requestFocus(); seekBy(left ? -10000 : 10000); }
-            return true; // first OK reveals the focused Play/Pause button
+            if (center && event.getRepeatCount() == 0) {
+                // OK toggles play/pause AND reveals the controls bar focused on Play/Pause.
+                if (player != null) player.setPlayWhenReady(!player.getPlayWhenReady());
+                playButton.requestFocus();
+                refreshControls();
+            } else if (left || right) {
+                timeline.requestFocus();
+                seekBy(left ? -seekStep : seekStep);
+            } else if (up) {
+                if (actionKind != 0) actionButton.requestFocus();
+                else if (subsButton != null) subsButton.requestFocus();
+                else timeline.requestFocus();
+            } else if (bottom) {
+                playButton.requestFocus();
+            }
+            return true;
         }
         focused = getCurrentFocus();
         if (focused == timeline) {
-            if (left || right) seekBy(left ? -10000 : 10000);
+            if (left || right) seekBy(left ? -seekStep : seekStep);
+            else if (center && event.getRepeatCount() == 0) {
+                if (player != null) player.setPlayWhenReady(!player.getPlayWhenReady());
+                refreshControls();
+            }
             else if (up && actionKind != 0) actionButton.requestFocus();
-            else if (bottom || center) playButton.requestFocus();
+            else if (bottom) playButton.requestFocus();
             return true;
         }
         int index = buttons.indexOf(focused);
@@ -927,15 +1018,35 @@ public class NativePlayerActivity extends AppCompatActivity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        hideSystemBars();
+        if (root != null) root.requestLayout();
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemBars();
     }
 
+    @SuppressWarnings("deprecation")
     private void hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        bars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        bars.hide(WindowInsetsCompat.Type.systemBars());
+        if (bars != null) {
+            bars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            bars.hide(WindowInsetsCompat.Type.systemBars());
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            int flags = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            getWindow().getDecorView().setSystemUiVisibility(flags);
+        }
     }
 
     private static JSONObject readRequest(File file) throws Exception {

@@ -3,7 +3,9 @@ import { useMemo, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import type { Item } from '../types';
 import { navigate, titleHref } from '../router';
-import { IconCheck, IconFilm, IconInfo, IconPlay, IconPlus, IconX, TomatoIcon } from './Icons';
+import { IconCheck, IconFilm, IconInfo, IconPlay, IconPlus, TomatoIcon } from './Icons';
+import { TrailerModal } from './TrailerModal';
+import { toast } from './ui';
 import { getMeta } from '../api/meta';
 import { selectDisplayLogo } from '../api/tmdb';
 import { useLocalDescription } from '../api/translate';
@@ -16,13 +18,21 @@ import { useCardRatings } from '../api/ratings';
 import { api } from '../api/backendClient';
 import { interleaveSpotlight, SPOTLIGHT_MAX_ITEMS, SPOTLIGHT_PER_CATALOG } from './SpotlightPicker';
 import { usePhoneLayout } from './MobileTabs';
+import { restoreTvFocus } from '../lib/tvnav';
 import './hero.css';
 
 const SLIDE_MS = 9000;
 const MAX_FEATURED = 4;
 const HAS_HEBREW = /[\u0590-\u05FF]/;
 
-const viaProxy = (src?: string) => (src && src.startsWith('https://image.tmdb.org/') ? 'https://wsrv.nl/?url=' + src.slice(8) : src);
+const viaProxy = (src?: string) => {
+  if (!src) return src;
+  let u = src.startsWith('https://image.tmdb.org/') ? 'https://wsrv.nl/?url=' + src.slice(8) : src;
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('tv') && u.includes('image.tmdb.org/t/p/original/')) {
+    u = u.replace('/t/p/original/', '/t/p/w1280/');
+  }
+  return u;
+};
 
 interface HeroMeta {
   name?: string;
@@ -65,6 +75,7 @@ export function Hero({
   const t = useT();
   const lang = useLang();
   const isPhone = usePhoneLayout();
+  const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
   const tmdbKey = useStore((s) => s.settings.tmdbKey);
   const profile = useProfile();
   const [i, setI] = useState(0);
@@ -83,7 +94,7 @@ export function Hero({
     window.addEventListener('tv-focus-item', onFocusItem);
     return () => { window.removeEventListener('tv-focus-item', onFocusItem); window.clearTimeout(t); };
   }, []);
-  const [trailer, setTrailer] = useState<string | null>(null);
+  const [trailer, setTrailer] = useState<string[] | null>(null);
   const [failedLogos, setFailedLogos] = useState<Record<string, true>>({});
   const [failedPosters, setFailedPosters] = useState<Record<string, true>>({});
   const rawList = useMemo(() => {
@@ -111,23 +122,24 @@ export function Hero({
 
   useEffect(() => { setI(0); }, [items, catalogs]);
   useEffect(() => {
-    if (paused || tvItem || list.length < 2) return;
+    // TV: no auto-rotating hero timer (avoids periodic full-screen repaints and focus surprises)
+    if (isTv || paused || tvItem || list.length < 2) return;
     const id = setTimeout(() => setI((x) => (x + 1) % list.length), SLIDE_MS);
     return () => clearTimeout(id);
-  }, [i, paused, tvItem, list.length]);
+  }, [i, isTv, paused, tvItem, list.length]);
 
-  // preload the next slide artwork
+  // preload the next slide artwork (skipped on TV to save memory/decode bandwidth)
   useEffect(() => {
+    if (isTv) return;
     const next = list[(i + 1) % Math.max(1, list.length)];
     const src = isPhone ? viaProxy(next?.poster || next?.background) : next?.background;
     if (src) { const im = new Image(); im.src = src; }
-  }, [i, list, isPhone]);
+  }, [i, list, isPhone, isTv]);
 
   const go = (d: number) => setI((x) => (x + d + list.length) % Math.max(1, list.length));
-  // the films next to this one are decoded ahead, so switching is a smooth fade, not a stall while a
-  // big picture decodes (slow on a TV)
+  // Pre-decode adjacent slides on desktop only (TV decodes on demand to avoid main-thread stalls)
   useEffect(() => {
-    if (list.length < 2) return;
+    if (isTv || list.length < 2) return;
     for (const d of [1, -1]) {
       const next = list[(i + d + list.length) % list.length];
       if (!next?.background) continue;
@@ -136,7 +148,7 @@ export function Hero({
       pic.src = next.background;
       pic.decode?.().catch(() => {});
     }
-  }, [i, list]);
+  }, [i, list, isTv]);
   const swipe = useRef<{ x: number; y: number } | null>(null);
   const swiped = useRef(false);
   const rtl = lang === 'he';
@@ -223,6 +235,20 @@ export function Hero({
     ? curMeta.description
     : (desc || curMeta?.description || cur?.description);
   const shownDesc = useLocalDescription(rawDesc, lang);
+
+  // Fallback Back handler if Hero trailer is open (TrailerModal handles primary ac-back & focus restore)
+  useEffect(() => {
+    if (!trailer) return;
+    const onBack = (e: Event) => {
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      setTrailer(null);
+      setPaused(false);
+      restoreTvFocus(null, { immediate: true });
+    };
+    window.addEventListener('ac-back', onBack);
+    return () => { window.removeEventListener('ac-back', onBack); };
+  }, [trailer]);
 
   if (!list.length) {
     if (isPhone) {
@@ -402,13 +428,53 @@ export function Hero({
     );
   }
 
+
+  const heroBody = (
+    <>
+      {logoUrl ? (
+        <img
+          className="hero-logo"
+          src={logoUrl}
+          alt={displayName}
+          decoding="async"
+          onError={() => setFailedLogos((m) => (m[logoUrl] ? m : { ...m, [logoUrl]: true }))}
+        />
+      ) : (
+        <h1 className="hero-title" dir="auto">{displayName}</h1>
+      )}
+      <div className="hero-meta">
+        {match ? <span className="hero-match">{match}% {t('match')}</span> : null}
+        {/* both scores open their own site, as on the title page */}
+        {heroImdb ? <a className="hero-imdb" href={heroImdbId ? `https://www.imdb.com/title/${heroImdbId}/` : `https://www.imdb.com/find/?q=${encodeURIComponent(curMeta?.originalName || it.originalName || it.name)}`} target="_blank" rel="noreferrer" title="IMDb"><span className="imdb">IMDb</span>{heroImdb.toFixed(1)}</a> : null}
+        {heroRt !== undefined ? <a className="hero-imdb" href={`https://www.rottentomatoes.com/search?search=${encodeURIComponent(curMeta?.originalName || it.originalName || it.name)}`} target="_blank" rel="noreferrer" title="Rotten Tomatoes"><TomatoIcon fresh={heroRt >= 60} />{heroRt}%</a> : null}
+        {it.year ? <span className="hero-year">{it.year}</span> : null}
+        {curMeta?.runtime ? <span className="hero-year">{formatRuntime(curMeta.runtime, lang)}</span> : null}
+        {(it.genres || []).slice(0, 3).map((g) => <span key={g} className="chip">{genreLabel(g, lang)}</span>)}
+      </div>
+      {shownDesc ? <p className="hero-desc" dir="auto">{shownDesc}</p> : null}
+      <div className="hero-actions">
+        {curMeta?.release ? (
+          <button className="btn btn-primary" disabled title={curMeta.release}>{lang === 'he' ? 'עוד לא יצא' : 'Not out yet'} · {curMeta.release}</button>
+        ) : (
+          <button className="btn btn-primary" onClick={() => navigate(titleHref(it.type, it.id) + '?play=1')}><IconPlay />{t('play')}</button>
+        )}
+        <button className="btn btn-glass" onClick={() => navigate(titleHref(it.type, it.id))}><IconInfo />{t('moreInfo')}</button>
+        {/* the trailer comes from the title's details, fetched only when asked for */}
+        <button className="btn btn-glass" onClick={() => {
+          setPaused(true);
+          getMeta(it.type, it.id).then((m) => { if (m.trailers?.length) setTrailer(m.trailers); else { setPaused(false); navigate(titleHref(it.type, it.id)); } }).catch(() => { setPaused(false); });
+        }}><IconFilm />{t('trailer')}</button>
+      </div>
+    </>
+  );
+
   return (
     <div
       className="hero"
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(!!trailer)}
-      onPointerDown={(e) => { if (e.pointerType !== 'mouse') swipe.current = { x: e.clientX, y: e.clientY }; }}
-      onPointerUp={(e) => {
+      onMouseEnter={isTv ? undefined : () => setPaused(true)}
+      onMouseLeave={isTv ? undefined : () => setPaused(!!trailer)}
+      onPointerDown={isTv ? undefined : (e) => { if (e.pointerType !== 'mouse') swipe.current = { x: e.clientX, y: e.clientY }; }}
+      onPointerUp={isTv ? undefined : (e) => {
         const s0 = swipe.current;
         swipe.current = null;
         if (!s0) return;
@@ -416,83 +482,60 @@ export function Hero({
         if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(e.clientY - s0.y)) go((dx > 0) === rtl ? 1 : -1);
       }}
     >
-      <AnimatePresence mode="sync">
-        <motion.div
-          key={it.id}
-          className="hero-bg"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.35, ease: 'easeInOut' }}
-        >
-          <img
-            src={it.background}
-            alt=""
-          />
-        </motion.div>
-      </AnimatePresence>
+      {isTv ? (
+        <div className="hero-bg">
+          {it.background ? <img src={viaProxy(it.background)} alt="" decoding="async" /> : null}
+        </div>
+      ) : (
+        <AnimatePresence mode="sync">
+          <motion.div
+            key={it.id}
+            className="hero-bg"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.35, ease: 'easeInOut' }}
+          >
+            <img
+              src={it.background}
+              alt=""
+            />
+          </motion.div>
+        </AnimatePresence>
+      )}
       <div className="hero-shade" />
       <div className="hero-content">
-        <motion.div
+        {isTv ? (
+          <div>{heroBody}</div>
+        ) : (
+          <motion.div
             key={it.id}
             initial={{ opacity: 0, y: 24 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.7, delay: 0.25, ease: [0.22, 1, 0.36, 1] }}
           >
-            {logoUrl ? (
-              <img
-                className="hero-logo"
-                src={logoUrl}
-                alt={displayName}
-                onError={() => setFailedLogos((m) => (m[logoUrl] ? m : { ...m, [logoUrl]: true }))}
-              />
-            ) : (
-              <h1 className="hero-title" dir="auto">{displayName}</h1>
-            )}
-            <div className="hero-meta">
-              {match ? <span className="hero-match">{match}% {t('match')}</span> : null}
-              {/* both scores open their own site, as on the title page */}
-              {heroImdb ? <a className="hero-imdb" href={heroImdbId ? `https://www.imdb.com/title/${heroImdbId}/` : `https://www.imdb.com/find/?q=${encodeURIComponent(curMeta?.originalName || it.originalName || it.name)}`} target="_blank" rel="noreferrer" title="IMDb"><span className="imdb">IMDb</span>{heroImdb.toFixed(1)}</a> : null}
-              {heroRt !== undefined ? <a className="hero-imdb" href={`https://www.rottentomatoes.com/search?search=${encodeURIComponent(curMeta?.originalName || it.originalName || it.name)}`} target="_blank" rel="noreferrer" title="Rotten Tomatoes"><TomatoIcon fresh={heroRt >= 60} />{heroRt}%</a> : null}
-              {it.year ? <span className="hero-year">{it.year}</span> : null}
-              {curMeta?.runtime ? <span className="hero-year">{formatRuntime(curMeta.runtime, lang)}</span> : null}
-              {(it.genres || []).slice(0, 3).map((g) => <span key={g} className="chip">{genreLabel(g, lang)}</span>)}
-            </div>
-            {shownDesc ? <p className="hero-desc" dir="auto">{shownDesc}</p> : null}
-            <div className="hero-actions">
-              {curMeta?.release ? (
-                <button className="btn btn-primary" disabled title={curMeta.release}>{lang === 'he' ? 'עוד לא יצא' : 'Not out yet'} · {curMeta.release}</button>
-              ) : (
-                <button className="btn btn-primary" onClick={() => navigate(titleHref(it.type, it.id) + '?play=1')}><IconPlay />{t('play')}</button>
-              )}
-              <button className="btn btn-glass" onClick={() => navigate(titleHref(it.type, it.id))}><IconInfo />{t('moreInfo')}</button>
-              {/* the trailer comes from the title's details, fetched only when asked for */}
-              <button className="btn btn-glass" onClick={() => {
-                setPaused(true);
-                getMeta(it.type, it.id).then((m) => { if (m.trailers?.[0]) setTrailer(m.trailers[0]); else navigate(titleHref(it.type, it.id)); }).catch(() => {});
-              }}><IconFilm />{t('trailer')}</button>
-            </div>
+            {heroBody}
           </motion.div>
+        )}
       </div>
       <AnimatePresence>
         {trailer && (
-          <div className="modal">
-            <motion.div className="scrim" onClick={() => { setTrailer(null); setPaused(false); }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
-            <motion.div className="modal-frame" initial={{ opacity: 0, scale: 0.9, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95 }} transition={{ type: 'spring', stiffness: 300, damping: 30 }}>
-              <iframe src={`https://www.youtube-nocookie.com/embed/${trailer}?autoplay=1&rel=0&modestbranding=1&hl=${lang}&cc_lang_pref=${lang}`} allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowFullScreen title="trailer" />
-              <button className="icon-btn" style={{ position: 'absolute', top: 10, insetInlineEnd: 10, background: 'rgba(0,0,0,.6)' }} onClick={() => { setTrailer(null); setPaused(false); }} aria-label={t('back')}><IconX /></button>
-            </motion.div>
-          </div>
+          <TrailerModal
+            videos={trailer}
+            lang={lang}
+            onClose={() => { setTrailer(null); setPaused(false); }}
+            onExhausted={() => { setTrailer(null); setPaused(false); toast(t('trailerUnavailable')); }}
+          />
         )}
       </AnimatePresence>
-      {list.length > 1 && (
+      {!isTv && list.length > 1 && (
         <>
           {/* the banner's edges: a click or a tap moves to the next / previous film (no arrows) */}
           <div className="hero-edge left" onClick={() => go(rtl ? 1 : -1)} aria-hidden />
           <div className="hero-edge right" onClick={() => go(rtl ? -1 : 1)} aria-hidden />
         </>
       )}
-      {list.length > 1 && (
+      {!isTv && list.length > 1 && (
         <div className="hero-dots">
           {list.map((x, k) => {
             const active = k === idx;

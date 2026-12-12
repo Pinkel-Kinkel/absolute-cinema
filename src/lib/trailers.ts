@@ -37,3 +37,76 @@ export function trailerKeys(values: string[]): string[] {
 export function shouldSkipTrailer(error: number): boolean {
   return [2, 5, 100, 101, 150].includes(error);
 }
+
+/**
+ * Deterministic trailer key list for the Detail page.
+ * Never optimistically reports a trailer while `seasonTrailers` is still `undefined` (prevents a
+ * ghost Trailer button appearing on one load and vanishing on the next).
+ */
+export function resolveDetailTrailerKeys(opts: {
+  spinTrailers?: string[];
+  metaTrailers?: string[];
+  seasonTrailers?: string[];
+  fallbackTrailers?: string[];
+  isSpin: boolean;
+  laterSeason: boolean;
+  failed: boolean;
+}): string[] {
+  if (opts.failed) return [];
+  if (opts.isSpin) {
+    return trailerKeys([...(opts.spinTrailers || []), ...(opts.metaTrailers || []), ...(opts.fallbackTrailers || [])]);
+  }
+  if (opts.laterSeason) {
+    return trailerKeys(opts.seasonTrailers || []);
+  }
+  return trailerKeys([
+    ...(opts.seasonTrailers || []),
+    ...(opts.metaTrailers || []),
+    ...(opts.fallbackTrailers || []),
+  ]);
+}
+
+export type TrailerRemoteAction = 'close' | 'toggle-play' | 'play' | 'pause' | 'seek-back' | 'seek-fwd' | 'show-hud' | null;
+
+/** Build YouTube playerVars: clean chromeless remote-driven playback on TV, standard embed controls on phone/desktop. */
+export function buildTrailerPlayerVars(lang: string, isTv: boolean, origin = ''): Record<string, string | number> {
+  const base: Record<string, string | number> = {
+    autoplay: 1,
+    rel: 0,
+    playsinline: 1,
+    hl: lang,
+    cc_lang_pref: lang,
+  };
+  if (/^https?:\/\//i.test(origin)) base.origin = origin;
+  if (isTv) {
+    base.controls = 0;
+    base.disablekb = 1;
+    base.fs = 0;
+    base.iv_load_policy = 3;
+    base.modestbranding = 1;
+  }
+  return base;
+}
+
+/** Return `prev` unchanged when time values are identical or non-finite, avoiding idle re-renders. */
+export function nextTrailerTimeState(
+  prev: { cur: number; dur: number },
+  cur: number,
+  dur: number,
+): { cur: number; dur: number } {
+  if (!Number.isFinite(cur) || !Number.isFinite(dur)) return prev;
+  if (prev.cur === cur && prev.dur === dur) return prev;
+  return { cur, dur };
+}
+
+/** Map TV remote keys to trailer player actions. */
+export function resolveTrailerRemoteAction(key: string): TrailerRemoteAction {
+  if (key === 'Escape' || key === 'GoBack' || key === 'BrowserBack') return 'close';
+  if (key === 'Enter' || key === ' ' || key === 'Select' || key === 'MediaPlayPause') return 'toggle-play';
+  if (key === 'MediaPlay') return 'play';
+  if (key === 'MediaPause') return 'pause';
+  if (key === 'ArrowLeft' || key === 'MediaRewind') return 'seek-back';
+  if (key === 'ArrowRight' || key === 'MediaFastForward') return 'seek-fwd';
+  if (key === 'ArrowUp' || key === 'ArrowDown') return 'show-hud';
+  return null;
+}

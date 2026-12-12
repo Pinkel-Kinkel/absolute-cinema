@@ -1,5 +1,6 @@
-import { clearHistory, getState, setState, useStore } from '../../store';
+import { clearHistory, getState, setState } from '../../store';
 import { useT } from '../../i18n';
+import { useActiveProfileDisplay } from '../../components/Profiles';
 import { ImportHistory } from '../../components/ImportHistory';
 import { toast } from '../../components/ui';
 import { SettingsCard, SettingsRow } from './controls';
@@ -44,7 +45,7 @@ export function DataGroup() {
     toast(t('done'));
   };
 
-  const profileName = useStore((st) => st.profiles.find((p) => p.id === st.activeProfile)?.name || '');
+  const profileName = useActiveProfileDisplay().name;
   return (
     <>
       {/* imports (Netflix, Stremio…) go into the profile in use: switch profile to import someone else's */}

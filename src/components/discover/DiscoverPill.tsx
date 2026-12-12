@@ -54,24 +54,34 @@ export function DiscoverPill({
   const [focusIdx, setFocusIdx] = useState(0);
   const [flip, setFlip] = useState(false);
 
-  // Close on outside click or Escape
+  // Close on outside click, Escape, or Android TV Back (ac-back)
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) onOpenChange(false);
     };
+    const closeAndFocus = () => {
+      onOpenChange(false);
+      btnRef.current?.focus({ preventScroll: true });
+    };
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' || e.key === 'GoBack' || e.key === 'BrowserBack') {
         e.preventDefault();
-        onOpenChange(false);
-        btnRef.current?.focus();
+        e.stopPropagation();
+        closeAndFocus();
       }
     };
+    const onAcBack = (e: Event) => {
+      e.preventDefault();
+      closeAndFocus();
+    };
     document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('ac-back', onAcBack);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('ac-back', onAcBack);
     };
   }, [open, onOpenChange]);
 
@@ -168,18 +178,20 @@ export function DiscoverPill({
           >
             {options.map((opt, idx) => {
               const selected = opt.value === value;
-              return (
-                <button
-                  key={opt.value + ':' + idx}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  data-idx={idx}
-                  tabIndex={idx === focusIdx ? 0 : -1}
-                  className={`discover-opt ${selected ? 'selected' : ''}`}
-                  onClick={() => select(opt.value)}
-                  onMouseEnter={() => setFocusIdx(idx)}
-                >
+                const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
+                return (
+                  <button
+                    key={opt.value + ':' + idx}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    data-idx={idx}
+                    tabIndex={isTv || idx === focusIdx ? 0 : -1}
+                    className={`discover-opt ${selected ? 'selected' : ''}`}
+                    onClick={() => select(opt.value)}
+                    onFocus={() => setFocusIdx(idx)}
+                    onMouseEnter={() => setFocusIdx(idx)}
+                  >
                   <span className="discover-opt-main">
                     <span className="discover-opt-label">{opt.label}</span>
                     {opt.sub ? <small className="discover-opt-sub">{opt.sub}</small> : null}

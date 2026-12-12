@@ -42,7 +42,15 @@ export function Toasts() {
 // Saved items still carry image.tmdb.org addresses, which time out on some networks; they go through the
 // same wsrv.nl proxy as new ones (see api/tmdb.ts).
 // Metahub URLs that 404 automatically fall back through TMDB (find by IMDb id) -> TVmaze -> Cinemeta.
-const viaProxy = (src?: string) => (src && src.startsWith('https://image.tmdb.org/') ? 'https://wsrv.nl/?url=' + src.slice(8) : src);
+const viaProxy = (src?: string) => {
+  if (!src) return src;
+  let u = src.startsWith('https://image.tmdb.org/') ? 'https://wsrv.nl/?url=' + src.slice(8) : src;
+  // On TV, downgrade any cached/addon /original/ TMDB artwork to w1280 so it never stalls the decoder
+  if (typeof document !== 'undefined' && document.documentElement.classList.contains('tv')) {
+    if (u.includes('image.tmdb.org/t/p/original/')) u = u.replace('/t/p/original/', '/t/p/w1280/');
+  }
+  return u;
+};
 
 interface ImgState {
   key: string;

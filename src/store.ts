@@ -138,8 +138,8 @@ function flush() {
 if (typeof window !== 'undefined') window.addEventListener('pagehide', flush);
 if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
 
-function persist() {
-  state = { ...state, savedAt: Date.now() } as AppState;
+function persist(stampSavedAt = true) {
+  if (stampSavedAt) state = { ...state, savedAt: Date.now() } as AppState;
   dirty = true;
   localDirty = true;
   if (typeof window === 'undefined') return;
@@ -174,6 +174,16 @@ export function onHistoryCleared(cb: (at: number) => void): () => void {
 export function applyRemoteStoreState(next: Partial<AppState>) {
   state = merge(next);
   persist();
+  listeners.forEach((l) => l());
+}
+
+/** Replaces the in-memory store when switching accounts on this device (does not echo as local edits). */
+export function replaceStoreForAccountSwitch(next: Partial<AppState>, opts: { preserveSavedAt?: boolean } = {}) {
+  state = merge(next);
+  if (!opts.preserveSavedAt && !next.savedAt) {
+    delete state.savedAt;
+  }
+  persist(Boolean(opts.preserveSavedAt && state.savedAt));
   listeners.forEach((l) => l());
 }
 
@@ -490,9 +500,14 @@ export function addToSearchIndex(items: Item[]) {
   const arr = [...searchIndex, ...add];
   searchIndex = arr.slice(Math.max(0, arr.length - 8000));
   clearTimeout(indexTimer);
-  indexTimer = setTimeout(() => {
+  const saveIndex = () => {
     try { localStorage.setItem('ac-index', JSON.stringify(searchIndex)); } catch { /* full */ }
-  }, 2000);
+  };
+  indexTimer = setTimeout(() => {
+    const ric = typeof window !== 'undefined' ? (window as any).requestIdleCallback as ((cb: () => void, opts?: { timeout: number }) => number) | undefined : undefined;
+    if (ric) ric(saveIndex, { timeout: 5000 });
+    else saveIndex();
+  }, 4000);
 }
 
 // ---------- per-series choices (audio, and anime subtitles for each audio) ----------
@@ -625,8 +640,7 @@ export function applyImport(watches: ImportedWatch[], ratings: { item: Item; val
   });
 }
 
-// ---------- profiles (like Netflix: one account, several people) ----------
-const PROFILE_COLORS = ['#e50914', '#2f80ed', '#f2c94c', '#27ae60', '#9b51e0', '#f2994a', '#eb5757', '#56ccf2'];
+// ---------- legacy local sub-profiles (read/switch/delete only; new profiles are Google accounts) ----------
 
 function extractProfile(s: AppState): ProfileData {
   const prefs: Record<string, unknown> = {};
@@ -648,24 +662,6 @@ export function switchProfile(id: string) {
       otherProfiles: others,
     };
   });
-}
-
-export function addProfile(name: string, photo?: string, kids = false): string {
-  const id = 'p' + Date.now().toString(36);
-  setState((s) => {
-    const color = PROFILE_COLORS[s.profiles.length % PROFILE_COLORS.length];
-    const lang = s.settings.lang;
-    return {
-      ...s,
-      profiles: [...s.profiles, { id, name, color, photo, kids }],
-      otherProfiles: { ...s.otherProfiles, [id]: { myList: [], history: {}, watchLog: [], ratings: {}, items: {}, seriesPrefs: {}, prefs: { lang, preferredSub: lang === 'he' ? 'heb' : 'eng' } } },
-    };
-  });
-  return id;
-}
-
-export function updateProfile(id: string, patch: Partial<ProfileMeta>) {
-  setState((s) => ({ ...s, profiles: s.profiles.map((p) => (p.id === id ? { ...p, ...patch } : p)) }));
 }
 
 export function removeProfile(id: string) {

@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { useT, type TKey } from '../i18n';
-import { useStore } from '../store';
 import { navigate } from '../router';
 import { isTV } from '../lib/tvnav';
-import { Avatar } from './Profiles';
+import { Avatar, useActiveProfileDisplay } from './Profiles';
 import { IconCalendar, IconGear, IconHome, IconSearch, IconX } from './Icons';
 
 export const PHONE_MAX_WIDTH = 760;
@@ -201,9 +200,7 @@ export function MobileCategoryChips({ path }: { path: string }) {
 /** Floating rounded frosted-glass bottom tab pill for phone widths only. */
 export function MobileTabs({ path }: { path: string }) {
   const t = useT();
-  const profiles = useStore((s) => s.profiles);
-  const activeId = useStore((s) => s.activeProfile);
-  const profile = profiles.find((p) => p.id === activeId) || profiles[0];
+  const profile = useActiveProfileDisplay();
   const current = activeMobileTab(path);
 
   const onHomeClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
@@ -273,7 +270,7 @@ export function MobileTabs({ path }: { path: string }) {
         >
           {renderPill('settings')}
           <span className="mobile-tab-icon mobile-tab-avatar">
-            {profile ? <Avatar profile={profile} size={22} radius={6} /> : <IconGear />}
+            {profile.name || profile.photo ? <Avatar profile={profile} size={22} radius={6} /> : <IconGear />}
           </span>
           <span className="mobile-tab-label">{t('settings')}</span>
         </a>

@@ -17,6 +17,7 @@ const he = {
   downloadHigher: 'גבוהה יותר',
   slowSourceSwitching: 'כמעט אף אחד לא משתף את העותק הזה, עובר לעותק אחר…',
   rdBlocked: 'Real-Debrid מסרב כרגע לכל טורנט בחשבון שלך (שגיאה 35). מנגן דרך המנוע של האפליקציה; הורדות לא יעבדו עד שזה ייפתר מול Real-Debrid.',
+  pressBackAgainToExit: 'לחץ שוב חזור ליציאה',
   play: 'צפייה', resume: 'המשך צפייה', moreInfo: 'פרטים', addList: 'לרשימה', inList: 'ברשימה', trailer: 'טריילר',
   continueWatching: 'להמשיך לצפות', forYou: 'מומלץ במיוחד בשבילך', becauseYouLiked: 'כי אהבת את', becauseYouWatched: 'כי צפית ב',
   trendingMovies: 'סרטים חמים השבוע', trendingSeries: 'סדרות חמות השבוע', topMovies: 'הסרטים הכי מדורגים',
@@ -55,8 +56,19 @@ const he = {
   freeFilms: 'חינם וחוקי · נחלת הכלל', freeFilmsSub: 'מנוגן ב-BitTorrent', engineStats: 'מנוע BitTorrent', peers: 'משתתפים', webSeeds: 'מקורות אינטרנט', speed2: 'מהירות', downloaded: 'הורד', pieces: 'חלקי הקובץ', connecting: 'מתחבר לרשת…',
   watchTogether: 'צפייה משותפת', partyHint: 'פותחים חדר ושולחים לחבר את הקוד. כל אחד צופה מהמכשיר שלו, והניגון, העצירה והקפיצות מסונכרנים.', partyCreate: 'פתיחת חדר', partyCode: 'קוד חדר', partyJoin: 'הצטרפות', partyShare: 'הקוד לחבר:', copy: 'העתק', copied: 'הועתק', partyLeave: 'יציאה מהחדר', partyLeft: 'יצאת מהחדר', partyJoined: 'הצטרפת לחדר', partyNotFound: 'לא נמצא חדר עם הקוד הזה', partyFailed: 'לא הצלחתי לפתוח חדר. נסה שוב', partyClosed: 'החדר נסגר', partyPaused: 'עצר/ה',
   whoIsWatching: 'מי צופה?', manageProfiles: 'ניהול פרופילים', addProfile: 'הוספת פרופיל', editProfile: 'עריכת פרופיל', done: 'סיום',
-  changePhoto: 'החלפת תמונה', removePhoto: 'הסרת התמונה', profileName: 'שם', deleteProfile: 'מחיקה', deleteProfileConfirm: 'למחוק את הפרופיל וכל ההיסטוריה שלו?',
-  switchProfile: 'החלפת פרופיל', profiles: 'פרופילים', profilesHint: 'לכל פרופיל רשימה, היסטוריה, המלצות והגדרות משלו',
+  addProfileDesc: 'התחבר עם חשבון ה-Google שלך כדי להוסיף אותו כפרופיל במכשיר הזה.',
+  addProfileTvDesc: 'סרוק את קוד ה-QR בטלפון של המשתמש כדי להוסיף את חשבון ה-Google שלו למכשיר הזה.',
+  removeProfileFromDevice: 'הסר מהמכשיר',
+  removeProfileFromDeviceConfirm: 'להסיר את הפרופיל מהמכשיר הזה? הנתונים בענן יישמרו.',
+  profileRemovedToast: 'הפרופיל הוסר מהמכשיר',
+  profileAddedToast: 'הפרופיל נוסף למכשיר',
+  accountAlreadyOnDevice: 'החשבון הזה כבר קיים במכשיר — עובר אליו',
+  legacyLocalProfileBadge: 'מקומי ישן',
+  legacyLocalProfileHint: 'פרופיל מקומי ישן — ניתן לעבור אליו או למחוק אותו',
+  switchingProfile: 'מחליף פרופיל…',
+  confirm: 'אישור',
+  changePhoto: 'החלפת תמונה', removePhoto: 'הסרת התמונה', profileName: 'שם', deleteProfile: 'מחיקה', deleteProfileConfirm: 'למחוק את הפרופיל המקומי וכל ההיסטוריה שלו?',
+  switchProfile: 'החלפת פרופיל', profiles: 'פרופילים', profilesHint: 'כל פרופיל הוא חשבון Google נפרד עם רשימה, היסטוריה והגדרות משלו',
   statTitles: 'כותרים', statViews: 'צפיות', statList: 'ברשימה', statLikes: 'אהבתי',
   secProfile: 'פרופיל', secBrand: 'מיתוג', brandName: 'שם האפליקציה', brandNameHint: 'מופיע בסרגל העליון ובכותרת הלשונית', brandLogo: 'לוגו', brandLogoHint: 'תמונה מרובעת נראית הכי טוב. היא נשמרת אצלך', brandUpload: 'העלה תמונה', brandReset: 'ברירת מחדל', brandColor: 'צבע השם', brandFont: 'גופן השם', colorGradient: 'מעבר', colorWhite: 'לבן', colorAccent: 'אדום', colorGold: 'זהב', fontSans: 'רגיל', fontSerif: 'קלאסי', fontMono: 'מכונת כתיבה', brandPreview: 'תצוגה מקדימה', secLanguage: 'שפה ותצוגה', secPlayback: 'ניגון', secSubtitles: 'כתוביות', secAddons: 'תוספים', secServices: 'שירותים מחוברים',
   secImport: 'ייבוא היסטוריה', secData: 'נתונים', secShortcuts: 'קיצורי מקלדת', secAbout: 'אודות',
@@ -252,6 +264,7 @@ const en: Dict = {
   downloadHigher: 'Higher',
   slowSourceSwitching: 'Hardly anyone shares this copy, switching to another…',
   rdBlocked: "Real-Debrid is refusing every torrent on your account right now (error 35). Playing through the app's own engine; downloads won't work until Real-Debrid fixes it.",
+  pressBackAgainToExit: 'Press Back again to exit',
   play: 'Play', resume: 'Resume', moreInfo: 'More info', addList: 'My List', inList: 'In My List', trailer: 'Trailer',
   continueWatching: 'Continue Watching', forYou: 'Top Picks for You', becauseYouLiked: 'Because you liked', becauseYouWatched: 'Because you watched',
   trendingMovies: 'Trending Movies', trendingSeries: 'Trending Series', topMovies: 'Top Rated Movies',
@@ -290,8 +303,19 @@ const en: Dict = {
   freeFilms: 'Free & legal · Public domain', freeFilmsSub: 'streamed over BitTorrent', engineStats: 'BitTorrent engine', peers: 'Peers', webSeeds: 'Web seeds', speed2: 'Speed', downloaded: 'Downloaded', pieces: 'File pieces', connecting: 'Connecting to the swarm…',
   watchTogether: 'Watch together', partyHint: 'Open a room and send your friend the code. Everyone watches on their own device; play, pause and jumps stay in sync.', partyCreate: 'Open a room', partyCode: 'Room code', partyJoin: 'Join', partyShare: 'Code for your friend:', copy: 'Copy', copied: 'Copied', partyLeave: 'Leave the room', partyLeft: 'You left the room', partyJoined: 'You joined the room', partyNotFound: 'No room with that code', partyFailed: "Couldn't open a room. Try again", partyClosed: 'The room was closed', partyPaused: 'paused',
   whoIsWatching: "Who's watching?", manageProfiles: 'Manage profiles', addProfile: 'Add profile', editProfile: 'Edit profile', done: 'Done',
-  changePhoto: 'Change picture', removePhoto: 'Remove picture', profileName: 'Name', deleteProfile: 'Delete', deleteProfileConfirm: 'Delete this profile and all its history?',
-  switchProfile: 'Switch profile', profiles: 'Profiles', profilesHint: 'each profile has its own list, history, recommendations and settings',
+  addProfileDesc: 'Sign in with a Google account to add it as a profile on this device.',
+  addProfileTvDesc: "Scan the QR code with the other person's phone to add their Google account to this TV.",
+  removeProfileFromDevice: 'Remove from device',
+  removeProfileFromDeviceConfirm: 'Remove this profile from this device? Its cloud data will not be deleted.',
+  profileRemovedToast: 'Profile removed from this device',
+  profileAddedToast: 'Profile added to this device',
+  accountAlreadyOnDevice: 'This account is already on this device — switching to it',
+  legacyLocalProfileBadge: 'Old · Local',
+  legacyLocalProfileHint: 'Old local profile — you can switch to it or delete it',
+  switchingProfile: 'Switching profile…',
+  confirm: 'Confirm',
+  changePhoto: 'Change picture', removePhoto: 'Remove picture', profileName: 'Name', deleteProfile: 'Delete', deleteProfileConfirm: 'Delete this local profile and all its history?',
+  switchProfile: 'Switch profile', profiles: 'Profiles', profilesHint: 'each profile is a separate Google account with its own list, history and settings',
   statTitles: 'titles', statViews: 'views', statList: 'in list', statLikes: 'liked',
   secProfile: 'Profile', secBrand: 'Branding', brandName: 'App name', brandNameHint: 'Shown in the top bar and the tab title', brandLogo: 'Logo', brandLogoHint: 'A square image looks best. It stays on this computer', brandUpload: 'Upload image', brandReset: 'Default', brandColor: 'Name color', brandFont: 'Name font', colorGradient: 'Gradient', colorWhite: 'White', colorAccent: 'Red', colorGold: 'Gold', fontSans: 'Regular', fontSerif: 'Classic', fontMono: 'Typewriter', brandPreview: 'Preview', secLanguage: 'Language & display', secPlayback: 'Playback', secSubtitles: 'Subtitles', secAddons: 'Addons', secServices: 'Connected services',
   secImport: 'Import history', secData: 'Data', secShortcuts: 'Keyboard shortcuts', secAbout: 'About',
@@ -473,10 +497,14 @@ const dicts: Record<Lang, Dict> = { he, en };
 
 export type TKey = keyof Dict;
 
+const translators: Record<Lang, (k: TKey) => string> = {
+  he: (k: TKey) => he[k],
+  en: (k: TKey) => en[k],
+};
+
 export function useT() {
   const lang = useStore((s) => s.settings.lang);
-  const d = dicts[lang];
-  return (k: TKey) => d[k];
+  return translators[lang];
 }
 
 export function useLang() {

@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { fixHebrewLine } from '../core/subtitles';
 import { cacheQualityGate, isProbedClip, qualityGateDecision, qualityGateReason, type QualityGateReason } from '../lib/qualityGate';
 import '../components/qualityGate.css';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Hls from 'hls.js';
 import { getMeta, hebrewNames, seasonEpisodes } from '../api/meta';
@@ -58,7 +58,7 @@ import { toast } from '../components/ui';
 import { api, runMode } from '../api/backendClient';
 import { getFranchise, fItemName, type FItem } from '../api/franchise';
 import { useAutoTranslate } from '../lib/autoTranslate';
-import { fitTvScreen, isTV } from '../lib/tvnav';
+import { isTV, restoreTvFocus, setTvPlayerViewport } from '../lib/tvnav';
 import { cuesToVtt, nativePlayerSupported, playNative } from '../lib/nativePlayer';
 
 type Menu = null | 'subs' | 'quality' | 'speed' | 'party' | 'engine' | 'episodes';
@@ -338,6 +338,9 @@ function exitPhoneImmersive(): void {
 }
 
 const NO_CUES: Cue[] = [];
+
+/** Transparent 1x1 poster so Android WebView never paints its default giant gray play-circle poster before video loads. */
+export const BLANK_VIDEO_POSTER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 async function fetchOpenSubtitlesV3(type: Kind, imdbVideoId: string, origLang?: string): Promise<SubtitleTrack[]> {
   if (!imdbVideoId.startsWith('tt')) return [];
@@ -715,10 +718,14 @@ const ProgressBar = memo(function ProgressBar({
     onSeek(p.t);
   };
 
+  const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
   return (
     <div
       className={`pl-progress ${dragging ? 'drag' : ''}`}
       ref={bar}
+      tabIndex={isTv ? 0 : undefined}
+      role={isTv ? 'slider' : undefined}
+      aria-label={isTv ? 'Seek' : undefined}
       onPointerDown={onBarDown}
       onPointerMove={onBarMove}
       onPointerUp={onBarUp}
@@ -949,13 +956,51 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   }, []);
   useEffect(() => () => clearTimeout(osdTimer.current), []);
 
-  // a tap anywhere outside an open panel closes it (its own button still toggles it)
-  // TV: the page zoom is off while the player is open (see fitTvScreen), back on when it closes
-  useEffect(() => {
+  // TV: synchronously clear CSS zoom BEFORE viewport measurement and hide Android system bars; restore on leave
+  useLayoutEffect(() => {
     if (!document.documentElement.classList.contains('tv')) return;
-    const raf = requestAnimationFrame(fitTvScreen);
-    return () => { cancelAnimationFrame(raf); requestAnimationFrame(fitTvScreen); };
+    setTvPlayerViewport(true);
+    void enterImmersive({ el: wrap.current, landscape: false });
+    return () => {
+      setTvPlayerViewport(false);
+      void exitImmersive({ portrait: false });
+      restoreTvFocus(null, { useLastFocus: !(location.hash || '').startsWith('#/title/') });
+    };
   }, []);
+  const statusOpen = Boolean((streams && !streams.length && !fatal) || (fatal && !sourcesOpen));
+  // Auto-focus the error/empty-sources panel's primary button so TV remote users immediately see a clear focus ring.
+  useEffect(() => {
+    if (!statusOpen) return;
+    const focusStatusBtn = () => {
+      const btn = wrap.current?.querySelector<HTMLElement>('.pl-status .btn-primary:not([disabled]), .pl-status button:not([disabled])');
+      if (btn && document.activeElement !== btn) btn.focus({ preventScroll: true });
+    };
+    const raf = requestAnimationFrame(focusStatusBtn);
+    const t = window.setTimeout(focusStatusBtn, 80);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
+  }, [statusOpen, noAddons, fatal]);
+  const menuOpenerRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!menu) {
+      if (document.documentElement.classList.contains('tv') && menuOpenerRef.current && document.contains(menuOpenerRef.current)) {
+        menuOpenerRef.current.focus({ preventScroll: true });
+      }
+      menuOpenerRef.current = null;
+      return;
+    }
+    if (document.documentElement.classList.contains('tv')) {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && !active.closest('.pl-menu')) menuOpenerRef.current = active;
+      const raf = requestAnimationFrame(() => {
+        const first = wrap.current?.querySelector<HTMLElement>('.pl-menu .pl-opt, .pl-menu .sm-row, .pl-menu .pl-episode, .pl-menu button:not([disabled]), .pl-menu select');
+        first?.focus({ preventScroll: true });
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [menu]);
   useEffect(() => {
     if (!menu) return;
     const close = (e: PointerEvent) => {
@@ -1269,6 +1314,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
       el.style.removeProperty('--player-vw');
       el.style.removeProperty('--player-vh');
+      // On TV, CSS width:100% / height:100% fills the full display cleanly without fighting scaled meta viewport
+      if (document.documentElement.classList.contains('tv')) return;
       const vv = window.visualViewport;
       const targetW = Math.round(vv && vv.scale === 1 ? vv.width : window.innerWidth);
       const targetH = Math.round(vv && vv.scale === 1 ? vv.height : window.innerHeight);
@@ -3384,10 +3431,19 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const poke = useCallback(() => {
     setIdle(false);
     clearTimeout(idleTimer.current);
-    idleTimer.current = setTimeout(() => setIdle(true), 3200);
+    const delay = document.documentElement.classList.contains('tv') ? 5000 : 3200;
+    idleTimer.current = setTimeout(() => setIdle(true), delay);
   }, []);
   useEffect(() => { poke(); return () => clearTimeout(idleTimer.current); }, [poke]);
   useEffect(() => { if (!playing || menu) { setIdle(false); clearTimeout(idleTimer.current); } else poke(); }, [playing, menu, poke]);
+  // When controls auto-hide on TV, blur any hidden control so pressing OK never clicks an invisible button
+  useEffect(() => {
+    if (!idle || !playing || subtitleDragging) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active.closest('.pl-layer') && !active.closest('.pl-menu')) {
+      active.blur();
+    }
+  }, [idle, playing, subtitleDragging]);
 
   // ---------- actions ----------
   const togglePlay = useCallback(() => {
@@ -3537,12 +3593,168 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     else navigate(titleHref(type, id), true);
   }, [save, type, id, direct]);
 
+  // Android TV / phone Back button (ac-back): close sources/menu -> hide visible controls -> exit player
+  const backHandlerRef = useRef<(e: Event) => void>(() => {});
+  backHandlerRef.current = (e: Event) => {
+    e.preventDefault();
+    if (sourcesOpen) { setSourcesOpen(false); return; }
+    if (menu) { setMenu(null); return; }
+    if (qualityGate) { leave(); return; }
+    const tv = document.documentElement.classList.contains('tv');
+    if (tv && !idle && playing && firstFrame && !fatal && nativeModeRef.current === 'off') {
+      clearTimeout(idleTimer.current);
+      setIdle(true);
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active.closest('.pl-layer')) active.blur();
+      return;
+    }
+    leave();
+  };
+  useEffect(() => {
+    const onBack = (e: Event) => backHandlerRef.current(e);
+    window.addEventListener('ac-back', onBack);
+    return () => window.removeEventListener('ac-back', onBack);
+  }, []);
+
   // Single persistent keydown listener delegating to latest handler ref (no listener churn).
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (e: KeyboardEvent) => {
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
-    if (qualityGate) return;
+    if (qualityGate || sourcesOpen) return;
+    const tv = document.documentElement.classList.contains('tv');
     const k = e.key.toLowerCase();
+
+    // TV remote Back / Escape: close menu -> hide visible controls -> exit player
+    if (k === 'escape' || k === 'goback' || k === 'browserback') {
+      e.preventDefault();
+      if (menu) { setMenu(null); return; }
+      if (tv && !idle && playing && firstFrame && !fatal && nativeModeRef.current === 'off') {
+        clearTimeout(idleTimer.current);
+        setIdle(true);
+        const active = document.activeElement as HTMLElement | null;
+        if (active && active.closest('.pl-layer')) active.blur();
+        return;
+      }
+      if (!document.fullscreenElement) leave();
+      return;
+    }
+
+    // Dedicated Android TV remote controls (OK = play/pause + show controls, Left/Right = seek or step buttons, Up/Down = controls/tracks)
+    if (tv && !menu) {
+      const root = wrap.current;
+      const active = document.activeElement as HTMLElement | null;
+      const controlsHidden = idle && playing && !subtitleDragging;
+      const bar = root?.querySelector<HTMLElement>('.pl-controls') || null;
+      const progressEl = root?.querySelector<HTMLElement>('.pl-progress') || null;
+      const topBtn = root?.querySelector<HTMLElement>('.pl-top button') || null;
+      const skipBtn = root?.querySelector<HTMLElement>('.pl-skip') || null;
+      const nextBtns = root ? [...root.querySelectorAll<HTMLElement>('.pl-next button:not([disabled])')] : [];
+      const barBtns = bar ? [...bar.querySelectorAll<HTMLElement>('button:not(.tv-hide):not([disabled])')].filter((b) => b.offsetParent !== null) : [];
+      const inBar = !!bar && !!active && bar.contains(active);
+      const onProgress = !!progressEl && active === progressEl;
+      const inTop = !!active && !!active.closest('.pl-top');
+      const inNext = !!active && !!active.closest('.pl-next');
+      const onPrompt = (!!skipBtn && active === skipBtn) || inNext;
+
+      if (k === 'mediaplaypause' || k === 'mediaplay' || k === 'mediapause') {
+        e.preventDefault();
+        togglePlay();
+        poke();
+        return;
+      }
+      if (k === 'mediafastforward' || k === 'mediarewind') {
+        e.preventDefault();
+        const delta = k === 'mediafastforward' ? 10 : -10;
+        seekBy(delta);
+        flashOsd(delta > 0 ? '+10s' : '-10s');
+        return;
+      }
+      if (k === 'enter' || k === ' ') {
+        if (statusOpen) {
+          if (active?.closest('.pl-status')) {
+            poke();
+            return; // let focused error-panel button's click run
+          }
+          const btn = root?.querySelector<HTMLElement>('.pl-status .btn-primary:not([disabled]), .pl-status button:not([disabled])');
+          if (btn) {
+            e.preventDefault();
+            btn.focus({ preventScroll: true });
+            btn.click();
+          }
+          return;
+        }
+        if (controlsHidden) {
+          if (onPrompt) { poke(); return; }
+          e.preventDefault();
+          togglePlay();
+          poke();
+          return;
+        }
+        if (inBar || inTop || onPrompt || active?.closest('.pl-status')) {
+          poke();
+          return; // let focused button's click run
+        }
+        e.preventDefault();
+        togglePlay();
+        poke();
+        return;
+      }
+      if (k === 'arrowleft' || k === 'arrowright') {
+        e.preventDefault();
+        if (!controlsHidden && inBar && barBtns.length) {
+          const idx = barBtns.indexOf(active!);
+          const step = k === 'arrowright' ? 1 : -1;
+          const next = barBtns[Math.max(0, Math.min(barBtns.length - 1, idx + step))];
+          next?.focus({ preventScroll: true });
+          poke();
+          return;
+        }
+        if (!controlsHidden && inNext && nextBtns.length) {
+          const idx = nextBtns.indexOf(active!);
+          const step = k === 'arrowright' ? 1 : -1;
+          nextBtns[Math.max(0, Math.min(nextBtns.length - 1, idx + step))]?.focus({ preventScroll: true });
+          poke();
+          return;
+        }
+        const delta = k === 'arrowright' ? 10 : -10;
+        seekBy(delta);
+        flashOsd(delta > 0 ? '+10s' : '-10s');
+        return;
+      }
+      if (k === 'arrowdown') {
+        e.preventDefault();
+        poke();
+        if (controlsHidden) {
+          barBtns[0]?.focus({ preventScroll: true });
+          return;
+        }
+        if (inTop || onPrompt) {
+          (progressEl || barBtns[0])?.focus({ preventScroll: true });
+        } else if (onProgress || !inBar) {
+          barBtns[0]?.focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (k === 'arrowup') {
+        e.preventDefault();
+        poke();
+        if (controlsHidden) {
+          const tracksBtn = bar?.querySelector<HTMLElement>('[data-tv-tracks]') || null;
+          (skipBtn || nextBtns[0] || tracksBtn || progressEl || barBtns[0])?.focus({ preventScroll: true });
+          return;
+        }
+        if (inBar) {
+          (progressEl || skipBtn || topBtn)?.focus({ preventScroll: true });
+        } else if (onProgress) {
+          (skipBtn || nextBtns[0] || topBtn)?.focus({ preventScroll: true });
+        } else if (!inTop) {
+          (progressEl || topBtn)?.focus({ preventScroll: true });
+        }
+        return;
+      }
+      return;
+    }
+
     if (k === ' ' || k === 'k' || (k === 'enter' && !menu && !(e.target as HTMLElement)?.closest?.('button'))) { e.preventDefault(); togglePlay(); }
     else if (k === 'mediaplaypause') togglePlay();
     else if (k === 'arrowright') seekBy(10);
@@ -3584,7 +3796,6 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       flashOsd(`${t('subSize')} ${Math.round(next * 100)}%`);
     }
     else if (k === 'n') goNext();
-    else if (k === 'escape') { if (menu) setMenu(null); else if (!document.fullscreenElement) leave(); }
     poke();
   };
   useEffect(() => {
@@ -3880,6 +4091,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     >
       <video
         ref={video}
+        poster={BLANK_VIDEO_POSTER}
         playsInline
         autoPlay
         style={{ objectFit: fill ? 'cover' : 'contain' }}
@@ -4172,10 +4384,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
               <IconPeople width={24} height={24} />
               {party.status === 'open' && party.people.length > 1 ? <span className="party-count">{party.people.length}</span> : null}
             </button>
-            <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'subs' ? null : 'subs')} title={`${t('subtitles')} / ${t('audio')}`} aria-label={t('subtitles')}><IconSubs /></button>
+            <button className="icon-btn" data-menu-btn data-tv-tracks="1" onClick={() => setMenu(menu === 'subs' ? null : 'subs')} title={`${t('subtitles')} / ${t('audio')}`} aria-label={t('subtitles')}><IconSubs /></button>
             <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'quality' ? null : 'quality')} title={t('quality')} aria-label={t('quality')}><IconHD /></button>
             <button className="icon-btn tv-hide" data-menu-btn onClick={() => setMenu(menu === 'speed' ? null : 'speed')} title={t('speed')} aria-label={t('speed')}><IconSpeed /></button>
-            <button className="icon-btn pl-fill-btn tv-hide" onClick={() => setFill((f) => !f)} title={fill ? t('fitScreen') : t('fillScreen')} aria-label={fill ? t('fitScreen') : t('fillScreen')}>
+            <button className="icon-btn pl-fill-btn" onClick={() => setFill((f) => !f)} title={fill ? t('fitScreen') : t('fillScreen')} aria-label={fill ? t('fitScreen') : t('fillScreen')}>
               <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{fill
                 ? <><rect x="5" y="7" width="14" height="10" rx="1.5" /><path d="M2 4h4M18 4h4M2 20h4M18 20h4" /></>
                 : <><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M8 12h8M12 9v6" /></>}</svg>
@@ -4291,7 +4503,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                   <h4>{t('speed')}</h4>
                   {[0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => (
                     <button key={r} className="pl-opt" onClick={() => { setRate(r); setMenu(null); }}>
-                      <span className="ck">{rate === r ? <IconCheck /> : null}</span><span className="grow" dir="ltr" style={{ textAlign: 'start' }}>{r}×</span>
+                      <span className="ck">{rate === r ? <IconCheck /> : null}</span><span className="grow"><bdi>{r}×</bdi></span>
                     </button>
                   ))}
                 </>

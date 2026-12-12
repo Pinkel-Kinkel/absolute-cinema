@@ -11,23 +11,33 @@ export function RowShell({ title, sub, children, count }: { title: string; sub?:
   const track = useRef<HTMLDivElement>(null);
   const lang = useLang();
   const rtl = lang === 'he';
+  const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
   const [edges, setEdges] = useState({ start: true, end: false });
 
+  const prevLang = useRef(lang);
   const update = () => {
+    if (isTv) return;
     const el = track.current;
     if (!el) return;
     const max = el.scrollWidth - el.clientWidth;
     const pos = Math.abs(el.scrollLeft);
-    setEdges({ start: pos < 8, end: pos > max - 8 });
+    const start = pos < 8;
+    const end = max <= 8 || pos > max - 8;
+    setEdges((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
   };
   useEffect(() => {
-    update();
+    if (isTv) return;
     const el = track.current;
+    if (prevLang.current !== lang) {
+      prevLang.current = lang;
+      if (el) el.scrollLeft = 0;
+    }
+    update();
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [count]);
+  }, [count, isTv, lang]);
 
   const scroll = (dir: 1 | -1) => {
     const el = track.current;
@@ -43,13 +53,17 @@ export function RowShell({ title, sub, children, count }: { title: string; sub?:
         <h2 className="row-title">{title}</h2>
         {sub ? <span className="row-sub">{sub}</span> : null}
       </div>
-      <button className="row-arrow start" hidden={edges.start} onClick={() => scroll(-1)} aria-label="previous">
-        {rtl ? <IconFwd /> : <IconBack />}
-      </button>
-      <div className="row-track" ref={track} onScroll={update}>{children}</div>
-      <button className="row-arrow end" hidden={edges.end} onClick={() => scroll(1)} aria-label="next">
-        {rtl ? <IconBack /> : <IconFwd />}
-      </button>
+      {!isTv ? (
+        <button className="row-arrow start" hidden={edges.start} onClick={() => scroll(-1)} aria-label="previous">
+          {rtl ? <IconFwd /> : <IconBack />}
+        </button>
+      ) : null}
+      <div className="row-track" ref={track} onScroll={isTv ? undefined : update}>{children}</div>
+      {!isTv ? (
+        <button className="row-arrow end" hidden={edges.end} onClick={() => scroll(1)} aria-label="next">
+          {rtl ? <IconBack /> : <IconFwd />}
+        </button>
+      ) : null}
     </section>
   );
 }
@@ -64,7 +78,7 @@ export function Row({ title, sub, load, deps = [], items: given }: { title: stri
     if (given) { setItems(given); return; }
     const el = ref.current;
     if (!el) return;
-    const io = new IntersectionObserver((e) => { if (e[0].isIntersecting) { setVisible(true); io.disconnect(); } }, { rootMargin: document.documentElement.classList.contains('tv') ? '2400px 0px' : '600px 0px' });
+    const io = new IntersectionObserver((e) => { if (e[0].isIntersecting) { setVisible(true); io.disconnect(); } }, { rootMargin: document.documentElement.classList.contains('tv') ? '400px 0px' : '600px 0px' });
     io.observe(el);
     return () => io.disconnect();
   }, [given]);

@@ -48,11 +48,15 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 
-const s = getState().settings;
-document.documentElement.lang = s.lang;
-document.documentElement.dir = s.lang === 'he' ? 'rtl' : 'ltr';
+const applyDocumentLang = (lang: string) => {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'he' ? 'rtl' : 'ltr';
+};
+
+applyDocumentLang(getState().settings.lang);
 
 const bootReady = loadFromServer().finally(() => {
+  applyDocumentLang(getState().settings.lang);
   initAccountSystem();
 });
 

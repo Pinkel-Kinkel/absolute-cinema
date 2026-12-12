@@ -19,7 +19,6 @@ import {
   applyRemoteSubPos,
   applyRemoteWatchedRanges,
   DEFAULT_SETTINGS,
-  switchProfile,
   getSeriesAudioMap,
   getState,
   getSubPos,
@@ -29,6 +28,7 @@ import {
   onStoreChange,
   onSubPosChange,
   onWatchedRangesChange,
+  replaceStoreForAccountSwitch,
 } from '../store';
 import {
   applyRemoteDiscoverSelection,
@@ -40,15 +40,26 @@ import {
   applyRemoteStremioMeta,
   getStremioMetaSnapshot,
   onStremioMetaChange,
+  resetStremioSyncBaseline,
   type LocalSyncMeta,
 } from './stremioAccount';
 import {
+  flushReleaseAlertsBeforeSwitch,
+  getReleaseAlertsRawState,
+  RELEASE_ALERTS_STORAGE_KEY,
+  reloadLocalReleaseAlerts,
+} from '../lib/releaseWatch';
+import {
   getAccountState,
+  getActiveSlotId,
   getFirebaseDb,
   getLocalDeviceId,
   initFirebaseAuth,
   onAccountChange,
+  onBeforeAccountSwitch,
+  onBeforeProfileRemove,
   onBeforeSignOut,
+  updateSlotLegacySubProfiles,
   type AccountState,
 } from './firebase';
 import {
@@ -60,6 +71,7 @@ import {
   encodeWatchedRanges,
   extractChunkableEntries,
   extractProfileFromAppState,
+  getLegacySubProfiles,
   mergeHistoryLedger,
   mergeItemsMap,
   mergeMyListLedger,
@@ -1425,6 +1437,8 @@ function processRemoteSnapshot(
   if (storeChanged) {
     applyingRemote = true;
     try {
+      // The selected profile is device state. A remote snapshot may update profile metadata,
+      // but must never choose a different profile on this device (only if the selected one was deleted).
       const activeId = nextProfiles.some((p) => p.id === s.activeProfile) ? s.activeProfile : pId;
       let nextState: AppState;
       if (activeId === pId) {
@@ -1470,9 +1484,12 @@ function processRemoteSnapshot(
         };
       }
       applyRemoteStoreState(nextState);
+      updateSlotLegacySubProfiles(getActiveSlotId(), getLegacySubProfiles(nextState));
     } finally {
       applyingRemote = false;
     }
+  } else {
+    updateSlotLegacySubProfiles(getActiveSlotId(), getLegacySubProfiles(getState()));
   }
 
   ledger.lastSyncedAccountUid = activeAccountUid || undefined;
@@ -1645,6 +1662,185 @@ export async function syncAccountNow(): Promise<boolean> {
 // account's data, so a signed-out app never shows its history, list or add-ons.
 let wipeAfterSignOut = false;
 
+const SLOT_CACHE_PREFIX = 'ac-slot-cache-v1:';
+
+interface SlotCacheBucket {
+  accountUid?: string;
+  state: AppState;
+  ledger: LocalLedger;
+  watchedRanges: Record<string, Array<[number, number]>>;
+  seriesAudio: Record<string, string>;
+  discover: DiscoverSelection;
+  stremioMeta: Record<string, LocalSyncMeta>;
+  stremioLikes: Record<string, 1 | 2>;
+  subSync: Record<string, number>;
+  releaseAlerts: unknown;
+  dirtyKeys?: string[];
+}
+
+function clearLocalSubSyncKeys() {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(SYNC_PREFIX)) keys.push(k);
+    }
+    for (const k of keys) localStorage.removeItem(k);
+  } catch { /* ignore */ }
+}
+
+function writeRawSubSyncMap(map: Record<string, number>) {
+  clearLocalSubSyncKeys();
+  const nextObs: Record<string, string> = {};
+  if (typeof localStorage !== 'undefined') {
+    try {
+      for (const [vid, val] of Object.entries(map || {})) {
+        if (!Number.isFinite(val) || val === 0) continue;
+        const s = String(val);
+        nextObs[vid] = s;
+        localStorage.setItem(SYNC_PREFIX + vid, s);
+      }
+    } catch { /* ignore */ }
+  }
+  lastObservedSubSync = nextObs;
+}
+
+function currentDeviceSettings(s: AppState): Partial<Settings> {
+  const out: Record<string, unknown> = {};
+  for (const k of DEVICE_ONLY_SETTINGS) {
+    out[k] = (s.settings as unknown as Record<string, unknown>)[k];
+  }
+  return out as Partial<Settings>;
+}
+
+function snapshotSlotCache(slotId: string) {
+  if (typeof localStorage === 'undefined' || !slotId) return;
+  const s = getState();
+  updateSlotLegacySubProfiles(slotId, getLegacySubProfiles(s));
+  const stremioSnap = getStremioMetaSnapshot();
+  const bucket: SlotCacheBucket = {
+    accountUid: activeAccountUid || undefined,
+    state: s,
+    ledger,
+    watchedRanges: getWatchedRanges(),
+    seriesAudio: getSeriesAudioMap(),
+    discover: loadDiscoverSelection(),
+    stremioMeta: stremioSnap.syncMeta,
+    stremioLikes: stremioSnap.syncedLikes,
+    subSync: readLocalSubSyncRaw(),
+    releaseAlerts: getReleaseAlertsRawState(),
+    dirtyKeys: [...dirtyKeys],
+  };
+  try {
+    localStorage.setItem(SLOT_CACHE_PREFIX + slotId, JSON.stringify(bucket));
+  } catch {
+    // Quota fallback: omit large reconstructable items map
+    try {
+      const compactBucket: SlotCacheBucket = {
+        ...bucket,
+        state: { ...s, items: {} },
+      };
+      localStorage.setItem(SLOT_CACHE_PREFIX + slotId, JSON.stringify(compactBucket));
+    } catch { /* ignore */ }
+  }
+}
+
+function restoreSlotCache(slotId: string, incomingAccountUid: string) {
+  applyingRemote = true;
+  try {
+    const cur = getState();
+    const deviceVals = currentDeviceSettings(cur);
+    let bucket: SlotCacheBucket | null = null;
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(SLOT_CACHE_PREFIX + slotId);
+        if (raw) bucket = JSON.parse(raw) as SlotCacheBucket;
+      } catch {
+        bucket = null;
+      }
+    }
+
+    if (bucket && bucket.state && (!bucket.accountUid || bucket.accountUid === incomingAccountUid)) {
+      replaceStoreForAccountSwitch(
+        {
+          ...bucket.state,
+          settings: { ...DEFAULT_SETTINGS, ...bucket.state.settings, ...deviceVals },
+        },
+        { preserveSavedAt: Boolean(bucket.state.savedAt) },
+      );
+      applyRemoteWatchedRanges(bucket.watchedRanges || {});
+      applyRemoteSeriesAudioMap(bucket.seriesAudio || {});
+      applyRemoteDiscoverSelection(bucket.discover || { type: 'movie', catalog: '', genre: '', year: '' });
+      applyRemoteStremioMeta(bucket.stremioMeta || {}, bucket.stremioLikes || {});
+      writeRawSubSyncMap(bucket.subSync || {});
+      if (typeof localStorage !== 'undefined') {
+        try {
+          if (bucket.releaseAlerts) {
+            localStorage.setItem(RELEASE_ALERTS_STORAGE_KEY, JSON.stringify(bucket.releaseAlerts));
+          } else {
+            localStorage.removeItem(RELEASE_ALERTS_STORAGE_KEY);
+          }
+        } catch { /* ignore */ }
+      }
+      reloadLocalReleaseAlerts();
+      ledger = { ...emptyLedger(), ...(bucket.ledger || {}), lastSyncedAccountUid: incomingAccountUid };
+      persistLedger(true);
+      dirtyKeys.clear();
+      for (const dk of bucket.dirtyKeys || []) dirtyKeys.add(dk);
+      resetStremioSyncBaseline();
+      updateSlotLegacySubProfiles(slotId, getLegacySubProfiles(getState()));
+      return;
+    }
+
+    // Fresh account on this device: reset to clean defaults while preserving device-only preferences
+    replaceStoreForAccountSwitch(
+      {
+        settings: {
+          ...DEFAULT_SETTINGS,
+          ...deviceVals,
+          addons: [...DEFAULT_SETTINGS.addons],
+          rdKey: '',
+          rdEnabled: false,
+          stremio: null,
+          geminiKey: '',
+        },
+        myList: [],
+        history: {},
+        watchLog: [],
+        ratings: {},
+        items: {},
+        seriesPrefs: {},
+        profiles: [{ id: 'p1', name: 'אני', color: '#e50914' }],
+        activeProfile: 'p1',
+        otherProfiles: {},
+      },
+      { preserveSavedAt: false },
+    );
+    applyRemoteWatchedRanges({});
+    applyRemoteSeriesAudioMap({});
+    applyRemoteDiscoverSelection({ type: 'movie', catalog: '', genre: '', year: '' });
+    applyRemoteStremioMeta({}, {});
+    writeRawSubSyncMap({});
+    if (typeof localStorage !== 'undefined') {
+      try { localStorage.removeItem(RELEASE_ALERTS_STORAGE_KEY); } catch { /* ignore */ }
+    }
+    reloadLocalReleaseAlerts();
+    ledger = emptyLedger();
+    ledger.lastSyncedAccountUid = incomingAccountUid;
+    persistLedger(true);
+    dirtyKeys.clear();
+    resetStremioSyncBaseline();
+  } finally {
+    applyingRemote = false;
+  }
+}
+
+function dropSlotCache(slotId: string) {
+  if (typeof localStorage === 'undefined' || !slotId) return;
+  try { localStorage.removeItem(SLOT_CACHE_PREFIX + slotId); } catch { /* ignore */ }
+}
+
 function wipeLocalAccountData() {
   applyingRemote = true;
   try {
@@ -1656,9 +1852,14 @@ function wipeLocalAccountData() {
       profiles: [{ id: 'p1', name: 'אני', color: '#e50914' }], activeProfile: 'p1', otherProfiles: {},
     });
     applyRemoteWatchedRanges({});
-    try { localStorage.removeItem('ac-release-alerts-v1'); } catch { /* ignore */ }
+    applyRemoteSeriesAudioMap({});
+    applyRemoteStremioMeta({}, {});
+    writeRawSubSyncMap({});
+    try { localStorage.removeItem(RELEASE_ALERTS_STORAGE_KEY); } catch { /* ignore */ }
+    reloadLocalReleaseAlerts();
     ledger = emptyLedger();
     persistLedger(true);
+    resetStremioSyncBaseline();
   } finally {
     applyingRemote = false;
   }
@@ -1666,6 +1867,7 @@ function wipeLocalAccountData() {
 
 function handleAccountChange(next: AccountState) {
   if (next.status === 'signedIn' && next.accountUid) {
+    updateSlotLegacySubProfiles(next.slotId || getActiveSlotId(), getLegacySubProfiles(getState()));
     attachSyncListener(next.accountUid);
   } else if (next.status === 'signedOut') {
     detachSyncListener();
@@ -1759,6 +1961,19 @@ export function initAccountSystem(): void {
     if (activeAccountUid) setSyncStatus({ state: 'offline' });
   });
 
+  onBeforeAccountSwitch(async ({ outgoingSlotId, incomingSlotId, incomingAccountUid }) => {
+    scanPlayerLocalKeys();
+    await flushAccountSync();
+    await flushReleaseAlertsBeforeSwitch();
+    if (outgoingSlotId) snapshotSlotCache(outgoingSlotId);
+    detachSyncListener();
+    restoreSlotCache(incomingSlotId, incomingAccountUid);
+  });
+
+  onBeforeProfileRemove(async ({ slotId }) => {
+    dropSlotCache(slotId);
+  });
+
   onBeforeSignOut(async () => {
     scanPlayerLocalKeys();
     await flushAccountSync();
@@ -1767,19 +1982,6 @@ export function initAccountSystem(): void {
   });
 
   onAccountChange(handleAccountChange);
-  // a family member lands in their own profile once the account's profiles have arrived
-  let familyApplied = '';
-  const applyFamilyProfile = () => {
-    const pid = getAccountState().familyProfileId;
-    const key = `${getAccountState().accountUid}|${pid}`;
-    if (!pid || familyApplied === key) return;
-    const st = getState();
-    if (!st.profiles.some((p) => p.id === pid)) return;
-    familyApplied = key;
-    if (st.activeProfile !== pid) switchProfile(pid);
-  };
-  onStoreChange(() => applyFamilyProfile());
-  onAccountChange(() => applyFamilyProfile());
   initFirebaseAuth();
   handleAccountChange(getAccountState());
 }

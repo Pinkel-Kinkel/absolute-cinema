@@ -1,5 +1,5 @@
-// Remote-control navigation for Android TV: the arrow keys move focus to the nearest item in that
-// direction (by position on screen), OK presses it, and the focused item is clearly highlighted.
+// Remote-control navigation for Android TV: arrow keys move focus cleanly (fast O(1) inside rows/rail,
+// spatial across sections, trapped inside open modals/menus), OK presses, Back closes overlays or steps back.
 const TV_UA = /\b(Android TV|GoogleTV|Google TV|AFT\w*|BRAVIA|SmartTV|SMART-TV|Tizen|WebOS|HbbTV|Chromecast)\b/i;
 
 export function isTV() {
@@ -24,15 +24,212 @@ export async function confirmTvNatively(): Promise<boolean> {
   return false;
 }
 
-// shown on the TV but not stops for the remote: ratings, cast and crew names, outside links
-const TV_SKIP = '.rating.link, .person-link, a[target="_blank"], [data-tv-skip]';
+// shown on the TV but not stops for the remote: ratings, cast and crew names, outside links, row-heading links
+const TV_SKIP = '.rating.link, .person-link, a[target="_blank"], .mylist-row-link, [data-tv-skip]';
 
-const FOCUSABLE = 'a[href], button:not([disabled]), input:not([type=hidden]), select, [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([type=hidden]), select, textarea, summary, [tabindex]:not([tabindex="-1"])';
 
-// cheap checks only: this runs on every remote press over hundreds of posters (TV CPUs are slow)
+const INTERACTIVE_ROLES = new Set([
+  'button', 'link', 'menuitem', 'option', 'tab', 'switch',
+  'checkbox', 'radio', 'slider', 'combobox', 'listbox', 'textbox',
+]);
+
+/** Only real interactive controls may receive TV focus — never passive containers like <nav>, <div>, <section>. */
+export function isFocusableControl(el: Element | null): boolean {
+  if (!el || typeof (el as HTMLElement).focus !== 'function') return false;
+  const h = el as HTMLElement;
+  if (typeof h.tabIndex === 'number' && h.tabIndex < 0) return false;
+  const tag = h.tagName;
+  if (tag === 'A') return h.hasAttribute('href');
+  if (tag === 'BUTTON') return !(h as HTMLButtonElement).disabled;
+  if (tag === 'INPUT') return (h as HTMLInputElement).type !== 'hidden' && !(h as HTMLInputElement).disabled;
+  if (tag === 'SELECT') return !(h as HTMLSelectElement).disabled;
+  if (tag === 'TEXTAREA') return !(h as HTMLTextAreaElement).disabled;
+  if (tag === 'SUMMARY') return true;
+  const role = (h.getAttribute('role') || '').toLowerCase();
+  return Boolean(role && INTERACTIVE_ROLES.has(role));
+}
+
+export function isHomeHash(hash: string): boolean {
+  const h = hash || '#/';
+  return h === '#/' || h === '#' || h === '';
+}
+
+export type TvBackAction = 'scroll-top' | 'focus-rail' | 'confirm-exit' | 'allow-exit' | 'history-back';
+
+export const TV_EXIT_CONFIRM_MS = 2500;
+
+/** Pure decision logic for TV Back when no overlay or player is open. */
+export function resolveTvBackAction(opts: {
+  hash: string;
+  scrollY: number;
+  inRail: boolean;
+  now: number;
+  lastExitBackAt: number;
+  exitWindowMs?: number;
+}): TvBackAction {
+  const hash = opts.hash || '#/';
+  const listScreen = /^#\/(?:movies|series|anime|list|search)?(?:\?.*)?$/.test(hash);
+  if (!listScreen) return 'history-back';
+  if (opts.scrollY > 40 && !opts.inRail) return 'scroll-top';
+  if (!opts.inRail) return 'focus-rail';
+  if (!isHomeHash(hash)) return 'history-back';
+  const windowMs = opts.exitWindowMs ?? TV_EXIT_CONFIRM_MS;
+  if (opts.lastExitBackAt > 0 && opts.now - opts.lastExitBackAt <= windowMs) return 'allow-exit';
+  return 'confirm-exit';
+}
+
+const ROW_ITEM_SEL = 'a.card, .wcard-inner, .mlcard-link, [data-row-item]';
+
+/** Topmost active overlay/dialog selectors in priority order; D-pad focus stays trapped inside when open. */
+export const ACTIVE_OVERLAY_SELECTORS = [
+  '.quality-gate',
+  '.pl-status',
+  '.modal',
+  '.discover-col-modal',
+  '.set-choice-sheet',
+  '.spot-modal',
+  '.acct-prompt-card',
+  '.sheet',
+  '.pl-menu',
+  '.discover-menu',
+  '.discover-filter-panel',
+  '.profile-dropdown',
+  '.search-suggest-menu',
+  '.fs-pop',
+] as const;
+
+// cheap checks only: this runs on remote presses (TV CPUs are slow)
 function visible(el: HTMLElement, r: DOMRect) {
   if (r.width < 4 || r.height < 4) return false;
-  return el.offsetParent !== null || getComputedStyle(el).position === 'fixed';
+  if (el.offsetParent !== null) return true;
+  const style = getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden') return false;
+  return style.position === 'fixed' || !!el.closest('.tv-rail');
+}
+
+/** Arrow direction pointing toward the side rail (right in RTL, left in LTR). */
+export function railDirection(docDir?: string): 'left' | 'right' {
+  return (docDir || 'rtl') === 'rtl' ? 'right' : 'left';
+}
+
+export interface NavRect {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export interface NavCandidate<T = HTMLElement> {
+  el: T;
+  r: NavRect;
+  inRail: boolean;
+  active?: boolean;
+}
+
+/** Pick the best side-rail control vertically nearest to `curRect` (or active/first rail link). */
+export function pickRailTarget<T>(
+  curRect: { top: number; height: number } | null,
+  railItems: { el: T; r: { top: number; height: number }; active?: boolean }[],
+): T | null {
+  if (!railItems.length) return null;
+  if (!curRect) return (railItems.find((it) => it.active) || railItems[0]).el;
+  const curY = curRect.top + curRect.height / 2;
+  let best = railItems[0];
+  let bestScore = Infinity;
+  for (const it of railItems) {
+    const y = it.r.top + it.r.height / 2;
+    const score = Math.abs(y - curY) - (it.active ? 16 : 0);
+    if (score < bestScore) {
+      bestScore = score;
+      best = it;
+    }
+  }
+  return best.el;
+}
+
+/** Pure horizontal focus picker: stays in-row first, deterministically enters/exits `.tv-rail` in both RTL and LTR. */
+export function pickHorizontalCandidate<T>(opts: {
+  dir: 'left' | 'right';
+  docDir: string;
+  curRect: NavRect;
+  inRail: boolean;
+  candidates: NavCandidate<T>[];
+  railCandidates: NavCandidate<T>[];
+  viewportHeight: number;
+  allowRail?: boolean;
+}): T | null {
+  const { dir, docDir, curRect: a, inRail, candidates, railCandidates, viewportHeight, allowRail = true } = opts;
+  const ca = { x: a.left + a.width / 2, y: a.top + a.height / 2 };
+  const toRail = railDirection(docDir);
+
+  if (inRail) {
+    if (dir === toRail) return null;
+    let best: T | null = null;
+    let bestScore = Infinity;
+    for (const { el, r: b, inRail: candInRail } of candidates) {
+      if (candInRail) continue;
+      const cb = { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+      const dx = cb.x - ca.x;
+      if (dir === 'right' ? dx <= 4 : dx >= -4) continue;
+      const offscreen = b.top < 0 || b.bottom > viewportHeight ? 5000 : 0;
+      const score = Math.abs(cb.y - ca.y) + Math.abs(dx) * 0.2 + offscreen;
+      if (score < bestScore) { bestScore = score; best = el; }
+    }
+    return best;
+  }
+
+  // Same-row non-rail items first (horizontal action groups, season tabs, poster grids)
+  let best: T | null = null;
+  let bestScore = Infinity;
+  for (const { el, r: b, inRail: candInRail } of candidates) {
+    if (candInRail) continue;
+    const cb = { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+    const dx = cb.x - ca.x;
+    if (dir === 'right' ? (b.left < a.right - 4 && dx <= 4) : (b.right > a.left + 4 && dx >= -4)) continue;
+    const along = Math.abs(dx);
+    const overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+    const sameRow = overlap > Math.min(a.height, b.height) * 0.4;
+    if (!sameRow) continue;
+    const score = along + Math.abs(cb.y - ca.y) * 3;
+    if (score < bestScore) { bestScore = score; best = el; }
+  }
+  if (best) return best;
+
+  // Rail-side edge of any row/column on any page: always reach `.tv-rail` in both RTL and LTR
+  if (allowRail && dir === toRail) {
+    return pickRailTarget(a, railCandidates);
+  }
+  return null;
+}
+
+function getRailItems(root: ParentNode = document): NavCandidate<HTMLElement>[] {
+  const rail = root.querySelector('.tv-rail');
+  if (!rail) return [];
+  const out: NavCandidate<HTMLElement>[] = [];
+  for (const el of rail.querySelectorAll<HTMLElement>('a[href], button:not([disabled])')) {
+    if (!isFocusableControl(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) continue;
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') continue;
+    out.push({ el, r, inRail: true, active: el.classList.contains('active') });
+  }
+  return out;
+}
+
+export function activeOverlayScope(root: ParentNode = document): HTMLElement | null {
+  for (const sel of ACTIVE_OVERLAY_SELECTORS) {
+    const matches = root.querySelectorAll<HTMLElement>(sel);
+    for (let i = matches.length - 1; i >= 0; i--) {
+      const el = matches[i];
+      const r = el.getBoundingClientRect();
+      if (r.width >= 4 && r.height >= 4) return el;
+    }
+  }
+  return null;
 }
 
 // Passing over a text field with the remote must not open the keyboard (or jump to the search page):
@@ -41,9 +238,16 @@ const TEXT_INPUT = /^(text|search|email|url|password|tel|number)$/;
 function isTextField(el: Element | null): el is HTMLInputElement | HTMLTextAreaElement {
   return !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && TEXT_INPUT.test((el as HTMLInputElement).type || 'text')));
 }
-function focusItem(el: HTMLElement) {
-  if (isTextField(el) && !el.readOnly) { el.readOnly = true; el.dataset.tvLock = '1'; }
-  el.focus({ preventScroll: true });
+export function focusItem(el: HTMLElement) {
+  let target: HTMLElement | null = isFocusableControl(el) ? el : null;
+  if (!target) {
+    for (const child of el.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+      if (isFocusableControl(child) && child.offsetParent !== null) { target = child; break; }
+    }
+  }
+  if (!target) return;
+  if (isTextField(target) && !target.readOnly) { target.readOnly = true; target.dataset.tvLock = '1'; }
+  target.focus({ preventScroll: true });
 }
 function unlockField(el: HTMLInputElement | HTMLTextAreaElement) {
   delete el.dataset.tvLock;
@@ -57,6 +261,7 @@ function center(r: DOMRect) { return { x: r.left + r.width / 2, y: r.top + r.hei
 // Like Stremio: up / down go to the next row and keep the same column (remembered across short rows),
 // left / right stay in the row.
 let stickyX: number | null = null;
+let lastDir = '';
 // each row remembers the poster you were on, so coming back up/down lands on it (Netflix)
 const rowMemory = new WeakMap<Element, HTMLElement>();
 
@@ -65,16 +270,17 @@ function rowEntry(el: HTMLElement): HTMLElement {
   if (!track) return el;
   const remembered = rowMemory.get(track);
   if (remembered && remembered.isConnected && track.contains(remembered)) return remembered;
-  // first time: the first poster at the row's start that is on screen
+  // first time: the first poster at the row's start that is on screen (measure once before sorting)
   const rtl = document.documentElement.dir === 'rtl';
   const tr = track.getBoundingClientRect();
-  const cards = [...track.querySelectorAll<HTMLElement>('a.card, .wcard-inner, .mlcard, [data-row-item]')].filter((c) => {
+  const measured: { el: HTMLElement; r: DOMRect }[] = [];
+  for (const c of track.querySelectorAll<HTMLElement>(ROW_ITEM_SEL)) {
     const r = c.getBoundingClientRect();
-    return r.width > 4 && r.right > tr.left - 2 && r.left < tr.right + 2;
-  });
-  if (!cards.length) return el;
-  cards.sort((a, b) => (rtl ? b.getBoundingClientRect().right - a.getBoundingClientRect().right : a.getBoundingClientRect().left - b.getBoundingClientRect().left));
-  return cards[0];
+    if (r.width > 4 && r.right > tr.left - 2 && r.left < tr.right + 2) measured.push({ el: c, r });
+  }
+  if (!measured.length) return el;
+  measured.sort((a, b) => (rtl ? b.r.right - a.r.right : a.r.left - b.r.left));
+  return measured[0].el;
 }
 
 function pickVertical(dir: 'up' | 'down', a: DOMRect, ca: { x: number; y: number }, all: { el: HTMLElement; r: DOMRect }[]): HTMLElement | null {
@@ -100,72 +306,172 @@ function pickVertical(dir: 'up' | 'down', a: DOMRect, ca: { x: number; y: number
   return best ? rowEntry(best) : best;
 }
 
-function pickHorizontal(dir: 'left' | 'right', a: DOMRect, ca: { x: number; y: number }, all: { el: HTMLElement; r: DOMRect }[]): HTMLElement | null {
-  let best: HTMLElement | null = null, bestScore = Infinity;
-  for (const { el, r: b } of all) {
-    const cb = center(b);
-    const dx = cb.x - ca.x;
-    if (dir === 'right' ? (b.left < a.right - 4 && dx <= 4) : (b.right > a.left + 4 && dx >= -4)) continue;
-    const along = Math.abs(dx);
-    // same row first: items overlapping this one vertically
-    const overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-    const sameRow = overlap > Math.min(a.height, b.height) * 0.4;
-    // the end of a row is the end: never jump to another row sideways
-    if (!sameRow) continue;
-    const score = along + Math.abs(cb.y - ca.y) * 3;
-    if (score < bestScore) { bestScore = score; best = el; }
-  }
-  if (best) return best;
-  // into or out of the side rail: the nearest item on that side, whatever its height
+function pickHorizontal(
+  dir: 'left' | 'right',
+  a: DOMRect,
+  all: { el: HTMLElement; r: DOMRect }[],
+  allowRail: boolean,
+): HTMLElement | null {
+  const docDir = document.documentElement.dir || 'rtl';
   const inRail = !!document.activeElement?.closest('.tv-rail');
-  for (const { el, r: b } of all) {
-    const cb = center(b);
-    const dx = cb.x - ca.x;
-    if (dir === 'right' ? dx <= 4 : dx >= -4) continue;
-    if (!!el.closest('.tv-rail') === inRail) continue;
-    const score = Math.abs(cb.y - ca.y) + Math.abs(dx) * 0.2 + (b.top < 0 || b.bottom > innerHeight ? 5000 : 0);
-    if (score < bestScore) { bestScore = score; best = el; }
+  const candidates: NavCandidate<HTMLElement>[] = all.map(({ el, r }) => ({
+    el,
+    r,
+    inRail: !!el.closest('.tv-rail'),
+    active: el.classList.contains('active'),
+  }));
+  const railCandidates = allowRail ? getRailItems(document) : [];
+  const picked = pickHorizontalCandidate({
+    dir,
+    docDir,
+    curRect: a,
+    inRail,
+    candidates,
+    railCandidates,
+    viewportHeight: innerHeight,
+    allowRail,
+  });
+  if (picked) return picked;
+  if (inRail && dir !== railDirection(docDir)) {
+    return pickMainFocusTarget(document, true);
   }
-  return best;
+  return null;
 }
 
 /**
- * Keep the screen calm, like a TV app: a row's poster slides the row so it sits at the row's start, and
- * the focused row is put at the same height every time (the banner at the top scrolls fully up).
+ * Keep the screen calm, like a TV app: all geometry reads happen before any scroll writes
+ * to avoid layout thrashing on Android TV WebViews.
  */
-function placeOnScreen(el: HTMLElement) {
+export function placeOnScreen(el: HTMLElement) {
   const track = el.closest<HTMLElement>('.row-track');
   if (track) {
     rowMemory.set(track, el);
-    const rtl = getComputedStyle(track).direction === 'rtl';
+    const rtl = document.documentElement.dir === 'rtl';
     const tr = track.getBoundingClientRect();
     const r = el.getBoundingClientRect();
-    const pad = 4;
-    const dx = rtl ? r.right - (tr.right - pad) : r.left - (tr.left + pad);
-    if (Math.abs(dx) > 1) track.scrollBy({ left: dx, behavior: 'auto' });
     const section = el.closest<HTMLElement>('section.row, .row') || track;
     const top = section.getBoundingClientRect().top;
-    // with the banner pinned at the top (home), the row sits right under it
     const pinned = document.querySelector<HTMLElement>('.tv-pinned-hero .hero');
-    const at = pinned ? pinned.getBoundingClientRect().height + 8 : window.innerHeight * 0.34;
-    window.scrollTo({ top: Math.max(0, window.scrollY + top - at), behavior: 'auto' });
+    const at = pinned ? pinned.getBoundingClientRect().height + 12 : window.innerHeight * 0.34;
+    const curY = window.scrollY;
+    const pad = 4;
+    const dx = rtl ? r.right - (tr.right - pad) : r.left - (tr.left + pad);
+    const targetY = Math.max(0, curY + top - at);
+    // Writes after all reads
+    if (Math.abs(dx) > 1) track.scrollBy({ left: dx, behavior: 'auto' });
+    if (Math.abs(targetY - curY) > 2) window.scrollTo({ top: targetY, behavior: 'auto' });
     return;
   }
-  if (el.closest('.hero')) { window.scrollTo({ top: 0, behavior: 'auto' }); return; }
+  if (el.closest('.hero')) {
+    if (window.scrollY > 2) window.scrollTo({ top: 0, behavior: 'auto' });
+    return;
+  }
   if (el.closest('.tv-rail')) return;
+  const scrollBox = el.closest<HTMLElement>('.pl-menu, .sheet-body, .discover-menu, .discover-year-list, .set-choice-list, .spot-modal-body, .discover-col-body');
+  if (scrollBox) {
+    el.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+    return;
+  }
   const r = el.getBoundingClientRect();
   if (r.top < 80 || r.bottom > window.innerHeight - 40) {
     window.scrollTo({ top: Math.max(0, window.scrollY + r.top - window.innerHeight * 0.34), behavior: 'auto' });
   }
 }
 
-export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNode = document): boolean {
+/** Fast O(1) horizontal move within a .row-track without scanning 400+ DOM nodes. */
+function fastRowMove(cur: HTMLElement, dir: 'left' | 'right'): 'moved' | 'edge-start' | 'edge-end' | 'none' {
+  const track = cur.closest('.row-track');
+  if (!track) return 'none';
+  const items = [...track.querySelectorAll<HTMLElement>(ROW_ITEM_SEL)];
+  const idx = items.indexOf(cur);
+  if (idx < 0) return 'none';
+  const rtl = document.documentElement.dir === 'rtl';
+  const step = (dir === 'left') === rtl ? 1 : -1;
+  const nextIdx = idx + step;
+  if (nextIdx >= 0 && nextIdx < items.length) {
+    stickyX = null;
+    focusItem(items[nextIdx]);
+    placeOnScreen(items[nextIdx]);
+    return 'moved';
+  }
+  return step < 0 ? 'edge-start' : 'edge-end';
+}
+
+/** Fast O(1) vertical move inside .tv-rail. */
+function fastRailMove(cur: HTMLElement, dir: 'up' | 'down'): boolean {
+  const rail = cur.closest('.tv-rail');
+  if (!rail) return false;
+  const items = getRailItems(document).map((it) => it.el);
+  if (!items.length) return false;
+  const idx = items.indexOf(cur);
+  if (idx < 0) {
+    const active = rail.querySelector<HTMLElement>('a.active');
+    const fallback = (active && items.includes(active) ? active : items[0]);
+    focusItem(fallback);
+    return true;
+  }
+  const next = items[idx + (dir === 'down' ? 1 : -1)];
+  if (!next) return false;
+  focusItem(next);
+  return true;
+}
+
+/** Pick the primary real focusable control for the current screen (e.g. Play button on Home / Detail). */
+export function pickMainFocusTarget(root: ParentNode = document, allowRowFallback = false): HTMLElement | null {
+  const selectors = [
+    '.detail-actions .btn-primary:not([disabled])',
+    '.detail-actions button:not([disabled])',
+    '.hero .btn-primary:not([disabled])',
+    '.hero .hero-actions button:not([disabled])',
+    '.set-nav-btn.on',
+    '.tv-search-bar input',
+    '.grid a.card, .discover-grid a.card, .discover-pill',
+  ];
+  if (allowRowFallback) {
+    selectors.push('.row-track a.card, .row-track .wcard-inner, .row-track .mlcard-link');
+  }
+  for (const sel of selectors) {
+    const el = root.querySelector<HTMLElement>(sel);
+    if (el && isFocusableControl(el) && el.offsetParent !== null) return el;
+  }
+  return null;
+}
+
+export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope?: ParentNode): boolean {
+  const curDir = document.documentElement.dir || 'rtl';
+  if (curDir !== lastDir) {
+    stickyX = null;
+    lastDir = curDir;
+  }
   const cur = document.activeElement as HTMLElement | null;
+  const activeOverlay = scope ? null : activeOverlayScope();
+  const effectiveScope: ParentNode = scope || activeOverlay || document;
+
+  // Fast O(1) paths when no modal is open
+  if (!scope && !activeOverlay && cur && cur !== document.body && cur.isConnected) {
+    if ((dir === 'left' || dir === 'right') && cur.closest('.row-track')) {
+      const res = fastRowMove(cur, dir);
+      if (res === 'moved') return true;
+      if (res === 'edge-end') return false; // end of row: never jump to another row sideways
+      // edge-start: enter .tv-rail deterministically
+      const railTarget = pickRailTarget(cur.getBoundingClientRect(), getRailItems(document));
+      if (railTarget) {
+        stickyX = null;
+        focusItem(railTarget);
+        return true;
+      }
+      return false;
+    }
+    if ((dir === 'up' || dir === 'down') && cur.closest('.tv-rail')) {
+      return fastRailMove(cur, dir);
+    }
+  }
+
   // only items within about two screens of here are candidates (measured once each)
   const margin = innerHeight * 1.5;
   const all: { el: HTMLElement; r: DOMRect }[] = [];
-  for (const el of scope.querySelectorAll<HTMLElement>(FOCUSABLE)) {
-    if (el === cur || el.tabIndex < 0) continue;
+  for (const el of effectiveScope.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+    if (el === cur || !isFocusableControl(el)) continue;
     if (el.tagName === 'BUTTON' && el.closest('.wcard, .card') && !el.classList.contains('wcard-inner')) continue;
     if (el.matches(TV_SKIP)) continue;
     const r = el.getBoundingClientRect();
@@ -173,14 +479,33 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNo
     if (visible(el, r)) all.push({ el, r });
   }
   if (!all.length) return false;
-  if (!cur || cur === document.body) {
+  const curInScope = !!cur && cur !== document.body && cur.isConnected && isFocusableControl(cur)
+    && (effectiveScope === document || (effectiveScope instanceof Node && effectiveScope.contains(cur)));
+  if (!curInScope) {
+    if (effectiveScope === document) {
+      const mainTarget = pickMainFocusTarget(document, true);
+      if (mainTarget) {
+        focusItem(mainTarget);
+        placeOnScreen(mainTarget);
+        return true;
+      }
+      const nonRail = all.find(({ el, r }) => !el.closest('.tv-rail') && r.top >= 0 && r.top < innerHeight)
+        || all.find(({ el }) => !el.closest('.tv-rail'));
+      if (nonRail) {
+        focusItem(nonRail.el);
+        placeOnScreen(nonRail.el);
+        return true;
+      }
+    }
     const first = all.find(({ r }) => r.top >= 0 && r.top < innerHeight) || all[0];
     focusItem(first.el);
+    placeOnScreen(first.el);
     return true;
   }
   const a = cur.getBoundingClientRect();
   const ca = center(a);
-  const best = dir === 'up' || dir === 'down' ? pickVertical(dir, a, ca, all) : pickHorizontal(dir, a, ca, all);
+  const allowRail = !scope && !activeOverlay;
+  const best = dir === 'up' || dir === 'down' ? pickVertical(dir, a, ca, all) : pickHorizontal(dir, a, all, allowRail);
   if (dir === 'left' || dir === 'right') stickyX = null;
   if (!best) return false;
   focusItem(best);
@@ -189,16 +514,122 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope: ParentNo
   return true;
 }
 
+/** Pure helper so TV zoom rules can be unit-tested: never zoom while player is open or viewport is already >= 1500px. */
+export function computeTvZoom(innerWidth: number, clientWidth: number, playerOpen: boolean): string {
+  if (playerOpen) return '';
+  const effectiveWidth = Math.max(innerWidth || 0, clientWidth || 0);
+  if (effectiveWidth <= 0 || effectiveWidth >= 1500) return '';
+  return Math.max(0.5, effectiveWidth / 1600).toFixed(3);
+}
+
+let tvPlayerActive = false;
+
 /**
  * TVs report a small CSS width (a 4K panel is often ~960 px), which makes the app giant: 3 posters a
- * row, the top bar overlapping the banner. Zoom the page so it lays out like a 1600 px wide screen.
+ * row, the top bar overlapping the banner. Zoom only when viewport meta did NOT already widen layout to >=1500px,
+ * and NEVER while the player is open (video shrinks or mismatches display size under CSS zoom).
  */
 export function fitTvScreen() {
-  // no zoom while the player is open: old TV webviews do not zoom video, it shrank into a corner
-  if (document.querySelector('.player')) { document.documentElement.style.zoom = ''; return; }
-  const w = window.innerWidth; // CSS zoom does not change innerWidth
-  const zoom = w < 1500 ? Math.max(0.5, w / 1600) : 1;
-  document.documentElement.style.zoom = zoom === 1 ? '' : zoom.toFixed(3);
+  const playerOpen = tvPlayerActive || Boolean(document.querySelector('.player, .tv-trailer-modal'));
+  const zoom = computeTvZoom(window.innerWidth, document.documentElement.clientWidth, playerOpen);
+  if (document.documentElement.style.zoom !== zoom) {
+    document.documentElement.style.zoom = zoom;
+  }
+}
+
+/** Synchronously toggle TV player fullscreen viewport state before Player measures its box. */
+export function setTvPlayerViewport(active: boolean) {
+  tvPlayerActive = active;
+  if (!document.documentElement.classList.contains('tv')) return;
+  if (active) {
+    document.documentElement.style.zoom = '';
+  } else {
+    fitTvScreen();
+  }
+}
+
+let focusMainTimer = 0;
+let focusMainGen = 0;
+const lastFocusByHash = new Map<string, string>();
+
+/**
+ * Restore focus after closing an overlay or switching screens in TV mode.
+ * Prefers `prev` if it is a valid, visible focusable control (outside overlays and, unless
+ * `allowRail` is true, outside `.tv-rail`), otherwise lands on the page's primary control
+ * (e.g. the banner's Play button on Home or Play on Detail).
+ */
+export function restoreTvFocus(prev?: HTMLElement | null, opts: { allowRail?: boolean; immediate?: boolean; useLastFocus?: boolean } = {}) {
+  if (typeof document === 'undefined' || !document.documentElement.classList.contains('tv')) return;
+  window.clearTimeout(focusMainTimer);
+  const myGen = ++focusMainGen;
+  let tries = 0;
+
+  const pick = () => {
+    if (myGen !== focusMainGen) return;
+    const hash = location.hash || '#/';
+    if (hash.startsWith('#/watch') || hash.startsWith('#/torrent-play')) return;
+    if (document.querySelector('.player')) {
+      // Player is still unmounting after replaceState navigation back to Detail: retry shortly
+      if (++tries < 60) focusMainTimer = window.setTimeout(pick, 80);
+      return;
+    }
+    if (activeOverlayScope()) return;
+
+    if (
+      prev &&
+      prev.isConnected &&
+      prev.offsetParent !== null &&
+      isFocusableControl(prev) &&
+      (opts.allowRail || !prev.closest('.tv-rail'))
+    ) {
+      focusItem(prev);
+      return;
+    }
+
+    const cur = document.activeElement as HTMLElement | null;
+    if (cur && cur !== document.body && cur.isConnected && cur.offsetParent !== null && isFocusableControl(cur) && !cur.closest('.tv-rail')) return;
+
+    if (opts.useLastFocus) {
+      const back = lastFocusByHash.get(location.hash || '#/');
+      const again = back ? document.querySelector<HTMLElement>(`a[href="${CSS.escape(back)}"]`) : null;
+      if (again && again.offsetParent !== null && isFocusableControl(again)) {
+        focusItem(again);
+        placeOnScreen(again);
+        return;
+      }
+    }
+
+    const target = pickMainFocusTarget(document, tries >= 10);
+    if (target) {
+      focusItem(target);
+      return;
+    }
+    if (++tries < 60) focusMainTimer = window.setTimeout(pick, 150);
+  };
+
+  if (opts.immediate) {
+    focusMainTimer = window.setTimeout(pick, 0);
+  } else {
+    focusMainTimer = window.setTimeout(pick, 220);
+  }
+}
+
+/**
+ * Unified TV Back runner used by browser Escape/GoBack/BrowserBack so browser TV mode
+ * matches Android MainActivity.java's Back behavior: dispatch ac-back first, otherwise step back one page.
+ */
+export function triggerTvBack(): boolean {
+  if (typeof window === 'undefined') return false;
+  const acBack = (window as any).__acBack;
+  const handled = typeof acBack === 'function'
+    ? Boolean(acBack())
+    : !window.dispatchEvent(new CustomEvent('ac-back', { cancelable: true }));
+  if (handled) return true;
+  if (isHomeHash(location.hash || '#/')) return false;
+  const before = location.href;
+  history.back();
+  window.setTimeout(() => { if (location.href === before) location.hash = '#/'; }, 250);
+  return true;
 }
 
 export function startTvNav() {
@@ -209,65 +640,130 @@ export function startTvNav() {
   }
   document.documentElement.classList.add('tv');
   // APK 1.6+: lay the page out 1600 px wide through the viewport (no CSS zoom needed). Older APKs
-  // ignore it and keep innerWidth small, so fitTvScreen still zooms there.
+  // ignore it and keep innerWidth small, so fitTvScreen zooms only after checking layout width.
   if (window.innerWidth < 1500) {
     const meta = document.querySelector('meta[name="viewport"]');
-    // a fixed scale too, or the web view keeps its 1:1 zoom and shows a corner of the page
     const scale = (window.innerWidth / 1600).toFixed(4);
     meta?.setAttribute('content', `width=1600, initial-scale=${scale}, minimum-scale=${scale}, maximum-scale=${scale}, user-scalable=no, viewport-fit=cover`);
   }
-  fitTvScreen();
-  window.setTimeout(fitTvScreen, 300);
+  // Defer zoom fallback slightly so WebView can apply the meta viewport first without double-shrinking
+  window.setTimeout(fitTvScreen, 120);
+  window.setTimeout(fitTvScreen, 400);
   window.addEventListener('resize', fitTvScreen);
   // a locked field gets its own state back when the remote leaves it
   document.addEventListener('focusout', (e) => {
     const t = e.target as HTMLElement;
     if (isTextField(t) && t.dataset.tvLock) { delete t.dataset.tvLock; t.readOnly = false; }
   }, true);
-  // a new screen starts on its main action (Play on a title page), like Stremio and Netflix
   // each screen remembers the title you were on: Back from a title page lands on the same poster (Netflix TV)
-  const lastFocus = new Map<string, string>();
+  // Also guard against focus ever landing on a non-control container (e.g. <nav class="tv-rail">, <div>).
+  let redirectingFocus = false;
   document.addEventListener('focusin', (e) => {
-    const a = (e.target as HTMLElement).closest?.('a[href]') as HTMLAnchorElement | null;
-    if (a && a.closest('.row-track, .grid') && !location.hash.startsWith('#/watch')) lastFocus.set(location.hash || '#/', a.getAttribute('href') || '');
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    if (
+      !redirectingFocus &&
+      target !== document.body &&
+      target !== document.documentElement &&
+      target.tagName !== 'IFRAME' &&
+      !isFocusableControl(target)
+    ) {
+      redirectingFocus = true;
+      try {
+        const rail = target.closest('.tv-rail');
+        if (rail) {
+          const railBtn = rail.querySelector<HTMLElement>('a.active, a[href], button:not([disabled])');
+          if (railBtn && isFocusableControl(railBtn)) { focusItem(railBtn); return; }
+        }
+        const overlay = activeOverlayScope();
+        if (overlay) {
+          for (const el of overlay.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+            if (isFocusableControl(el) && el.offsetParent !== null) { focusItem(el); return; }
+          }
+        }
+        for (const el of target.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+          if (isFocusableControl(el) && el.offsetParent !== null) { focusItem(el); return; }
+        }
+        restoreTvFocus(null, { immediate: true });
+      } finally {
+        redirectingFocus = false;
+      }
+      return;
+    }
+    const a = target.closest?.('a[href]') as HTMLAnchorElement | null;
+    if (a && a.closest('.row-track, .grid, .discover-grid') && !location.hash.startsWith('#/watch')) {
+      lastFocusByHash.set(location.hash || '#/', a.getAttribute('href') || '');
+    }
   });
   const focusMain = () => {
-    let tries = 0;
-    const pick = () => {
-      const cur = document.activeElement as HTMLElement | null;
-      if (cur && cur !== document.body && cur.offsetParent !== null && !cur.closest('.tv-rail')) return;
-      const back = lastFocus.get(location.hash || '#/');
-      const again = back ? document.querySelector<HTMLElement>(`a[href="${CSS.escape(back)}"]`) : null;
-      if (again) { focusItem(again); placeOnScreen(again); return; }
-      // Play first; a row's first title only when the screen has no main action (after ~3 s)
-      const target = document.querySelector<HTMLElement>('.detail-actions .btn-primary') || document.querySelector<HTMLElement>('.hero .btn-primary')
-        || (tries >= 12 ? document.querySelector<HTMLElement>('.row-track .card') : null);
-      if (target) { target.focus({ preventScroll: true }); return; }
-      if (++tries < 80) window.setTimeout(pick, 250);
-    };
-    window.setTimeout(pick, 300);
+    const hash = location.hash || '#/';
+    restoreTvFocus(null, { useLastFocus: !hash.startsWith('#/title/') });
   };
-  window.addEventListener('hashchange', focusMain);
+  let lastExitBackAt = 0;
+  const onRouteChange = () => {
+    lastExitBackAt = 0;
+    focusMain();
+  };
+  window.addEventListener('hashchange', onRouteChange);
+  window.addEventListener('ac-route', onRouteChange);
   window.addEventListener('ac-back', (e) => {
-    if (document.querySelector('.player, .modal, .pl-menu')) return;
+    if (e.defaultPrevented) return;
+    // Open overlays/player handle ac-back themselves; never hijack them here
+    if (document.querySelector('.player')) return;
+    const overlay = activeOverlayScope();
+    if (overlay) {
+      // ProfileMenu (.profile-dropdown) closes on outside mousedown; close it cleanly on Back without touching Profiles.tsx
+      if (overlay.matches('.profile-dropdown')) {
+        document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        const btn = document.querySelector<HTMLElement>('.tv-rail-profile .profile-menu-btn');
+        if (btn && isFocusableControl(btn)) focusItem(btn);
+        e.preventDefault();
+      }
+      return;
+    }
     const cur = document.activeElement as HTMLElement | null;
-    const listScreen = /^#\/(?:movies|series|anime|list|search)?(?:\?.*)?$/.test(location.hash || '#/');
-    if (!listScreen) return; // a title page: Back goes back to where you came from
-    if (window.scrollY > 40 && !cur?.closest('.tv-rail')) {
-      // deep in the rows: Back brings you to the top
+    const inRail = !!cur?.closest('.tv-rail');
+    const now = Date.now();
+    const action = resolveTvBackAction({
+      hash: location.hash || '#/',
+      scrollY: window.scrollY,
+      inRail,
+      now,
+      lastExitBackAt,
+    });
+    if (action === 'scroll-top') {
+      lastExitBackAt = 0;
       window.scrollTo({ top: 0, behavior: 'auto' });
-      const top = document.querySelector<HTMLElement>('.hero .btn-primary') || document.querySelector<HTMLElement>('.row-track a.card, .row-track .wcard-inner');
+      const top = pickMainFocusTarget(document, true);
       if (top) focusItem(top);
       e.preventDefault();
       return;
     }
-    if (!cur?.closest('.tv-rail')) {
-      // at the top: Back opens the side menu on this screen's item
-      const here = document.querySelector<HTMLElement>('.tv-rail a.active') || document.querySelector<HTMLElement>('.tv-rail a');
-      if (here) { here.focus({ preventScroll: true }); e.preventDefault(); }
+    if (action === 'focus-rail') {
+      lastExitBackAt = 0;
+      const here = document.querySelector<HTMLElement>('.tv-rail a.active') || document.querySelector<HTMLElement>('.tv-rail a[href]');
+      if (here && isFocusableControl(here)) { focusItem(here); e.preventDefault(); }
+      return;
     }
+    if (action === 'confirm-exit') {
+      lastExitBackAt = now;
+      window.dispatchEvent(new CustomEvent('tv-exit-prompt'));
+      e.preventDefault();
+      return;
+    }
+    lastExitBackAt = 0;
   });
-  window.setTimeout(focusMain, 1500);
+  window.setTimeout(focusMain, 1200);
+  // Browser TV mode: Escape / GoBack / BrowserBack behave identically to Android TV remote Back.
+  window.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented) return;
+    if (e.key !== 'Escape' && e.key !== 'GoBack' && e.key !== 'BrowserBack') return;
+    if (document.querySelector('.player')) return; // Player.tsx handles its own Escape / fullscreen exit
+    if (document.querySelector('.pg-screen .pg-tile.managing')) return; // ProfilePicker exits manage mode
+    triggerTvBack();
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, false);
   window.addEventListener('keydown', (e) => {
     const t = e.target as HTMLElement;
     if (isTextField(t) && t.dataset.tvLock && (e.key === 'Enter' || e.key === ' ')) {
@@ -280,45 +776,48 @@ export function startTvNav() {
       return;
     }
     if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
-    // the web player, the TV way: left/right seek and OK pauses (the player's own keys); Down goes into the
-    // button bar, where left/right move between buttons and OK presses one; Up leaves the bar again
-    const player = document.querySelector('.player');
-    if (player && !document.querySelector('.pl-menu')) {
-      const bar = player.querySelector<HTMLElement>('.pl-controls');
-      const inBar = !!bar && !!document.activeElement && bar.contains(document.activeElement);
-      if (inBar && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-        moveFocus(e.key === 'ArrowLeft' ? 'left' : 'right', bar);
-        e.preventDefault(); e.stopPropagation();
-        return;
-      }
-      if (inBar && e.key === 'ArrowUp') {
-        (document.activeElement as HTMLElement).blur();
-        e.preventDefault(); e.stopPropagation();
-        return;
-      }
-      if (inBar && e.key === 'Enter') return; // the focused button's own click
-      if (!inBar && e.key === 'ArrowDown' && bar) {
-        player.dispatchEvent(new MouseEvent('mousemove', { bubbles: true })); // show the controls
-        bar.querySelector<HTMLElement>('button:not(.tv-hide)')?.focus({ preventScroll: true });
-        e.preventDefault(); e.stopPropagation();
-        return;
-      }
-      return;
-    }
+
     const dir = e.key === 'ArrowUp' ? 'up' : e.key === 'ArrowDown' ? 'down' : e.key === 'ArrowLeft' ? 'left' : e.key === 'ArrowRight' ? 'right' : null;
     if (!dir) return;
-    // on the featured banner, left / right change the film (up / down still move between rows)
-    const hero = (document.activeElement as HTMLElement | null)?.closest?.('.hero');
-    if ((dir === 'left' || dir === 'right') && hero) {
-      // first between the banner's own buttons; past the last one, the next / previous film
-      if (moveFocus(dir, hero)) { e.preventDefault(); e.stopPropagation(); return; }
-      const rtl = document.documentElement.dir === 'rtl';
-      window.dispatchEvent(new CustomEvent('hero-step', { detail: (dir === 'left') === rtl ? 1 : -1 }));
-      e.preventDefault(); e.stopPropagation();
+
+    // Web player: trap focus inside open player overlays (.pl-menu / .sheet / .quality-gate);
+    // otherwise let Player.tsx own TV remote controls (OK play/pause, Left/Right seek, Up/Down controls & tracks).
+    const player = document.querySelector('.player');
+    if (player) {
+      const playerOverlay = activeOverlayScope(player);
+      if (playerOverlay) {
+        if (t && t.tagName === 'SELECT' && (dir === 'up' || dir === 'down')) return;
+        moveFocus(dir, playerOverlay);
+        e.preventDefault(); e.stopPropagation();
+      }
       return;
     }
+
+    // TV fullscreen trailer player owns remote Left/Right/Up/Down/OK/Back itself
+    if (document.querySelector('.tv-trailer-modal')) return;
+
+    // on the featured banner (when no modal is open), left / right change the film
+    const overlay = activeOverlayScope();
+    if (!overlay) {
+      const hero = (document.activeElement as HTMLElement | null)?.closest?.('.hero');
+      if ((dir === 'left' || dir === 'right') && hero) {
+        if (moveFocus(dir, hero)) { e.preventDefault(); e.stopPropagation(); return; }
+        // At start edge of hero actions: allow entering .tv-rail before stepping banner
+        const docDir = document.documentElement.dir || 'rtl';
+        const rtl = docDir === 'rtl';
+        if (dir === railDirection(docDir)) {
+          const activeEl = document.activeElement as HTMLElement | null;
+          const here = pickRailTarget(activeEl ? activeEl.getBoundingClientRect() : null, getRailItems(document));
+          if (here) { focusItem(here); e.preventDefault(); e.stopPropagation(); return; }
+        }
+        window.dispatchEvent(new CustomEvent('hero-step', { detail: (dir === 'left') === rtl ? 1 : -1 }));
+        e.preventDefault(); e.stopPropagation();
+        return;
+      }
+    }
+
     // always ours: if nothing is in that direction the focus stays put (the web view would jump anywhere)
-    moveFocus(dir);
+    moveFocus(dir, overlay || undefined);
     e.preventDefault(); e.stopPropagation();
   }, true);
 }

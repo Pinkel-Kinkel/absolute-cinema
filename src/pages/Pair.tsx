@@ -8,6 +8,7 @@ import {
   peekPairingCode,
   signInWithGoogleWeb,
   useAccount,
+  useDeviceProfiles,
   type PairPreview,
 } from '../api/firebase';
 import { isPairCodeValid, normalizePairCode } from '../api/accountSyncCore';
@@ -22,6 +23,7 @@ import { Spinner, toast } from '../components/ui';
 export function Pair({ initialCode }: { initialCode: string }) {
   const t = useT();
   const account = useAccount();
+  const deviceProfiles = useDeviceProfiles();
 
   const [code, setCode] = useState(() => normalizePairCode(initialCode));
   const [preview, setPreview] = useState<PairPreview | null>(null);
@@ -171,6 +173,14 @@ export function Pair({ initialCode }: { initialCode: string }) {
           <form className="pair-form" onSubmit={handleApprove}>
             <p className="set-hint">
               {t('accountPairAs')} <b dir="ltr">{account.profile?.email || account.accountUid}</b>
+              {deviceProfiles.profiles.length > 1 ? (
+                <>
+                  {' '}
+                  <button type="button" className="person-link" onClick={() => navigate('/profiles')}>
+                    ({t('switchProfile')})
+                  </button>
+                </>
+              ) : null}
             </p>
             <label htmlFor="pair-page-code" className="pair-label">{t('accountEnterCodeLabel')}</label>
             <input

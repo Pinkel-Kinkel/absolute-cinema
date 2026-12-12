@@ -502,6 +502,10 @@
   text-align: right;
 }
 
+[dir='ltr'] .diary-row-title {
+  text-align: left;
+}
+
 .diary-row-title:hover {
   color: #fff;
   text-decoration: underline;
