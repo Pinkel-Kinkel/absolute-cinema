@@ -7,7 +7,8 @@ import { getJson, withTimeout } from '../../api/http';
 import { hebrewNames, knownItems, searchTitles } from '../../api/meta';
 import { fromTmdb, genreToTmdb, img as tmdbImg } from '../../api/tmdb';
 import { tFor } from '../../i18n';
-import { affinity, buildProfile, recommend, topGenres } from '../../lib/recommend';
+import { affinity, buildProfile, recommend, topGenres, wellKnownEnough, withRecommendationVotes } from '../../lib/recommend';
+import { imdbVotes } from '../../api/ratings';
 import { addToSearchIndex, getState } from '../../store';
 import type { Item, Kind, Lang } from '../../types';
 
@@ -933,6 +934,9 @@ async function fetchForYouPage(
   }
 
   pool = dedupeById(pool);
+  // real IMDb vote counts, so a 9.7 from 2K fan votes is not a "top pick"
+  const votes = await imdbVotes(pool.map((it) => it.imdbId || it.id).filter((id) => /^tt\d+$/.test(id))).catch(() => new Map<string, number>());
+  pool = withRecommendationVotes(pool, votes).filter(wellKnownEnough);
   let ranked: Item[];
   if (profile.signals >= 2) {
     ranked = recommend(profile, pool, 48);
@@ -956,6 +960,17 @@ async function fetchForYouPage(
   return { items: ranked, hasMore, nextCursor };
 }
 
+/** Add-on catalogs that recommend (Watchly "Top Picks for You", "Recommended", "Because you…") follow the
+ *  app's rule; plain add-on catalogs (new releases, a language the user chose) are left as they are. */
+export function isRecommendationCatalog(catalog: Pick<DiscoverCatalog, 'id' | 'label'>): boolean {
+  return /pick|for ?you|recommend|because|similar|watchly|\brec\b/i.test(`${catalog.label} ${catalog.id}`);
+}
+
+async function wellKnownOnly<T extends Item>(items: T[]): Promise<T[]> {
+  const votes = await imdbVotes(items.map((it) => it.imdbId || it.id).filter((id) => /^tt\d+$/.test(id))).catch(() => new Map<string, number>());
+  return (withRecommendationVotes(items, votes) as T[]).filter(wellKnownEnough);
+}
+
 /** Main entry point for loading a Discover page. */
 export async function fetchDiscoverPage(opts: {
   type: DiscoverType;
@@ -966,7 +981,8 @@ export async function fetchDiscoverPage(opts: {
 }): Promise<DiscoverPageResult> {
   const { type, catalog, genre, year, cursor } = opts;
   if (catalog.source === 'addon') {
-    return fetchAddonCatalogPage(catalog, genre, year, cursor);
+    const res = await fetchAddonCatalogPage(catalog, genre, year, cursor);
+    return isRecommendationCatalog(catalog) ? { ...res, items: await wellKnownOnly(res.items) } : res;
   }
   const kind = catalog.builtinKind || 'popular';
   if (kind === 'forYou') {

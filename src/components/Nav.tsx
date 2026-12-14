@@ -42,16 +42,9 @@ const LINKS = [
 
 export const RECENT_SEARCH_KEY = 'ac-recent-searches';
 
-export function saveRecentSearch(q: string) {
-  const clean = q.trim();
-  if (clean.length < 2) return;
-  try {
-    const cur: string[] = JSON.parse(localStorage.getItem(RECENT_SEARCH_KEY) || '[]');
-    // 'Dex', 'Dexy' typed on the way to 'Dexter' are dropped
-    const low = clean.toLowerCase();
-    const next = [clean, ...cur.filter((x) => x !== clean && !low.startsWith(x.toLowerCase()))].slice(0, 8);
-    localStorage.setItem(RECENT_SEARCH_KEY, JSON.stringify(next));
-  } catch { /* ignore */ }
+/** Searches are not kept (the user asked for no search history); this only clears what older versions saved. */
+export function saveRecentSearch(_q?: string) {
+  try { localStorage.removeItem(RECENT_SEARCH_KEY); } catch { /* ignore */ }
 }
 
 /** Fast as-you-type autocomplete suggestions: instant local index hits + debounced TMDB/Cinemeta lookup with typo recovery. */

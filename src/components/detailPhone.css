@@ -7,7 +7,11 @@
   :root:not(.tv) .detail-phone .dp-tabs-section { min-height: 65vh; overflow-anchor: none; }
   :root:not(.tv) .detail-phone .dp-season-row { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; position: relative; }
   :root:not(.tv) .detail-phone .dp-season-row select { background: #262626; color: #fff; border: 1px solid #555; border-radius: 24px; padding: 12px 16px; font: inherit; max-width: 70%; }
-  :root:not(.tv) .detail-phone .dp-season-row > .dl-icon-btn { margin-inline-start: auto; }
+  :root:not(.tv) .detail-phone .dp-season-row > .dl-icon-btn { margin-inline-start: auto; order: 2; }
+  /* "mark season watched": a small chip on the same line as the season download */
+  :root:not(.tv) .detail-phone .dp-season-mark { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--muted); background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12); white-space: nowrap; }
+  :root:not(.tv) .detail-phone .dp-season-mark svg { width: 14px; height: 14px; }
+  :root:not(.tv) .detail-phone .dp-season-mark.on { color: #fff; background: rgba(46, 204, 113, .18); border-color: rgba(46, 204, 113, .45); }
   :root:not(.tv) .detail-phone .dp-season-info summary { cursor: pointer; padding: 12px; list-style: none; }
   :root:not(.tv) .detail-phone .dp-season-info p { position: absolute; inset-inline: 0; top: 100%; z-index: 3; background: #262626; padding: 16px; border: 1px solid #555; border-radius: 8px; }
   :root:not(.tv) .detail-phone .dp-ep-top { gap: 8px; }

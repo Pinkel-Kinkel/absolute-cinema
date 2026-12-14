@@ -457,6 +457,25 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const seasonCount = cur.seasons?.filter((x) => x > 0).length || 0;
   const hasEpisodesSection = type === 'series' && (visibleSeasons.length > 0 || (fr?.related?.length ?? 0) > 0 || extraSpinoffs.length > 0);
   const hasSimilarSection = !!(meta.similar && meta.similar.length > 0);
+  // series: one button marks every released episode watched (seen elsewhere); pressing again clears them
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const airedOf = (list: Episode[]) => list.filter((e) => e.season > 0 && (!e.released || e.released.slice(0, 10) <= todayIso));
+  const knownAired = type === 'series' ? airedOf(meta.episodes || []) : [];
+  const seriesDone = knownAired.length > 0 && knownAired.every((e) => history?.videos?.[e.id]?.finished);
+  const toggleSeriesWatched = async () => {
+    if (seriesDone) { markManyWatched(meta, knownAired, false); return; }
+    const all: Episode[] = [];
+    for (const s of (meta.seasons || []).filter((x) => x > 0)) all.push(...airedOf(await seasonEpisodes(meta, s).catch(() => [] as Episode[])));
+    const eps = all.length ? all : knownAired;
+    if (!eps.length) return;
+    markManyWatched(meta, eps, true);
+    toast(t('markedAllWatched'));
+  };
+  const watchedOn = type === 'movie' ? !!history?.finished : seriesDone;
+  const onWatchedClick = () => {
+    if (type === 'movie') markWatched(meta, meta.imdbId || id, undefined, undefined, !history?.finished);
+    else void toggleSeriesWatched();
+  };
   const hasCollectionSection = type === 'movie' && !!(fr && fr.collection.length >= 2);
   const phoneTabIds = buildPhoneDetailTabs({
     type,
@@ -693,6 +712,14 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 <span className="dp-action-icon">{rateIcon}</span>
                 <span className="dp-action-label">{rateLabel}</span>
               </button>
+
+              {type === 'movie' || type === 'series' ? (
+                <button type="button" className={`dp-action${watchedOn ? ' on' : ''}`} aria-pressed={watchedOn} onClick={onWatchedClick}
+                  aria-label={type === 'series' ? t('markAllWatched') : t('markWatched')}>
+                  <span className="dp-action-icon"><IconEye seen={watchedOn} /></span>
+                  <span className="dp-action-label">{t('watched')}</span>
+                </button>
+              ) : null}
 
               {type === 'series' || upcoming || gateBlocked ? <button type="button" className={`dp-action${inList ? ' on' : ''}`} aria-pressed={inList} onClick={() => {
                 if (!inList) toggleMyList(meta);
@@ -988,13 +1015,13 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   </>
                 )}
               </div>
-              {type === 'movie' ? (
+              {type === 'movie' || type === 'series' ? (
                 isTv ? (
-                  <button type="button" className={`btn btn-glass btn-round detail-watched ${history?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={history?.finished ? t('watched') : t('markWatched')}
-                    onClick={() => markWatched(meta, meta.imdbId || id, undefined, undefined, !history?.finished)}><IconEye seen={!!history?.finished} /></button>
+                  <button type="button" className={`btn btn-glass btn-round detail-watched ${watchedOn ? 'on' : ''}`} title={type === 'series' ? t('markAllWatched') : t('markWatched')} aria-label={watchedOn ? t('watched') : type === 'series' ? t('markAllWatched') : t('markWatched')}
+                    onClick={onWatchedClick}><IconEye seen={watchedOn} /></button>
                 ) : (
-                  <motion.button type="button" whileTap={{ scale: 0.8 }} className={`btn btn-glass btn-round ${history?.finished ? 'on' : ''}`} title={t('markWatched')} aria-label={t('markWatched')}
-                    onClick={() => markWatched(meta, meta.imdbId || id, undefined, undefined, !history?.finished)}><IconEye seen={!!history?.finished} /></motion.button>
+                  <motion.button type="button" whileTap={{ scale: 0.8 }} className={`btn btn-glass btn-round ${watchedOn ? 'on' : ''}`} title={type === 'series' ? t('markAllWatched') : t('markWatched')} aria-label={type === 'series' ? t('markAllWatched') : t('markWatched')}
+                    onClick={onWatchedClick}><IconEye seen={watchedOn} /></motion.button>
                 )
               ) : null}
               {hasCollectionSection && fr ? <FilmSeries fr={fr} current={meta.imdbId || id} className="fs-inline" /> : null}
@@ -1337,8 +1364,12 @@ function Episodes({
           {phoneOverview ? <details key={season} className="dp-season-info"><summary aria-label={t('seasonOverview')}>ⓘ</summary><p dir="auto">{phoneOverview}</p></details> : null}
           <DownloadButton variant="season" disabled={!eps?.some(ep => !ep.released || ep.released.slice(0, 10) <= today)} request={{ type: 'series', id: meta.id, videoId: '', title: meta.name, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }}
             seasonRequests={(eps || []).filter(ep => !ep.released || ep.released.slice(0, 10) <= today).map(ep => ({ type: 'series', id: meta.id, videoId: ep.id, title: `${meta.name} - ${ep.season}x${ep.episode}`, poster: meta.poster, originalLang: meta.originalLanguage, anime: meta.anime }))} />
+          {!spinTab && !extraSpinTab && seasonEps.length ? (
+            <button type="button" className={`dp-season-mark${seasonDone ? ' on' : ''}`} aria-pressed={seasonDone} onClick={() => markManyWatched(meta, seasonEps, !seasonDone)}>
+              <IconCheck />{seasonDone ? t('unmarkSeasonWatched') : t('markSeasonWatched')}
+            </button>
+          ) : null}
         </div>
-        {markRow}
         {extraSpinTab ? (
           <div className="spinoff-list">
             <SpinoffCard sp={extraSpinTab} resolved={resolvedSpinoffs[extraSpinTab.key]} />

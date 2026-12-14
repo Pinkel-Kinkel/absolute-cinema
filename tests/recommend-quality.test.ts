@@ -16,25 +16,38 @@ test('rejects Ruff-and-Tuff-Kanya-like scores even with high popularity', () => 
   const p = buildProfile(state());
   const ruff = item('ruff', { originalLanguage: 'gu', imdbRating: 9.7, votes: 2300, popularity: 1000 });
   assert.deepEqual(recommend(p, [ruff, item('good')]).map((it) => it.id), ['good']);
-  assert.equal(recommendationEligible({ ...ruff, votes: 24000 }), false);
-  assert.equal(recommendationEligible({ ...ruff, votes: 25000 }), true);
+  assert.equal(recommendationEligible({ ...ruff, votes: 49999 }), false);
+  assert.equal(recommendationEligible({ ...ruff, votes: 50000 }), true);
 });
 
 test('applies exact provider-specific vote and suspicious-score thresholds', () => {
-  assert.equal(recommendationEligible(item('x', { votes: 2999 })), false);
-  assert.equal(recommendationEligible(item('x', { votes: 3000 })), true);
+  assert.equal(recommendationEligible(item('x', { votes: 9999 })), false);
+  assert.equal(recommendationEligible(item('x', { votes: 10000 })), true);
+  assert.equal(recommendationEligible(item('x', { type: 'series', votes: 5000 })), true);
+  assert.equal(recommendationEligible(item('x', { imdbRating: 8.5, votes: 49999 })), false);
   const tmdb = item('x', { votesSource: 'tmdb', tmdbRating: 8, imdbRating: 9.9 });
-  assert.equal(recommendationEligible({ ...tmdb, votes: 149 }), false);
-  assert.equal(recommendationEligible({ ...tmdb, votes: 150 }), true);
-  assert.equal(recommendationEligible({ ...tmdb, votes: 1499, tmdbRating: 8.8 }), false);
-  assert.equal(recommendationEligible({ ...tmdb, votes: 1500, tmdbRating: 8.8 }), true);
+  assert.equal(recommendationEligible({ ...tmdb, votes: 799 }), false);
+  assert.equal(recommendationEligible({ ...tmdb, votes: 800 }), true);
+  assert.equal(recommendationEligible({ ...tmdb, votes: 3999, tmdbRating: 8.8 }), false);
+  assert.equal(recommendationEligible({ ...tmdb, votes: 4000, tmdbRating: 8.8 }), true);
+});
+
+test('Indian regional films rated by a few thousand people are never recommended', () => {
+  const telugu = item('te', { originalLanguage: 'te', imdbRating: 8.1, votes: 2000 });
+  assert.equal(recommendationEligible(telugu), false);
+  assert.equal(recommendationEligible({ ...telugu, votes: 29999 }), false);
+  assert.equal(recommendationEligible({ ...telugu, votes: 30000 }), true);
+  const tmdbHindi = item('hi', { originalLanguage: 'hi', votesSource: 'tmdb', tmdbRating: 7.9, votes: 400 });
+  assert.equal(recommendationEligible(tmdbHindi), false);
+  assert.equal(recommendationEligible({ ...tmdbHindi, votes: 2000 }), true);
+  assert.equal(recommendationEligible(item('hi', { originalLanguage: 'hi', votes: undefined, popularity: 500 })), false);
 });
 
 test('unknown votes need finite decent popularity; known zero cannot use popularity', () => {
-  for (const popularity of [undefined, 0, 9.9, NaN, Infinity]) {
+  for (const popularity of [undefined, 0, 29.9, NaN, Infinity]) {
     assert.equal(recommendationEligible(item('x', { votes: undefined, popularity })), false);
   }
-  assert.equal(recommendationEligible(item('x', { votes: undefined, popularity: 10 })), true);
+  assert.equal(recommendationEligible(item('x', { votes: undefined, popularity: 30 })), true);
   assert.equal(recommendationEligible(item('x', { votes: 0, popularity: 100 })), false);
   assert.equal(recommendationEligible(item('x', { votesSource: undefined, popularity: 0 })), false);
 });

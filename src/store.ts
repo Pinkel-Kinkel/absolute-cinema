@@ -430,14 +430,13 @@ export function markWatched(item: Item, videoId: string, season?: number, episod
     const entry: HistoryEntry = prev
       ? { ...prev, videos, finished: item.type === 'movie' ? watched : prev.finished, updatedAt: Date.now() }
       : { item: snapshot(item), lastVideoId: videoId, season, episode, position: 0, duration: 0, updatedAt: Date.now(), finished: item.type === 'movie' && watched, videos };
-    const watchLog = watched
-      ? addLog(s.watchLog, item, videoId, season, episode)
-      : s.watchLog.filter((e) => e.videoId !== videoId);
+    // the diary is only for what was actually played in the app; a manual mark is not a viewing
+    const watchLog = watched ? s.watchLog : s.watchLog.filter((e) => e.videoId !== videoId);
     return { ...s, history: { ...s.history, [item.id]: entry }, watchLog, items: { ...s.items, [item.id]: snapshot(item) } };
   });
 }
 
-/** Marks (or unmarks) many episodes at once, e.g. a whole season or series watched elsewhere. */
+/** Marks (or unmarks) many episodes at once, e.g. a whole season or series watched elsewhere. Not written to the diary. */
 export function markManyWatched(item: Item, eps: { id: string; season: number; episode: number }[], watched = true) {
   if (!eps.length) return;
   setState((s) => {
@@ -447,7 +446,6 @@ export function markManyWatched(item: Item, eps: { id: string; season: number; e
     const now = Date.now();
     for (const ep of eps) {
       if (watched) {
-        if (!videos[ep.id]?.finished) watchLog = addLog(watchLog, item, ep.id, ep.season, ep.episode, now);
         videos[ep.id] = { position: 0, duration: 0, finished: true, updatedAt: now };
       } else {
         delete videos[ep.id];

@@ -113,16 +113,36 @@ export function matchPercent(p: Profile, it: Item) {
 const MATCH_CENTER = 0.3;
 const MATCH_SPREAD = 9;
 
-/** Vote counts and rating scales must come from the same provider. */
+// Indian regional cinema: a few thousand fan votes give 9+ ratings that say little next to
+// films rated by hundreds of thousands. Only the ones that became real hits are recommended.
+const REGIONAL_LANGS = new Set(['hi', 'ta', 'te', 'ml', 'kn', 'mr', 'bn', 'pa', 'gu', 'or', 'as', 'ur']);
+
+/**
+ * Only titles enough people have rated get recommended. Vote counts and rating scales must come
+ * from the same provider (TMDB counts are roughly a tenth of IMDb's).
+ * IMDb: movies 10K+, series 5K+; a rating of 8.3+ needs 50K+ / 25K+; Indian regional titles 30K+.
+ * TMDB: movies 800+, series 300+; 8.3+ needs 4,000+ / 1,500+; Indian regional titles 2,000+.
+ */
 export function recommendationEligible(it: Item) {
   if (Number.isFinite(it.votes) && it.votes! >= 0 && it.votesSource) {
     const imdb = it.votesSource === 'imdb';
-    if (it.votes! < (imdb ? 3000 : 150)) return false;
+    const series = it.type === 'series';
+    const v = it.votes!;
+    const min = imdb ? (series ? 5000 : 10000) : (series ? 300 : 800);
+    if (v < min) return false;
+    if (it.originalLanguage && REGIONAL_LANGS.has(it.originalLanguage) && v < (imdb ? 30000 : 2000)) return false;
     const rating = imdb ? it.imdbRating : it.tmdbRating;
-    return !(rating != null && rating >= 8.8 && it.votes! < (imdb ? 25000 : 1500));
+    return !(rating != null && rating >= 8.3 && v < (imdb ? (series ? 25000 : 50000) : (series ? 1500 : 4000)));
   }
   // Missing vote data is not evidence of a reliable high rating.
-  return Number.isFinite(it.popularity) && it.popularity! >= 10;
+  return Number.isFinite(it.popularity) && it.popularity! >= 30
+    && !(it.originalLanguage && REGIONAL_LANGS.has(it.originalLanguage));
+}
+
+/** Lists that are not ranked by taste (fallbacks, "More like this"): titles with vote data must pass
+ *  the rule; titles with no vote data at all (IMDb file not loaded) are kept rather than emptying the list. */
+export function wellKnownEnough(it: Item) {
+  return it.votesSource || Number.isFinite(it.popularity) ? recommendationEligible(it) : true;
 }
 
 /** Attach only confirmed IMDb counts; the ratings API uses zero for missing data. */

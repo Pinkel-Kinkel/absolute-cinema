@@ -34,6 +34,7 @@ export const IconRewind = (p: P) => <svg {...base(p)}><path d="M3 12a9 9 0 1 0 3
 export const IconForward = (p: P) => <svg {...base(p)}><path d="M21 12a9 9 0 1 1-3-6.7L21 8" /><path d="M21 3v5h-5" /><text x="12" y="15.5" fontSize="7.5" fontWeight="800" textAnchor="middle" fill="currentColor" stroke="none">10</text></svg>;
 export const IconNext = (p: P) => <svg {...base(p)} fill="currentColor" stroke="none"><path d="M5 5.5v13a1 1 0 0 0 1.55.83L16 13v5.5a1 1 0 0 0 2 0v-13a1 1 0 0 0-2 0V11L6.55 4.67A1 1 0 0 0 5 5.5Z" /></svg>;
 export const IconSpeed = (p: P) => <svg {...base(p)}><path d="M12 13.5 16 9" /><path d="M3.5 17a9 9 0 1 1 17 0" /></svg>;
+export const IconMore = (p: P) => <svg {...base(p)} fill="currentColor" stroke="none"><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>;
 export const IconList = (p: P) => <svg {...base(p)}><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" /></svg>;
 export const IconAlert = (p: P) => <svg {...base(p)}><path d="M12 3 2 20h20Z" /><path d="M12 10v4.5M12 17.5v.1" /></svg>;
 export const IconPuzzle = (p: P) => <svg {...base(p)}><path d="M10 4a2 2 0 1 1 4 0v1h4a1 1 0 0 1 1 1v4h1a2 2 0 1 1 0 4h-1v4a1 1 0 0 1-1 1h-4v-1a2 2 0 1 0-4 0v1H6a1 1 0 0 1-1-1v-4h1a2 2 0 1 0 0-4H5V6a1 1 0 0 1 1-1h4Z" /></svg>;

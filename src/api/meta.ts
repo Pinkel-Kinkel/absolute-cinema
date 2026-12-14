@@ -16,7 +16,8 @@ import {
   type TmdbSeasonEpisode,
 } from './tmdb';
 import { getJson } from './http';
-import { ratingsFor, imdbRating, type CardRatings } from './ratings';
+import { ratingsFor, imdbRating, imdbVotes, type CardRatings } from './ratings';
+import { wellKnownEnough, withRecommendationVotes } from '../lib/recommend';
 import { api } from './backendClient';
 import { isGenericEpisodeTitle, isMetahubUrl, pickEpisodeTitle } from './seasons';
 import {
@@ -221,8 +222,16 @@ async function loadMeta(type: Kind, id: string): Promise<Meta> {
     }
   }
   if (!meta.similar?.length) meta.similar = await similarFromCatalog(meta).catch(() => []);
+  if (meta.similar?.length) meta.similar = await wellKnownOnly(meta.similar);
   register([meta], lang);
   return meta;
+}
+
+/** "More like this" follows the recommendation rule: no high scores from a few thousand votes. */
+async function wellKnownOnly(items: Item[]): Promise<Item[]> {
+  const ids = items.map((it) => it.imdbId || it.id).filter((id) => /^tt\d+$/.test(id));
+  const votes = await imdbVotes(ids).catch(() => new Map<string, number>());
+  return withRecommendationVotes(items, votes).filter(wellKnownEnough);
 }
 
 async function similarFromCatalog(meta: Meta): Promise<Item[]> {

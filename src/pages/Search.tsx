@@ -8,7 +8,7 @@ import type { Item } from '../types';
 import { PosterCard } from '../components/Cards';
 import { DiscoverView } from '../components/discover/DiscoverView';
 import { IconSearch, IconX } from '../components/Icons';
-import { RECENT_SEARCH_KEY, SearchSuggestMenu, saveRecentSearch, useSearchSuggestions } from '../components/Nav';
+import { SearchSuggestMenu, saveRecentSearch, useSearchSuggestions } from '../components/Nav';
 import { Spinner, useDebounced } from '../components/ui';
 import { bestMatches } from '../lib/fuzzy';
 import {
@@ -40,13 +40,8 @@ export function Search({ initial, autoFocus = false }: { initial: string; autoFo
   const [activeIdx, setActiveIdx] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
   const mobileWrap = useRef<HTMLDivElement>(null);
-  const recent: string[] = useMemo(() => {
-    try {
-      const list: string[] = JSON.parse(localStorage.getItem(RECENT_SEARCH_KEY) || '[]');
-      // hide old half-typed entries that are the start of another saved search
-      return list.filter((x) => !list.some((y) => y !== x && y.toLowerCase().startsWith(x.toLowerCase())));
-    } catch { return []; }
-  }, [dq]);
+  // no search history is shown or kept; clear what older versions saved
+  useEffect(() => { saveRecentSearch(); }, []);
 
   const { items: suggestions, didYouMean: suggestDym } = useSearchSuggestions(q, suggestOpen);
   const totalOpts = (suggestDym ? 1 : 0) + suggestions.length + (suggestions.length || suggestDym ? 1 : 0);
@@ -230,11 +225,6 @@ export function Search({ initial, autoFocus = false }: { initial: string; autoFo
 
       {dq.length < 2 ? (
         <>
-          {recent.length ? (
-            <div className="suggests">
-              {recent.map((r) => <button key={r} className="chip" onClick={() => updateQuery(r, false)}>{r}</button>)}
-            </div>
-          ) : null}
           <DiscoverView />
         </>
       ) : loading && !results ? <Spinner /> : results && !results.length ? (

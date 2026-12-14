@@ -29,23 +29,13 @@ test('poster IMDb rating badge uses logical inset and direction-aware phone tran
     'card-ratings should not rely on physical [dir=rtl] inset overrides',
   );
 
-  // Phone 3-column grids must scale toward the corner where the badge is anchored (top right in LTR, top left in RTL)
-  assert.match(
-    styles,
-    /:root:not\(\.tv\)\s+\.grid\s+\.card-ratings\s*\{[^}]*transform:\s*scale\(\.78\);[^}]*transform-origin:\s*top right;/,
-  );
-  assert.match(
-    styles,
-    /:root:not\(\.tv\)\[dir=['"]rtl['"]\]\s+\.grid\s+\.card-ratings\s*\{[^}]*transform-origin:\s*top left;/,
-  );
-  assert.match(
-    discover,
-    /\.discover-grid\s+\.card-ratings\s*\{[^}]*transform:\s*scale\(\.78\);[^}]*transform-origin:\s*top right;/,
-  );
-  assert.match(
-    discover,
-    /\[dir=['"]rtl['"]\]\s+\.discover-grid\s+\.card-ratings\s*\{[^}]*transform-origin:\s*top left;/,
-  );
+  // Phone 3-column grids: badges get readable sizes, not a scale() that shrank them to ~7px
+  for (const css of [styles, discover]) {
+    assert.doesNotMatch(css, /\.grid\s+\.card-ratings\s*\{[^}]*transform:\s*scale/);
+    assert.doesNotMatch(css, /\.grid\s+\.card-badge[^{]*\{[^}]*transform:\s*scale/);
+  }
+  assert.match(styles, /:root:not\(\.tv\)\s+\.grid\s+\.card-ratings\s+\.cr\s*\{[^}]*font-size:\s*11px/);
+  assert.match(discover, /\.discover-grid\s+\.card-ratings\s+\.cr\s*\{[^}]*font-size:\s*11px/);
 });
 
 test('fixed CSS rules use logical properties instead of physical left/right', () => {

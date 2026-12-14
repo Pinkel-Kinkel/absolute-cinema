@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import { AnimatePresence, motion } from 'framer-motion';
 import { genreLabel, useLang, useT } from '../../i18n';
 import { navigate, titleHref } from '../../router';
-import { useStore } from '../../store';
+import { getState, useStore } from '../../store';
 import type { Kind } from '../../types';
 import { PosterCard } from '../Cards';
 import { IconAlert, IconFilm, IconStack } from '../Icons';
@@ -164,6 +164,33 @@ function ResolvablePosterCard({
   );
 }
 
+
+// ---------- device cache: the grid opens instantly with what was shown last time, then refreshes ----------
+const ADDON_CATS_KEY = 'ac-discover-addon-cats';
+const PAGE_CACHE_KEY = 'ac-discover-pages';
+type CachedPage = { at: number; items: DiscoverItem[]; nextCursor: number; hasMore: boolean };
+function readJson<T>(key: string): T | null {
+  try { return JSON.parse(localStorage.getItem(key) || 'null') as T | null; } catch { return null; }
+}
+function writeJson(key: string, v: unknown) {
+  try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* full or blocked: just no cache */ }
+}
+function readAddonCats(id: string): Record<DiscoverType, DiscoverCatalog[]> | null {
+  const c = readJson<{ id: string; cats: Record<DiscoverType, DiscoverCatalog[]> }>(ADDON_CATS_KEY);
+  return c && c.id === id ? c.cats : null;
+}
+function readPage(id: string): CachedPage | null {
+  const all = readJson<Record<string, CachedPage>>(PAGE_CACHE_KEY) || {};
+  const p = all[id];
+  return p && Date.now() - p.at < 3 * 86400_000 && p.items?.length ? p : null;
+}
+function writePage(id: string, page: Omit<CachedPage, 'at'>) {
+  const all = readJson<Record<string, CachedPage>>(PAGE_CACHE_KEY) || {};
+  all[id] = { ...page, items: page.items.slice(0, 48), at: Date.now() };
+  const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 12);
+  writeJson(PAGE_CACHE_KEY, Object.fromEntries(keep));
+}
+
 export function DiscoverView() {
   const t = useT();
   const lang = useLang();
@@ -175,10 +202,12 @@ export function DiscoverView() {
   const [sel, setSel] = useState<DiscoverSelection>(() => loadDiscoverSelection());
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [openCollection, setOpenCollection] = useState<DiscoverItem | null>(null);
-  const [addonCatalogs, setAddonCatalogs] = useState<Record<DiscoverType, DiscoverCatalog[]>>({
+  const addonsCacheId = `${lang}|${addons.join('|')}`;
+  const [addonCatalogs, setAddonCatalogs] = useState<Record<DiscoverType, DiscoverCatalog[]>>(() => readAddonCats(addonsCacheId) || {
     movie: [], series: [], anime: [], collections: [],
   });
-  const [addonsReady, setAddonsReady] = useState(() => addons.length === 0);
+  // with the add-on catalogs remembered from last time the grid does not wait for every add-on to answer
+  const [addonsReady, setAddonsReady] = useState(() => addons.length === 0 || !!readAddonCats(addonsCacheId));
 
   const [items, setItems] = useState<DiscoverItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -207,9 +236,16 @@ export function DiscoverView() {
       setAddonsReady(true);
       return;
     }
-    setAddonsReady(false);
+    const cached = readAddonCats(addonsCacheId);
+    if (cached) { setAddonCatalogs(cached); setAddonsReady(true); } else setAddonsReady(false);
     loadAddonCatalogs(addons, lang)
-      .then((res) => { if (live) { setAddonCatalogs(res); setAddonsReady(true); } })
+      .then((res) => {
+        if (!live) return;
+        const same = cached && JSON.stringify(cached) === JSON.stringify(res);
+        if (Object.values(res).some((l) => l.length)) writeJson(ADDON_CATS_KEY, { id: addonsCacheId, cats: res });
+        if (!same) setAddonCatalogs(res);
+        setAddonsReady(true);
+      })
       .catch(() => { if (live) { setAddonCatalogs({ movie: [], series: [], anime: [], collections: [] }); setAddonsReady(true); } });
     return () => { live = false; };
   }, [addonsKey, lang]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -352,8 +388,13 @@ export function DiscoverView() {
     cursorRef.current = 0;
     seenRef.current = new Set();
     loadingMoreRef.current = false;
-    setItems([]);
-    setLoading(true);
+    const pageId = `${getState().activeProfile}|${lang}|${sel.type}|${activeCatalog.id}|${sel.genre}|${sel.year}|${forYouKey}`;
+    const cachedPage = readPage(pageId);
+    // last time's posters right away; the fresh list replaces them when it arrives
+    setItems(cachedPage ? cachedPage.items : []);
+    setLoading(!cachedPage);
+    // no infinite-scroll page while the fresh first page is still on its way
+    loadingMoreRef.current = !!cachedPage;
     setLoadingMore(false);
     setHasMore(true);
     setError(false);
@@ -379,8 +420,12 @@ export function DiscoverView() {
         setItems(fresh);
         setHasMore(res.hasMore && fresh.length > 0);
         setLoading(false);
+        loadingMoreRef.current = false;
+        if (fresh.length) writePage(pageId, { items: fresh, nextCursor: res.nextCursor, hasMore: res.hasMore });
       } catch {
         if (reqIdRef.current !== myReq) return;
+        loadingMoreRef.current = false;
+        if (cachedPage) { setLoading(false); setHasMore(false); return; }
         setError(true);
         setHasMore(false);
         setLoading(false);

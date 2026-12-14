@@ -42,7 +42,7 @@ import { useT, useLang } from '../i18n';
 import type { Cue, Episode, Kind, Meta, StreamInfo, SubtitleTrack } from '../types';
 import { back, navigate, titleHref, watchHref } from '../router';
 import {
-  IconBack, IconCheck, IconExitFull, IconForward, IconFull, IconHD, IconMute, IconNext, IconPause, IconPlay, IconRewind,
+  IconBack, IconCheck, IconExitFull, IconForward, IconFull, IconHD, IconMore, IconMute, IconNext, IconPause, IconPlay, IconRewind,
   IconSpeed, IconSubs, IconVolume, IconAlert, IconPuzzle, IconStack, IconX,
 } from '../components/Icons';
 import { SourcesSheet, takePick } from '../components/Sources';
@@ -61,7 +61,7 @@ import { useAutoTranslate } from '../lib/autoTranslate';
 import { isTV, restoreTvFocus, setTvPlayerViewport } from '../lib/tvnav';
 import { cuesToVtt, nativeErrorPositionSec, nativePlayerSupported, playNative, unloadWebVideo } from '../lib/nativePlayer';
 
-type Menu = null | 'subs' | 'quality' | 'speed' | 'party' | 'engine' | 'episodes';
+type Menu = null | 'subs' | 'quality' | 'speed' | 'party' | 'engine' | 'episodes' | 'more';
 
 interface AudioTrackItem {
   commentary?: boolean;
@@ -294,6 +294,26 @@ export function isPhoneDevice(env?: {
     ? Math.min(window.innerWidth || Infinity, window.innerHeight || Infinity, typeof screen !== 'undefined' ? screen.width || Infinity : Infinity, typeof screen !== 'undefined' ? screen.height || Infinity : Infinity)
     : Infinity);
   return (coarse || touchPts > 0) && Number.isFinite(shortSide) && shortSide > 0 && shortSide <= 600;
+}
+
+/** True on phones (portrait or landscape) and compact non-TV viewports, never on Android TV or standard desktop. */
+export function isPhonePlayer(env?: {
+  isTv?: boolean;
+  userAgent?: string;
+  coarsePointer?: boolean;
+  maxTouchPoints?: number;
+  shortSide?: number;
+  width?: number;
+  height?: number;
+}): boolean {
+  const tv = env?.isTv ?? (typeof document !== 'undefined' && (document.documentElement.classList.contains('tv') || isTV()));
+  if (tv) return false;
+  if (isPhoneDevice(env)) return true;
+  const w = env?.width ?? (typeof window !== 'undefined' ? window.innerWidth : Infinity);
+  const h = env?.height ?? (typeof window !== 'undefined' ? window.innerHeight : Infinity);
+  if (w > 0 && w <= 760) return true;
+  if (h > 0 && h <= 540 && w > h) return true;
+  return false;
 }
 
 async function requestPhoneImmersive(el: HTMLElement | null): Promise<boolean> {
@@ -743,7 +763,7 @@ const ProgressBar = memo(function ProgressBar({
 
 /** Isolated clock readout driven directly via textContent ref. */
 const TimeDisplay = memo(function TimeDisplay({
-  videoRef, dur, idle, getTime, remuxGen, previewSetterRef,
+  videoRef, dur, idle, getTime, remuxGen, previewSetterRef, mode = 'combined',
 }: {
   videoRef: RefObject<HTMLVideoElement>;
   dur: number;
@@ -751,6 +771,7 @@ const TimeDisplay = memo(function TimeDisplay({
   getTime: () => number;
   remuxGen: number;
   previewSetterRef: MutableRefObject<(t: number | null) => void>;
+  mode?: 'combined' | 'current';
 }) {
   const spanRef = useRef<HTMLSpanElement>(null);
   const idleRef = useRef(idle);
@@ -760,9 +781,10 @@ const TimeDisplay = memo(function TimeDisplay({
   const previewRef = useRef<number | null>(null);
 
   const paint = useCallback((t: number) => {
-    const text = `${fmt(playbackTime(t, 0, null, durRef.current))} / ${fmt(durRef.current)}`;
+    const cur = fmt(playbackTime(t, 0, null, durRef.current));
+    const text = mode === 'current' ? cur : `${cur} / ${fmt(durRef.current)}`;
     if (spanRef.current && spanRef.current.textContent !== text) spanRef.current.textContent = text;
-  }, []);
+  }, [mode]);
 
   const sync = useCallback(() => {
     if (idleRef.current && previewRef.current === null) return;
@@ -797,7 +819,7 @@ const TimeDisplay = memo(function TimeDisplay({
     if (!idle) sync();
   }, [idle, dur, remuxGen, sync]);
 
-  return <span className="pl-time" ref={spanRef}>0:00 / {fmt(dur)}</span>;
+  return <span className={mode === 'current' ? 'pl-time pl-time-cur' : 'pl-time'} ref={spanRef}>{mode === 'current' ? '0:00' : `0:00 / ${fmt(dur)}`}</span>;
 });
 
 /** Polls video position once per second ONLY while the BitTorrent stats menu is open. */
@@ -1023,7 +1045,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const lastTouchAt = useRef(0);
   // Phones and TVs fill the whole screen by default (any screen shape); a double tap / the button shows the whole picture.
   // phones fill the screen (narrow cinema bars); TVs show the whole picture like any TV app
-  const [fill, setFill] = useState(() => isPhoneDevice() && !document.documentElement.classList.contains('tv'));
+  // fit (whole picture) by default; the fill button crops to the screen only when asked
+  const [fill, setFill] = useState(false);
   const [flash, setFlash] = useState<'play' | 'pause' | null>(null);
 
   const [subTracks, setSubTracks] = useState<SubtitleTrack[] | null>(null);
@@ -1271,8 +1294,27 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (el.readyState >= 3) p = Math.max(p, 0.95);
     setLoadP((x) => Math.max(x, p));
   };
-  const lastTap = useRef(0);
+  const lastTap = useRef<{ at: number; zone: 'left' | 'center' | 'right' }>({ at: 0, zone: 'center' });
   const [skipFlash, setSkipFlash] = useState<null | 'back' | 'fwd'>(null);
+  const skipFlashTimer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(skipFlashTimer.current), []);
+  const [phoneUi, setPhoneUi] = useState<boolean>(() => isPhonePlayer());
+  useEffect(() => {
+    const update = () => setPhoneUi(isPhonePlayer());
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    const mqlW = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 760px)') : null;
+    const mqlC = typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
+    mqlW?.addEventListener?.('change', update);
+    mqlC?.addEventListener?.('change', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+      mqlW?.removeEventListener?.('change', update);
+      mqlC?.removeEventListener?.('change', update);
+    };
+  }, []);
   const startAt = useRef(0);
   const savedAt = useRef(0);
 
@@ -4086,10 +4128,19 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (resumeAfterLoad.current) el.play().catch(() => {});
   };
 
+  const qualityBadge = current ? formatQualityBadge({
+    stream: current,
+    probedVideo,
+    decodedVideo,
+    hlsHeight: hlsLevel >= 0 ? hlsLevels.find((l) => l.i === hlsLevel)?.height : undefined,
+    transcodedH264: videoTranscoded,
+  }) : '';
+  const moreMenuOpen = menu === 'more' || menu === 'quality' || menu === 'party' || menu === 'engine';
+
   return (
     <div
       ref={wrap}
-      className={`player ${idle && playing && !subtitleDragging ? 'idle' : ''}`}
+      className={`player${phoneUi ? ' pl-phone' : ''}${idle && playing && !subtitleDragging ? ' idle' : ''}`}
       // Touch works like YouTube: a tap on an empty spot shows the controls, the next tap hides them.
       // Touches also fire emulated mouse events, which must not count as 'show'.
       onMouseMove={() => { if (Date.now() - lastTouchAt.current > 1000) poke(); }}
@@ -4097,7 +4148,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       onPointerUp={(e) => {
         if (e.pointerType !== 'touch') return;
         const el = e.target as Element;
-        if (el.closest('button, a, input, select, [role="slider"], .pl-progress, .sm-menu, .pl-menu, .quality-gate, .subtitle-layer')) { poke(); return; }
+        if (el.closest('button, a, input, select, [role="slider"], .pl-progress, .pl-top, .pl-bottom, .sm-menu, .pl-menu, .quality-gate, .subtitle-layer')) { poke(); return; }
         if (menu) return;
         if (idle) poke(); else { clearTimeout(idleTimer.current); setIdle(true); }
       }}
@@ -4124,22 +4175,26 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             void requestPhoneImmersive(wrap.current);
           }
           const now = Date.now();
-          const third = e.clientX / window.innerWidth;
-          if (now - lastTap.current < 300 && (third < 0.35 || third > 0.65)) {
-            seekBy(third < 0.35 ? -10 : 10);
-            setSkipFlash(third < 0.35 ? 'back' : 'fwd');
-            setTimeout(() => setSkipFlash(null), 600);
-            lastTap.current = 0;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const third = rect.width > 0 ? (e.clientX - rect.left) / rect.width : e.clientX / window.innerWidth;
+          const zone: 'left' | 'center' | 'right' = third < 0.35 ? 'left' : third > 0.65 ? 'right' : 'center';
+          const prev = lastTap.current;
+          if (now - prev.at < 300 && prev.zone === zone) {
+            e.stopPropagation();
+            if (zone !== 'center') {
+              seekBy(zone === 'left' ? -10 : 10);
+              setSkipFlash(zone === 'left' ? 'back' : 'fwd');
+              clearTimeout(skipFlashTimer.current);
+              skipFlashTimer.current = setTimeout(() => setSkipFlash(null), 600);
+            } else {
+              setFill((f) => !f);
+            }
+            lastTap.current = { at: 0, zone: 'center' };
             return;
           }
-          if (now - lastTap.current < 300) {
-            setFill((f) => !f);
-            lastTap.current = 0;
-            return;
-          }
-          lastTap.current = now;
+          lastTap.current = { at: now, zone };
         }}
-        onDoubleClick={toggleFs}
+        onDoubleClick={() => { if (Date.now() - lastTouchAt.current > 1000) toggleFs(); }}
         onPlay={() => { setPlaying(true); shareState(); }}
         onPause={() => { dropWindowRef.current = null; silentWindowRef.current = null; setPlaying(false); save(); shareState(); }}
         onSeeked={() => { dropWindowRef.current = null; silentWindowRef.current = null; shareState(); }}
@@ -4365,56 +4420,96 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           ) : null}
           {current ? (
             <span className="tag" style={{ fontSize: 12 }}>
-              {formatQualityBadge({
-                stream: current,
-                probedVideo,
-                decodedVideo,
-                hlsHeight: hlsLevel >= 0 ? hlsLevels.find((l) => l.i === hlsLevel)?.height : undefined,
-                transcodedH264: videoTranscoded,
-              })}
+              {qualityBadge}
             </span>
           ) : null}
         </div>
 
-        <div className="pl-bottom" onClick={(e) => e.stopPropagation()}>
-          <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getRealTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} />
-          <div className="pl-controls">
-            <button className="icon-btn" onClick={togglePlay} aria-label={t('play')}>{playing ? <IconPause /> : <IconPlay />}</button>
-            <button className="icon-btn pl-seek" onClick={() => seekBy(-10)} aria-label="-10"><IconRewind /></button>
-            <button className="icon-btn pl-seek" onClick={() => seekBy(10)} aria-label="+10"><IconForward /></button>
-            <div className="pl-volwrap tv-hide">
-              <button className="icon-btn" onClick={() => setMuted((m) => !m)} aria-label={t('mute')}>{muted || volume === 0 ? <IconMute /> : <IconVolume />}</button>
-              <input className="pl-vol" type="range" min={0} max={1} step={0.02} value={muted ? 0 : volume} onChange={(e) => { setVolume(Number(e.target.value)); setMuted(false); }} aria-label="volume" />
-            </div>
-            <TimeDisplay videoRef={video} dur={dur} idle={idle && playing} getTime={getRealTime} remuxGen={remuxGen} previewSetterRef={previewSetterRef} />
-            <div className="pl-grow" />
-            {type === 'series' && meta ? <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'episodes' ? null : 'episodes')} title={t('episodes')} aria-label={t('episodes')} aria-expanded={menu === 'episodes'}><IconStack /></button> : null}
-            {current ? (
-              // CAM / burned-in subtitles the release name did not admit: never pick this copy again, play the next good one
-              <button className="icon-btn" onClick={reportBadCopy} title={t('reportBadCopy')} aria-label={t('reportBadCopy')}>
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 22V4" /><path d="M4 4h12l-2 4 2 4H4" /></svg>
-              </button>
-            ) : null}
-            {nextEp ? <button className="icon-btn" onClick={goNext} title={t('nextEpisode')} aria-label={t('nextEpisode')}><IconNext /></button> : null}
-            {current?.torrentId ? (
-              <button className="icon-btn engine-btn tv-hide" data-menu-btn onClick={() => setMenu(menu === 'engine' ? null : 'engine')} title={t('engineStats')} aria-label={t('engineStats')}>
-                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="18" r="2.5" /><circle cx="19" cy="18" r="2.5" /><path d="M11 7.2 6.2 15.8M13 7.2l4.8 8.6M7.5 18h9" /></svg>
-              </button>
-            ) : null}
-            <button className={`icon-btn tv-hide ${party.status === 'open' ? 'party-on' : ''}`} data-menu-btn onClick={() => setMenu(menu === 'party' ? null : 'party')} title={t('watchTogether')} aria-label={t('watchTogether')}>
-              <IconPeople width={24} height={24} />
-              {party.status === 'open' && party.people.length > 1 ? <span className="party-count">{party.people.length}</span> : null}
+        {phoneUi && !menu && !statusOpen && !qualityGate ? (
+          <div className="pl-center-controls">
+            <button type="button" className="pl-center-btn" onClick={(e) => { e.stopPropagation(); seekBy(-10); }} aria-label="-10"><IconRewind /></button>
+            <button
+              type="button"
+              className={`pl-center-btn pl-center-play${firstFrame && !holding && waiting && !fatal ? ' buffering' : ''}`}
+              onClick={(e) => { e.stopPropagation(); togglePlay(); }}
+              aria-label={playing ? t('pause') : t('play')}
+            >
+              {playing ? <IconPause /> : <IconPlay />}
             </button>
-            <button className="icon-btn" data-menu-btn data-tv-tracks="1" onClick={() => setMenu(menu === 'subs' ? null : 'subs')} title={`${t('subtitles')} / ${t('audio')}`} aria-label={t('subtitles')}><IconSubs /></button>
-            <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'quality' ? null : 'quality')} title={t('quality')} aria-label={t('quality')}><IconHD /></button>
-            <button className="icon-btn tv-hide" data-menu-btn onClick={() => setMenu(menu === 'speed' ? null : 'speed')} title={t('speed')} aria-label={t('speed')}><IconSpeed /></button>
-            <button className="icon-btn pl-fill-btn" onClick={() => setFill((f) => !f)} title={fill ? t('fitScreen') : t('fillScreen')} aria-label={fill ? t('fitScreen') : t('fillScreen')}>
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{fill
-                ? <><rect x="5" y="7" width="14" height="10" rx="1.5" /><path d="M2 4h4M18 4h4M2 20h4M18 20h4" /></>
-                : <><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M8 12h8M12 9v6" /></>}</svg>
-            </button>
-            <button className="icon-btn tv-hide" onClick={toggleFs} title={t('fullscreen')} aria-label={t('fullscreen')}>{fs ? <IconExitFull /> : <IconFull />}</button>
+            <button type="button" className="pl-center-btn" onClick={(e) => { e.stopPropagation(); seekBy(10); }} aria-label="+10"><IconForward /></button>
           </div>
+        ) : null}
+
+        <div className="pl-bottom" onClick={(e) => e.stopPropagation()}>
+          {phoneUi ? (
+            <>
+              <div className="pl-seek-row">
+                <TimeDisplay mode="current" videoRef={video} dur={dur} idle={idle && playing} getTime={getRealTime} remuxGen={remuxGen} previewSetterRef={previewSetterRef} />
+                <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getRealTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} />
+                <span className="pl-time pl-time-dur">{fmt(dur)}</span>
+              </div>
+              <div className="pl-phone-row">
+                <div className="pl-phone-actions">
+                  {type === 'series' && meta ? (
+                    <button type="button" className={`pl-phone-btn${menu === 'episodes' ? ' active' : ''}`} data-menu-btn onClick={() => setMenu(menu === 'episodes' ? null : 'episodes')} aria-expanded={menu === 'episodes'}>
+                      <IconStack /><span>{t('episodes')}</span>
+                    </button>
+                  ) : null}
+                  {nextEp ? (
+                    <button type="button" className="pl-phone-btn" onClick={goNext}>
+                      <IconNext /><span>{t('nextEpisode')}</span>
+                    </button>
+                  ) : null}
+                  <button type="button" className={`pl-phone-btn${menu === 'subs' ? ' active' : ''}`} data-menu-btn data-tv-tracks="1" onClick={() => setMenu(menu === 'subs' ? null : 'subs')} aria-expanded={menu === 'subs'}>
+                    <IconSubs /><span className="pl-label-long">{t('subsAndAudio')}</span><span className="pl-label-short">{t('subtitles')}</span>
+                  </button>
+                  <button type="button" className={`pl-phone-btn${menu === 'speed' ? ' active' : ''}`} data-menu-btn onClick={() => setMenu(menu === 'speed' ? null : 'speed')} aria-expanded={menu === 'speed'}>
+                    <IconSpeed /><span>{t('speed')}</span>{rate !== 1 ? <bdi className="pl-phone-pill">{rate}×</bdi> : null}
+                  </button>
+                  <button type="button" className={`pl-phone-btn${moreMenuOpen ? ' active' : ''}${party.status === 'open' ? ' party-on' : ''}`} data-menu-btn onClick={() => setMenu(moreMenuOpen ? null : 'more')} aria-expanded={moreMenuOpen}>
+                    <IconMore /><span>{t('showMore')}</span>
+                    {party.status === 'open' && party.people.length > 1 ? <span className="pl-phone-dot">{party.people.length}</span> : null}
+                  </button>
+                </div>
+                <button type="button" className="icon-btn pl-phone-fs" onClick={toggleFs} title={t('fullscreen')} aria-label={t('fullscreen')}>{fs ? <IconExitFull /> : <IconFull />}</button>
+              </div>
+            </>
+          ) : (
+            <>
+              <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getRealTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} />
+              <div className="pl-controls">
+                <button className="icon-btn" onClick={togglePlay} aria-label={t('play')}>{playing ? <IconPause /> : <IconPlay />}</button>
+                <button className="icon-btn pl-seek" onClick={() => seekBy(-10)} aria-label="-10"><IconRewind /></button>
+                <button className="icon-btn pl-seek" onClick={() => seekBy(10)} aria-label="+10"><IconForward /></button>
+                <div className="pl-volwrap tv-hide">
+                  <button className="icon-btn" onClick={() => setMuted((m) => !m)} aria-label={t('mute')}>{muted || volume === 0 ? <IconMute /> : <IconVolume />}</button>
+                  <input className="pl-vol" type="range" min={0} max={1} step={0.02} value={muted ? 0 : volume} onChange={(e) => { setVolume(Number(e.target.value)); setMuted(false); }} aria-label="volume" />
+                </div>
+                <TimeDisplay videoRef={video} dur={dur} idle={idle && playing} getTime={getRealTime} remuxGen={remuxGen} previewSetterRef={previewSetterRef} />
+                <div className="pl-grow" />
+                {type === 'series' && meta ? <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'episodes' ? null : 'episodes')} title={t('episodes')} aria-label={t('episodes')} aria-expanded={menu === 'episodes'}><IconStack /></button> : null}
+                {nextEp ? <button className="icon-btn" onClick={goNext} title={t('nextEpisode')} aria-label={t('nextEpisode')}><IconNext /></button> : null}
+                {current?.torrentId ? (
+                  <button className="icon-btn engine-btn tv-hide" data-menu-btn onClick={() => setMenu(menu === 'engine' ? null : 'engine')} title={t('engineStats')} aria-label={t('engineStats')}>
+                    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="18" r="2.5" /><circle cx="19" cy="18" r="2.5" /><path d="M11 7.2 6.2 15.8M13 7.2l4.8 8.6M7.5 18h9" /></svg>
+                  </button>
+                ) : null}
+                <button className={`icon-btn tv-hide ${party.status === 'open' ? 'party-on' : ''}`} data-menu-btn onClick={() => setMenu(menu === 'party' ? null : 'party')} title={t('watchTogether')} aria-label={t('watchTogether')}>
+                  <IconPeople width={24} height={24} />
+                  {party.status === 'open' && party.people.length > 1 ? <span className="party-count">{party.people.length}</span> : null}
+                </button>
+                <button className="icon-btn" data-menu-btn data-tv-tracks="1" onClick={() => setMenu(menu === 'subs' ? null : 'subs')} title={`${t('subtitles')} / ${t('audio')}`} aria-label={t('subtitles')}><IconSubs /></button>
+                <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'quality' ? null : 'quality')} title={t('quality')} aria-label={t('quality')}><IconHD /></button>
+                <button className="icon-btn tv-hide" data-menu-btn onClick={() => setMenu(menu === 'speed' ? null : 'speed')} title={t('speed')} aria-label={t('speed')}><IconSpeed /></button>
+                <button className="icon-btn pl-fill-btn" onClick={() => setFill((f) => !f)} title={fill ? t('fitScreen') : t('fillScreen')} aria-label={fill ? t('fitScreen') : t('fillScreen')}>
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{fill
+                    ? <><rect x="5" y="7" width="14" height="10" rx="1.5" /><path d="M2 4h4M18 4h4M2 20h4M18 20h4" /></>
+                    : <><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M8 12h8M12 9v6" /></>}</svg>
+                </button>
+                <button className="icon-btn tv-hide" onClick={toggleFs} title={t('fullscreen')} aria-label={t('fullscreen')}>{fs ? <IconExitFull /> : <IconFull />}</button>
+              </div>
+            </>
+          )}
         </div>
 
         <AnimatePresence>
@@ -4527,6 +4622,37 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                       <span className="ck">{rate === r ? <IconCheck /> : null}</span><span className="grow"><bdi>{r}×</bdi></span>
                     </button>
                   ))}
+                </>
+              )}
+              {menu === 'more' && (
+                <>
+                  <h4>{t('showMore')}</h4>
+                  <button type="button" className="pl-opt" onClick={() => setMenu('quality')}>
+                    <span className="pl-more-ic"><IconHD /></span>
+                    <span className="grow">{t('quality')}</span>
+                    {qualityBadge ? <small>{qualityBadge}</small> : null}
+                  </button>
+                  <button type="button" className="pl-opt" onClick={() => { setFill((f) => !f); setMenu(null); }}>
+                    <span className="pl-more-ic">
+                      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{fill
+                        ? <><rect x="5" y="7" width="14" height="10" rx="1.5" /><path d="M2 4h4M18 4h4M2 20h4M18 20h4" /></>
+                        : <><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M8 12h8M12 9v6" /></>}</svg>
+                    </span>
+                    <span className="grow">{fill ? t('fitScreen') : t('fillScreen')}</span>
+                  </button>
+                  <button type="button" className={`pl-opt${party.status === 'open' ? ' party-on' : ''}`} onClick={() => setMenu('party')}>
+                    <span className="pl-more-ic"><IconPeople width={20} height={20} /></span>
+                    <span className="grow">{t('watchTogether')}</span>
+                    {party.status === 'open' && party.people.length > 1 ? <small>{party.people.length}</small> : null}
+                  </button>
+                  {current?.torrentId ? (
+                    <button type="button" className="pl-opt" onClick={() => setMenu('engine')}>
+                      <span className="pl-more-ic">
+                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="18" r="2.5" /><circle cx="19" cy="18" r="2.5" /><path d="M11 7.2 6.2 15.8M13 7.2l4.8 8.6M7.5 18h9" /></svg>
+                      </span>
+                      <span className="grow">{t('engineStats')}</span>
+                    </button>
+                  ) : null}
                 </>
               )}
             </motion.div>

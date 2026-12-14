@@ -74,9 +74,11 @@
   .discover-grid .card-inner { border-radius: 9px; }
   .discover-grid .card-label { font-size: 12.5px; margin-top: 6px; }
   .discover-grid .card-year { font-size: 11px; }
-  .discover-grid .card-ratings { transform: scale(.78); transform-origin: top right; }
-  [dir='rtl'] .discover-grid .card-ratings { transform-origin: top left; }
-  .discover-grid .card-badge, .discover-grid .card-check { transform: scale(.8); }
+  /* readable on a phone: real sizes instead of shrinking the badges to ~7px */
+  .discover-grid .card-badge { font-size: 11px; padding: 2px 6px; border-radius: 6px; }
+  .discover-grid .card-ratings .cr { height: 20px; font-size: 11px; padding: 0 5px; gap: 3px; border-radius: 6px; }
+  .discover-grid .card-ratings .imdb { font-size: 8.5px; padding: 1px 3px; }
+  .discover-grid .card-check { transform: scale(.85); }
 }
 
 /* Collection cards in Discover */
