@@ -473,6 +473,31 @@ export function removeFromContinue(itemId: string) {
   });
 }
 
+/**
+ * Before 2026-12-14 a manual "watched" mark (eye button, season, whole series) also wrote the diary.
+ * Those entries are removed: dated from the app's first real viewings (March 2026) up to that change,
+ * and never actually played (their video record has no position or length, which is what a mark leaves).
+ * Older entries (the Stremio import) and anything really played stay. Deletions sync like any other.
+ */
+const MANUAL_MARK_FROM = '2026-03-01';
+const MANUAL_MARK_UNTIL = '2026-12-14';
+export function isOldManualMark(e: WatchLogEntry, history: AppState['history']): boolean {
+  if (e.date < MANUAL_MARK_FROM || e.date > MANUAL_MARK_UNTIL) return false;
+  const v = history[e.itemId]?.videos?.[e.videoId];
+  return !!v && !v.duration && !v.position;
+}
+export function cleanManualDiaryMarks() {
+  const s = getState();
+  if (!s.watchLog.some((e) => isOldManualMark(e, s.history))) return 0;
+  let removed = 0;
+  setState((cur) => {
+    const keep = cur.watchLog.filter((e) => !isOldManualMark(e, cur.history));
+    removed = cur.watchLog.length - keep.length;
+    return removed ? { ...cur, watchLog: keep } : cur;
+  });
+  return removed;
+}
+
 export function removeLogEntry(entry: WatchLogEntry) {
   setState((s) => ({ ...s, watchLog: s.watchLog.filter((e) => !(e.videoId === entry.videoId && e.date === entry.date)) }));
 }

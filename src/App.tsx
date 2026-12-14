@@ -14,7 +14,7 @@ import { useT } from './i18n';
 import { navigate, parseRoute, useRoute, watchHref } from './router';
 import { onPartyMessage } from './lib/party';
 import { fileToB64, setPending } from './lib/torrents';
-import { useStore } from './store';
+import { cleanManualDiaryMarks, useStore } from './store';
 import { Nav } from './components/Nav';
 import { isCategoryChipsRoute, MobileCategoryChips, MobileTabs } from './components/MobileTabs';
 import { Toasts } from './components/ui';
@@ -60,6 +60,12 @@ export function App({ introActive = false }: { introActive?: boolean }) {
   }, [lang]);
   // the player's code is fetched quietly once the home screen is up, so opening a film stays instant
   useEffect(() => { const id = setTimeout(() => { void import('./pages/Player'); }, 6000); return () => clearTimeout(id); }, []);
+  // old manual "watched" marks leave the diary; re-checked after the account sync has brought the cloud copy
+  const profileId = useStore((s) => s.activeProfile);
+  useEffect(() => {
+    const ids = [2000, 20000, 90000].map((ms) => setTimeout(() => { cleanManualDiaryMarks(); }, ms));
+    return () => ids.forEach(clearTimeout);
+  }, [profileId]);
   // Real-Debrid refusing every torrent (error 35): say so once, playback carries on with the app's engine
   useEffect(() => {
     const on = () => toast(t('rdBlocked'), undefined, 9000);
