@@ -2404,7 +2404,9 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   :root:not(.tv) .nav-links { gap: 0; }
   :root:not(.tv) .nav-links a { padding: 8px 9px; font-size: 15px; }
   :root:not(.tv) .nav-search-wrap { flex: 1 1 140px; min-width: 44px; max-width: 280px; margin-inline: 0; }
-  :root:not(.tv) .nav-search-wrap .nav-search { width: 100%; margin-inline: 0; }
+  :root:not(.tv) .nav-search-wrap .nav-search { width: 100%; min-width: 0; padding: 0 12px; margin-inline: 0; }
+  :root:not(.tv) .nav > .icon-btn, :root:not(.tv) .nav > .notif-wrap, :root:not(.tv) .nav > .profile-menu, :root:not(.tv) .nav > .nav-logo { flex: none; }
+  :root:not(.tv) .nav .icon-btn { width: 38px; height: 38px; }
   :root:not(.tv) .nav-spacer { display: none; }
   :root:not(.tv) div.hero { min-height: 600px; }
   :root:not(.tv) .hero .hero-desc { -webkit-line-clamp: 2; }
