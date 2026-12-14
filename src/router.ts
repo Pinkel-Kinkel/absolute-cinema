@@ -6,15 +6,43 @@ function current() {
 }
 
 const subs = new Set<() => void>();
-window.addEventListener('hashchange', () => subs.forEach((f) => f()));
+
+// ---------- scroll memory: Back returns to the same place on the previous screen ----------
+// Each screen's scroll position is remembered while it is shown. A hash change that navigate() did not
+// start is the browser's / Android's Back (or Forward): then App restores the remembered position.
+const scrollByRoute = new Map<string, number>();
+let forwardPending = false;
+let lastWasBack = false;
+let quietUntil = 0;
+if (typeof window !== 'undefined') {
+  window.addEventListener('scroll', () => {
+    // after a screen change the old page's height is clamped by the browser: those scrolls are not the user's
+    if (Date.now() < quietUntil) return;
+    scrollByRoute.set(current(), window.scrollY);
+  }, { passive: true });
+}
+/** True when the screen now shown was reached with Back/Forward, not by opening it. */
+export function cameBack() { return lastWasBack; }
+/** Where this screen was scrolled to the last time it was shown (0 if never). */
+export function rememberedScroll(route: string) { return scrollByRoute.get(route) || 0; }
+
+window.addEventListener('hashchange', () => {
+  lastWasBack = !forwardPending;
+  forwardPending = false;
+  quietUntil = Date.now() + 1500;
+  subs.forEach((f) => f());
+});
 
 export function useRoute() {
   return useSyncExternalStore((cb) => { subs.add(cb); return () => subs.delete(cb); }, current);
 }
 
 export function navigate(path: string, replace = false) {
-  if (replace) history.replaceState(null, '', '#' + path);
-  else location.hash = path;
+  if (replace) { lastWasBack = false; history.replaceState(null, '', '#' + path); }
+  else {
+    if (('#' + path) !== location.hash) forwardPending = true;
+    location.hash = path;
+  }
   if (replace) {
     subs.forEach((f) => f());
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ac-route'));

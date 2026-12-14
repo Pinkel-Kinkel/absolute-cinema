@@ -25,6 +25,16 @@ import {
 import { navigate, titleHref } from '../router';
 import { FOCUS_SEARCH_EVENT } from '../components/MobileTabs';
 
+// The last searches' results stay in memory for this session: going Back from a title shows them at once,
+// so the page is as long as before and the scroll position can come back.
+type SearchHit = { items: Item[]; corrected: string | null; at: number };
+const resultMemo = new Map<string, SearchHit>();
+const memoKey = (dq: string, exact: boolean, lang: string, tmdbKey: string | undefined) => `${lang}|${exact ? 1 : 0}|${tmdbKey ? 1 : 0}|${dq}`;
+function freshHit(key: string): SearchHit | null {
+  const h = resultMemo.get(key);
+  return h && Date.now() - h.at < 30 * 60_000 ? h : null;
+}
+
 export function Search({ initial, autoFocus = false }: { initial: string; autoFocus?: boolean }) {
   const t = useT();
   const lang = useLang();
@@ -32,8 +42,8 @@ export function Search({ initial, autoFocus = false }: { initial: string; autoFo
   const tmdbKey = useStore((s) => s.settings.tmdbKey);
   const [q, setQ] = useState(initial);
   const dq = useDebounced(q.trim(), 320);
-  const [results, setResults] = useState<Item[] | null>(null);
-  const [corrected, setCorrected] = useState<string | null>(null);
+  const [results, setResults] = useState<Item[] | null>(() => freshHit(memoKey(initial.trim(), false, lang, tmdbKey))?.items ?? null);
+  const [corrected, setCorrected] = useState<string | null>(() => freshHit(memoKey(initial.trim(), false, lang, tmdbKey))?.corrected ?? null);
   const [exact, setExact] = useState(false);
   const [loading, setLoading] = useState(false);
   const [suggestOpen, setSuggestOpen] = useState(false);
@@ -96,11 +106,16 @@ export function Search({ initial, autoFocus = false }: { initial: string; autoFo
 
   useEffect(() => {
     if (dq.length < 2) { setResults(null); setCorrected(null); return; }
+    const key = memoKey(dq, exact, lang, tmdbKey);
+    const hit = freshHit(key);
+    if (hit) { setResults(hit.items); setCorrected(hit.corrected); setLoading(false); return; }
     let live = true;
     setLoading(true);
     (async () => {
       const res = exact ? await exactSearch(dq) : await smartSearch(dq);
       if (!live) return;
+      resultMemo.set(key, { items: res.items, corrected: res.corrected, at: Date.now() });
+      if (resultMemo.size > 30) resultMemo.delete(resultMemo.keys().next().value!);
       setResults(res.items);
       setCorrected(res.corrected);
       setLoading(false);

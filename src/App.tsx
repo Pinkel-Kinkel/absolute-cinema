@@ -11,7 +11,7 @@ import {
   useTotalProfileCount,
 } from './components/Profiles';
 import { useT } from './i18n';
-import { navigate, parseRoute, useRoute, watchHref } from './router';
+import { cameBack, navigate, parseRoute, rememberedScroll, useRoute, watchHref } from './router';
 import { onPartyMessage } from './lib/party';
 import { fileToB64, setPending } from './lib/torrents';
 import { cleanManualDiaryMarks, useStore } from './store';
@@ -106,15 +106,31 @@ export function App({ introActive = false }: { introActive?: boolean }) {
     return () => { window.removeEventListener('paste', onPaste); window.removeEventListener('dragover', over); window.removeEventListener('dragleave', leave); window.removeEventListener('drop', drop); };
   }, []);
 
-  // every screen starts at the top; and if a screen ever comes out empty, it is rebuilt by itself
+  // a new screen starts at the top; Back returns to where that screen was scrolled (waiting for its
+  // content to load back in); and if a screen ever comes out empty, it is rebuilt by itself
   const [heal, setHeal] = useState(0);
   useEffect(() => {
+    const target = cameBack() ? rememberedScroll(route) : 0;
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    let restore: ReturnType<typeof setInterval> | undefined;
+    if (target > 0) {
+      const started = Date.now();
+      const tryRestore = () => {
+        const max = document.documentElement.scrollHeight - window.innerHeight;
+        if (max >= target - 2 || Date.now() - started > 4000) {
+          window.scrollTo({ top: Math.min(target, Math.max(0, max)), behavior: 'instant' as ScrollBehavior });
+          if (restore) clearInterval(restore);
+          restore = undefined;
+        }
+      };
+      restore = setInterval(tryRestore, 60);
+      requestAnimationFrame(tryRestore);
+    }
     const id = setTimeout(() => {
       const m = document.querySelector('main');
       if (m && (m.getBoundingClientRect().height < 150 || Number(getComputedStyle(m).opacity) < 0.5)) setHeal((h) => h + 1);
     }, 1200);
-    return () => clearTimeout(id);
+    return () => { clearTimeout(id); if (restore) clearInterval(restore); };
   }, [route]);
 
   // watch together: when someone in the room opens a title, open it here too

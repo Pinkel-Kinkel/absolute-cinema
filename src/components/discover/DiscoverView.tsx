@@ -167,6 +167,7 @@ function ResolvablePosterCard({
 
 // ---------- device cache: the grid opens instantly with what was shown last time, then refreshes ----------
 const ADDON_CATS_KEY = 'ac-discover-addon-cats';
+let sessionGrid: { pageId: string; items: DiscoverItem[]; cursor: number; hasMore: boolean; at: number } | null = null;
 const PAGE_CACHE_KEY = 'ac-discover-pages';
 type CachedPage = { at: number; items: DiscoverItem[]; nextCursor: number; hasMore: boolean };
 function readJson<T>(key: string): T | null {
@@ -217,6 +218,7 @@ export function DiscoverView() {
   const [retryTick, setRetryTick] = useState(0);
 
   const cursorRef = useRef(0);
+  const pageIdRef = useRef('');
   const reqIdRef = useRef(0);
   const seenRef = useRef(new Set<string>());
   const loadingMoreRef = useRef(false);
@@ -389,6 +391,20 @@ export function DiscoverView() {
     seenRef.current = new Set();
     loadingMoreRef.current = false;
     const pageId = `${getState().activeProfile}|${lang}|${sel.type}|${activeCatalog.id}|${sel.genre}|${sel.year}|${forYouKey}`;
+    pageIdRef.current = pageId;
+    // coming back to the same grid in this session (e.g. Back from a title): every poster that was
+    // loaded, as it was, so the scroll position returns to the same spot; no reload
+    const mem = sessionGrid;
+    if (mem && mem.pageId === pageId && Date.now() - mem.at < 30 * 60_000 && mem.items.length) {
+      seenRef.current = new Set(mem.items.map((it) => it.id));
+      cursorRef.current = mem.cursor;
+      setItems(mem.items);
+      setLoading(false);
+      setLoadingMore(false);
+      setHasMore(mem.hasMore);
+      setError(false);
+      return;
+    }
     const cachedPage = readPage(pageId);
     // last time's posters right away; the fresh list replaces them when it arrives
     setItems(cachedPage ? cachedPage.items : []);
@@ -432,6 +448,12 @@ export function DiscoverView() {
       }
     })();
   }, [selectionSynced, sel.type, activeCatalog, sel.genre, sel.year, lang, tmdbKey, forYouKey, retryTick]);
+
+  // keep this grid (all loaded pages) in memory for the session, for Back
+  useEffect(() => {
+    if (loading || !items.length || !pageIdRef.current) return;
+    sessionGrid = { pageId: pageIdRef.current, items, cursor: cursorRef.current, hasMore, at: Date.now() };
+  }, [items, hasMore, loading]);
 
   // Load subsequent pages on infinite scroll
   const loadNext = useCallback(async () => {
