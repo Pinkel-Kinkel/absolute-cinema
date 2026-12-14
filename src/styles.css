@@ -2403,7 +2403,7 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   :root:not(.tv) .nav { gap: 12px; }
   :root:not(.tv) .nav-links { gap: 0; }
   :root:not(.tv) .nav-links a { padding: 8px 9px; font-size: 15px; }
-  :root:not(.tv) .nav-search-wrap { flex: 1 1 140px; min-width: 120px; max-width: 280px; margin-inline: 0; }
+  :root:not(.tv) .nav-search-wrap { flex: 1 1 140px; min-width: 44px; max-width: 280px; margin-inline: 0; }
   :root:not(.tv) .nav-search-wrap .nav-search { width: 100%; margin-inline: 0; }
   :root:not(.tv) .nav-spacer { display: none; }
   :root:not(.tv) div.hero { min-height: 600px; }
@@ -2411,4 +2411,14 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   :root:not(.tv) .hero + .rows { margin-top: -44px; }
   :root:not(.tv) .hero .hero-content { bottom: 150px; }
   :root:not(.tv) .hero .hero-dots { bottom: 62px; inset-inline: 0; margin-inline: auto; width: fit-content; }
+}
+
+/* Tablet portrait: a 16:9 backdrop over the whole tall page crops away two thirds of the picture.
+   Show it full-width at its own shape at the top and fade into the page below. */
+@media (min-width: 761px) and (max-width: 1100px) and (orientation: portrait) {
+  :root:not(.tv) .detail-backdrop { position: absolute; bottom: auto; height: calc(100vw * 0.5625 + 120px); }
+  :root:not(.tv) .detail-backdrop::after {
+    background:
+      linear-gradient(to top, var(--bg) 0%, rgba(7, 7, 11, 0.7) 30%, rgba(7, 7, 11, 0.15) 70%, rgba(7, 7, 11, 0.35) 100%);
+  }
 }
