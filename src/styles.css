@@ -2395,3 +2395,20 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   :root:not(.tv) .card-ratings .cr { height: 20px; padding: 0 5px; gap: 3px; border-radius: 6px; font-size: 11px; }
   :root:not(.tv) .card-ratings .imdb { font-size: 8.5px; padding: 1px 3px; border-radius: 3px; }
 }
+
+/* ---------- Tablet (761-1100px, not TV): status-bar inset, one-line nav, hero dots clear of buttons ---------- */
+:root:not(.tv) .nav { height: calc(68px + var(--safe-top)); padding-top: var(--safe-top); }
+:root:not(.tv) .nav-links a { white-space: nowrap; }
+@media (min-width: 761px) and (max-width: 1100px) {
+  :root:not(.tv) .nav { gap: 12px; }
+  :root:not(.tv) .nav-links { gap: 0; }
+  :root:not(.tv) .nav-links a { padding: 8px 9px; font-size: 15px; }
+  :root:not(.tv) .nav-search-wrap { flex: 1 1 140px; min-width: 120px; max-width: 280px; margin-inline: 0; }
+  :root:not(.tv) .nav-search-wrap .nav-search { width: 100%; margin-inline: 0; }
+  :root:not(.tv) .nav-spacer { display: none; }
+  :root:not(.tv) div.hero { min-height: 600px; }
+  :root:not(.tv) .hero .hero-desc { -webkit-line-clamp: 2; }
+  :root:not(.tv) .hero + .rows { margin-top: -44px; }
+  :root:not(.tv) .hero .hero-content { bottom: 150px; }
+  :root:not(.tv) .hero .hero-dots { bottom: 62px; inset-inline: 0; margin-inline: auto; width: fit-content; }
+}
