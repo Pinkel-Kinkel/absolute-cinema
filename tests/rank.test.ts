@@ -46,3 +46,10 @@ test('cinema-camera, screener and hard-subbed copies are recognised', async () =
   for (const n of ['Movie.2025.1080p.WEB-DL.x264', 'Movie.2024.2160p.BluRay.HDR', 'Camera.Obscura.2020.1080p.BluRay', 'Scream.2022.1080p.WEBRip'])
     assert.equal(isCamRip(n), false, n);
 });
+
+test('4K HEVC does not win over a 1080p AV1 copy whose audio needs help, unless 4K was chosen', () => {
+  const hevc4k = parseStream({ name: 'T\n2160p', title: 'Companion.2025.2160p.WEB-DL.HEVC.DDP5.1\n👤 200 💾 4.33 GB', url: 'https://x/c4k.mkv' }, 'T', 'en', false);
+  const av1 = parseStream({ name: 'T\n1080p', title: 'Companion.2025.1080p.WEB-DL.AV1.DDP5.1\n👤 200 💾 1.44 GB', url: 'https://x/c1080.mkv' }, 'T', 'en', false);
+  assert.equal(rankStreams([hevc4k, av1])[0].url, av1.url);
+  assert.equal(rankStreams([av1, hevc4k], { quality: 2160 })[0].url, hevc4k.url);
+});

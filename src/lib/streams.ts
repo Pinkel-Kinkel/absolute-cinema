@@ -544,6 +544,9 @@ export function streamScore(s: StreamInfo, prefer: Prefer = {}) {
   if (s.codec === 'HEVC' || s.codec === 'AV1') score -= 400; // often not playable in a browser
   if (s.hdr === 'DV') score -= 300;
   else if (s.hdr === 'HDR' && !isHevcName) score -= 200;
+  // 4K is about three times the data of 1080p: unless the viewer chose 4K, a 1080p copy goes first, even one that
+  // needs some help to play; 4K only when there is nothing else
+  if ((prefer.quality || 1080) <= 1080 && s.quality > 1080) score -= 1500;
   if (prefer.tv) {
     if (isHevcName || s.codec === 'HEVC' || s.codec === 'AV1' || isTenBitName || s.hdr) score -= 1500;
     if (s.quality > 1080) score -= 1200;

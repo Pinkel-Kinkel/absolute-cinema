@@ -4209,6 +4209,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           setDebridPreparing(false);
           setWaiting(false);
           setFirstFrame(true);
+          // a copy that is really playing is never "won't open": drop an error left over from an earlier copy
+          setFatal(false);
           if (holdRef.current && silentListen && canHear(e.currentTarget)) {
             // listen behind the loading screen: no sound on the speakers, faster than real time
             const v = e.currentTarget;
