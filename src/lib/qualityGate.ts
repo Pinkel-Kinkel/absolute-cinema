@@ -49,6 +49,8 @@ export function qualityGateDecision<T extends Source>(sources: T[], title = '', 
 export interface QualityGateCache { blocked: boolean; reason: QualityGateReason | null; checkedAt: number }
 const PREFIX = 'ac-quality-gate:';
 const TTL = 24 * 60 * 60 * 1000;
+/** Minimum interval between automatic Detail page background stream probes for the same title. */
+export const QUALITY_GATE_PROBE_TTL = 6 * 60 * 60 * 1000;
 export function cacheQualityGate(type: string, videoId: string, decision: Pick<QualityGateCache, 'blocked' | 'reason'>) {
   try { localStorage.setItem(PREFIX + type + ':' + videoId, JSON.stringify({ blocked: decision.blocked, reason: decision.reason, checkedAt: Date.now() })); } catch { /* storage unavailable */ }
 }
@@ -60,4 +62,9 @@ export function readQualityGate(type: string, videoId: string): QualityGateCache
       || ![null, 'cam', 'extra', 'hardsub'].includes(value.reason)) return null;
     return value;
   } catch { return null; }
+}
+/** True when a cached gate entry was checked recently enough to skip another background probe. */
+export function isQualityGateFresh(cached: QualityGateCache | null, now = Date.now(), maxAgeMs = QUALITY_GATE_PROBE_TTL): boolean {
+  if (!cached || !Number.isFinite(cached.checkedAt) || cached.checkedAt > now) return false;
+  return now - cached.checkedAt < maxAgeMs;
 }

@@ -36,7 +36,7 @@ import { SourcesSheet, rememberPick } from '../components/Sources';
 import { TrailerModal } from '../components/TrailerModal';
 import './detail.css';
 import '../components/detailPhone.css';
-import { checkReleaseAlertsNow, requestSystemNotificationPermission } from '../lib/releaseWatch';
+import { checkReleaseAlertsNow, probeMovieQualityGate, requestSystemNotificationPermission, shouldProbeMovieQualityGate } from '../lib/releaseWatch';
 import { WatchOrder } from '../components/WatchOrder';
 import { rankTrailerVideos, resolveDetailTrailerKeys, trailerKeys } from '../lib/trailers';
 import { backgroundTrailerUrl, useBackgroundTrailer } from '../lib/ytPlayer';
@@ -166,11 +166,12 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     };
   }, [rateOpen]);
   const [sheetFor, setSheetFor] = useState<{ videoId: string; title: string } | null>(null);
+  const [probedGate, setProbedGate] = useState<{ videoId: string; blocked: boolean } | null>(null);
   const omdbKey = useStore((s) => s.settings.omdbKey + '|' + s.settings.mdblistKey);
 
   useEffect(() => {
     let live = true;
-    setMeta(null); setPhoneEpisodes([]); setErr(false); setRatings({}); setResolvedSpinoffs({});
+    setMeta(null); setPhoneEpisodes([]); setErr(false); setRatings({}); setResolvedSpinoffs({}); setProbedGate(null);
     setPhoneTab(type === 'series' ? 'episodes' : 'similar');
     setRateOpen(false);
     window.scrollTo({ top: 0 });
@@ -372,6 +373,36 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     return () => { window.clearTimeout(timer); window.removeEventListener('scroll', check); document.removeEventListener('visibilitychange', check); };
   }, [isPhone, firstInline, inlineScope]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Background CAM/TS detection after first render for recent movies without a fresh cached gate
+  const movieUpcoming = type === 'movie' && !!meta && !!releaseLabel(meta.releaseDate, lang);
+  const movieVideoId = type === 'movie' ? target?.videoId : undefined;
+  useEffect(() => {
+    if (type !== 'movie' || !meta || !movieVideoId || movieUpcoming) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const cached = readQualityGate('movie', movieVideoId);
+    if (!shouldProbeMovieQualityGate({
+      type,
+      releaseDate: meta.releaseDate,
+      released: meta.released,
+      year: meta.year,
+      cachedGate: cached,
+    })) return;
+    let live = true;
+    const tv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
+    void probeMovieQualityGate({
+      videoId: movieVideoId,
+      title: meta.name || '',
+      releaseDate: meta.releaseDate || meta.released,
+      originalLang: meta.originalLanguage,
+      anime: meta.anime,
+      imdbId: meta.imdbId || (/^tt\d+$/.test(id) ? id : undefined),
+      tv,
+    }).then((decision) => {
+      if (live && decision) setProbedGate({ videoId: movieVideoId, blocked: decision.blocked });
+    });
+    return () => { live = false; };
+  }, [type, id, meta, movieVideoId, movieUpcoming]);
+
   // a Japanese/Chinese/Korean original (no Hebrew name on TMDB) shows its English name
   const readableName = useNameInLang((spin || meta || { id: '', type, name: '' }) as Item);
   if (err) return <div className="page-pad center"><p className="muted">{t('error')}</p><button className="btn btn-glass" onClick={() => location.reload()}>{t('retry')}</button></div>;
@@ -453,7 +484,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   };
 
   const activeRatings = spin ? spinRatings : ratings;
-  const gateBlocked = !!(target && readQualityGate(type, target.videoId)?.blocked);
+  const cachedGate = target ? readQualityGate(type, target.videoId) : null;
+  const gateBlocked = !!(target && (cachedGate ? cachedGate.blocked : (probedGate?.videoId === target.videoId && probedGate.blocked)));
   const seasonCount = cur.seasons?.filter((x) => x > 0).length || 0;
   const hasEpisodesSection = type === 'series' && (visibleSeasons.length > 0 || (fr?.related?.length ?? 0) > 0 || extraSpinoffs.length > 0);
   const hasSimilarSection = !!(meta.similar && meta.similar.length > 0);
@@ -673,7 +705,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 onClick={() => target && navigate(watchHref(type, target.showId, target.videoId))}
               >
                 <IconPlay />
-                <span>{gateBlocked ? t('qualityGateOnlyCam') : (target?.label || t('play'))}</span>
+                <span>{gateBlocked ? t('qualityGateLooking') : (target?.label || t('play'))}</span>
                 {target?.sub ? <span className="detail-play-sub">{target.sub}</span> : null}
               </button>
             )}
@@ -983,7 +1015,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 </button>
               ) : (
                 <button type="button" className={`btn btn-primary ${gateBlocked ? 'quality-gate-muted' : ''}`} disabled={!target} onClick={() => target && navigate(watchHref(type, target.showId, target.videoId))}>
-                  <IconPlay />{gateBlocked ? t('qualityGateOnlyCam') : target?.label || t('play')}{target?.sub ? <span className="detail-play-sub">{target.sub}</span> : null}
+                  <IconPlay />{gateBlocked ? t('qualityGateLooking') : target?.label || t('play')}{target?.sub ? <span className="detail-play-sub">{target.sub}</span> : null}
                 </button>
               )}
               {hasTrailer ? <button type="button" className="btn btn-glass" onClick={openTrailer}><IconFilm />{t('trailer')}</button> : null}

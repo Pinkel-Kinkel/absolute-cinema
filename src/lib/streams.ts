@@ -118,6 +118,9 @@ export function parseStream(s: any, addonName: string, originalLang: string | un
     ? (hintBytes >= 1024 ** 3 ? `${Math.round((hintBytes / 1024 ** 3) * 100) / 100} GB` : `${Math.round(hintBytes / 1024 ** 2)} MB`)
     : undefined);
   const langs = parseLangs(title + ' ' + (filename || ''));
+  // 'Hindi English' / 'ENG + RUS' / 'S01E02 ENG' carries an English track ('English subs' / 'Sub Eng' doesn't)
+  const engSrc = (title + ' ' + (filename || '')).replace(/\b(?:sub|subs|subbed|subtitles?)[\s._-]+(?:english|eng)\b/gi, '');
+  if (/\b(english|eng)\b(?![\s._-]*(sub|subs|subtitles?|subbed|cc)\b)/i.test(engSrc) && !langs.includes('en')) langs.push('en');
   const dual = /dual[\s._-]?audio|\bdual\b/i.test(text);
   const multi = /\bmulti\b/i.test(text);
   const dubWord = /\bdub(bed)?\b|english dub|eng[\s._-]?dub/i.test(text);
@@ -125,18 +128,17 @@ export function parseStream(s: any, addonName: string, originalLang: string | un
   let audioLangs: string[] = [];
   if (isAnime) {
     const foreign = langs.filter((l) => l !== 'ja' && l !== 'en');
-    if (dual || multi) { audio = 'dual'; audioLangs = ['ja', 'en']; }
+    if (dual || multi || (langs.includes('ja') && langs.includes('en'))) { audio = 'dual'; audioLangs = ['ja', 'en']; }
     // an Arabic / Hindi / Latino… copy of an anime is not the Japanese original
     else if (foreign.length && !langs.includes('ja') && !langs.includes('en')) { audio = 'dub'; audioLangs = foreign; }
     else if (dubWord || (langs.includes('en') && !langs.includes('ja'))) { audio = 'dub'; audioLangs = ['en']; }
     else { audio = 'original'; audioLangs = ['ja']; }
   } else {
     const orig = originalLang || 'en';
-    // 'Hindi English' / 'ENG + RUS' carries an English track too ('English subs' doesn't)
-    if (/\b(english|eng)\b(?![\s._-]*(sub|subs|subtitles?|subbed|cc)\b)/i.test(title + ' ' + (filename || '')) && !langs.includes('en')) langs.push('en');
     const foreign = langs.filter((l) => l !== orig && l !== 'en');
-    if (multi || dual) { audio = multi ? 'multi' : 'dual'; audioLangs = [orig, ...foreign]; }
+    if (multi || dual) { audio = multi ? 'multi' : 'dual'; audioLangs = [...new Set([orig, ...langs.filter((l) => l !== orig)])]; }
     else if (foreign.length && !langs.includes(orig)) { audio = 'dub'; audioLangs = langs.includes('en') ? [...foreign, 'en'] : foreign; }
+    else if (orig !== 'en' && (dubWord || (langs.includes('en') && !langs.includes(orig)))) { audio = 'dub'; audioLangs = ['en']; }
     else { audio = 'original'; audioLangs = [orig]; }
   }
   const seeders = parseSeeders(`${name}\n${title}`);
@@ -584,4 +586,92 @@ export function nextSource(current: StreamInfo, ranked: StreamInfo[], failed: st
     if (cached.length) return pickFrom(cached);
   }
   return pickFrom(ok);
+}
+
+export interface AltAudioOption {
+  lang: string;
+  stream: StreamInfo;
+}
+
+/**
+ * Alternative copies of the same title with different audio languages for when internal track
+ * switching is unavailable (e.g. Android WebView without video.audioTracks / server ffmpeg).
+ * Returns [] unless at least 2 distinct stream URLs representing different languages exist.
+ */
+export function pickAltAudioStreams(
+  streams: StreamInfo[],
+  current: StreamInfo,
+  opts: {
+    anime?: boolean;
+    origLang?: string;
+    hasFfmpeg?: boolean;
+    failedUrls?: readonly string[];
+  } = {},
+): AltAudioOption[] {
+  if (!streams.length || !current.url) return [];
+  const failed = new Set(opts.failedUrls || []);
+  const orig = opts.anime ? 'ja' : (opts.origLang || current.audioLangs[0] || 'en');
+
+  const isDisqualified = (s: StreamInfo) => {
+    const txt = `${s.name} ${s.title} ${s.filename || ''}`;
+    return s.qualityLabel === 'CAM' || hasUnwantedAudio(s) || isForeignHardSub(txt) || isExtra(txt);
+  };
+
+  const eligible = streams.filter((s) => {
+    if (!s.url) return false;
+    if (s.url === current.url) return true;
+    return !failed.has(s.url) && !isDebridPlaceholderUrl(s.url) && !isDisqualified(s);
+  });
+
+  const targetLangs = [...new Set([orig, 'en', 'he'])];
+  const curHas = (l: string) => current.audioLangs.includes(l);
+
+  const pickBest = (pool: StreamInfo[], preferCurrent: boolean): StreamInfo | null => {
+    if (!pool.length) return null;
+    if (preferCurrent && pool.some((s) => s.url === current.url)) return current;
+    const usable = pool.some((s) => !isKnownNotCachedRd(s)) ? pool.filter((s) => !isKnownNotCachedRd(s)) : pool;
+    let best = usable[0];
+    let bestPts = -Infinity;
+    usable.forEach((s, idx) => {
+      let pts = 0;
+      if (!opts.hasFfmpeg) {
+        if (likelyCompatibleAudio(s)) pts += 4000;
+        else if (!likelyUnsupportedAudio(s)) pts += 2000;
+      }
+      if (isRdCached(s)) pts += 1000;
+      if (current.quality && s.quality === current.quality) pts += 500;
+      else if (current.quality && s.quality) pts -= Math.min(300, Math.abs(s.quality - current.quality) / 4);
+      pts -= idx;
+      if (pts > bestPts) { bestPts = pts; best = s; }
+    });
+    return best;
+  };
+
+  const out: AltAudioOption[] = [];
+  for (const lang of targetLangs) {
+    const candidates = eligible.filter((s) => s.audioLangs.includes(lang));
+    if (!candidates.length) continue;
+    const exact = lang === orig
+      ? candidates.filter((s) => s.audio === 'original')
+      : candidates.filter((s) => s.audio === 'dub' && s.audioLangs.includes(lang));
+    let picked: StreamInfo | null = null;
+    if (exact.length) {
+      picked = pickBest(exact, true);
+    } else if (lang === orig) {
+      picked = pickBest(candidates, curHas(lang));
+    } else if (!curHas(lang)) {
+      const other = candidates.filter((s) => s.url !== current.url);
+      picked = pickBest(other, false);
+    }
+    if (picked) out.push({ lang, stream: picked });
+  }
+
+  const seen = new Set<string>();
+  const unique = out.filter((o) => {
+    const u = o.stream.url!;
+    if (seen.has(u)) return false;
+    seen.add(u);
+    return true;
+  });
+  return unique.length > 1 ? unique : [];
 }

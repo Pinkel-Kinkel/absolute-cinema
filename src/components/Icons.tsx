@@ -29,6 +29,7 @@ export const IconMute = (p: P) => <svg {...base(p)}><path d="M4 9.5h3.5L12 5.5v1
 export const IconFull = (p: P) => <svg {...base(p)}><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>;
 export const IconExitFull = (p: P) => <svg {...base(p)}><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" /></svg>;
 export const IconSubs = (p: P) => <svg {...base(p)}><rect x="2.5" y="4.5" width="19" height="15" rx="3" /><path d="M7 12h3M13 12h4M7 15.5h6M15 15.5h2" /></svg>;
+export const IconAudio = (p: P) => <svg {...base(p)}><path d="M4 14v-2a8 8 0 0 1 16 0v2" /><rect x="3" y="13.5" width="3.5" height="6.5" rx="1.5" /><rect x="17.5" y="13.5" width="3.5" height="6.5" rx="1.5" /></svg>;
 export const IconHD = (p: P) => <svg {...base(p)}><rect x="2.5" y="5" width="19" height="14" rx="3" /><path d="M7 9v6M7 12h3.5M10.5 9v6M14 9v6h1.5a3 3 0 0 0 0-6Z" /></svg>;
 export const IconRewind = (p: P) => <svg {...base(p)}><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><text x="12" y="15.5" fontSize="7.5" fontWeight="800" textAnchor="middle" fill="currentColor" stroke="none">10</text></svg>;
 export const IconForward = (p: P) => <svg {...base(p)}><path d="M21 12a9 9 0 1 1-3-6.7L21 8" /><path d="M21 3v5h-5" /><text x="12" y="15.5" fontSize="7.5" fontWeight="800" textAnchor="middle" fill="currentColor" stroke="none">10</text></svg>;

@@ -1,6 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { qualityGateDecision, qualityGateReason, isProbedClip, cacheQualityGate, readQualityGate } from '../src/lib/qualityGate.ts';
+import {
+  qualityGateDecision,
+  qualityGateReason,
+  isProbedClip,
+  cacheQualityGate,
+  readQualityGate,
+  isQualityGateFresh,
+  QUALITY_GATE_PROBE_TTL,
+} from '../src/lib/qualityGate.ts';
+import {
+  isMovieInCinemaWindow,
+  shouldProbeMovieQualityGate,
+  probeMovieQualityGate,
+} from '../src/lib/releaseWatch.ts';
+import { parseStream } from '../src/lib/streams.ts';
 import { formatQualityBadge } from '../src/lib/failover.ts';
 
 const source = (filename: string) => ({ name: 'Addon 1080p', title: '', filename });
@@ -68,4 +82,72 @@ test('an untagged re-upload the same size as a TELESYNC copy is gated as CAM', a
   // A different-size untagged copy is still treated as proper.
   const web = { name: 'Torrentio 1080p', title: 'Jujutsu Kaisen Execution 2025 1080p', sizeBytes: 2.1 * gb };
   assert.equal(qualityGateDecision([web, ts], 'JUJUTSU KAISEN: Execution').blocked, false);
+});
+
+test('isQualityGateFresh enforces the 6h probe cooldown', () => {
+  const now = Date.parse('2026-12-16T12:00:00Z');
+  assert.equal(QUALITY_GATE_PROBE_TTL, 6 * 60 * 60 * 1000);
+  assert.equal(isQualityGateFresh(null, now), false);
+  assert.equal(isQualityGateFresh({ blocked: true, reason: 'cam', checkedAt: now - 5 * 60 * 60 * 1000 }, now), true);
+  assert.equal(isQualityGateFresh({ blocked: false, reason: null, checkedAt: now - 6 * 60 * 60 * 1000 }, now), false);
+  assert.equal(isQualityGateFresh({ blocked: true, reason: 'cam', checkedAt: now + 1000 }, now), false);
+});
+
+test('isMovieInCinemaWindow and shouldProbeMovieQualityGate filter recent released movies and skip series/upcoming/fresh', () => {
+  const nowMs = Date.parse('2026-12-16T12:00:00Z');
+  const nowDate = new Date(nowMs);
+  assert.equal(isMovieInCinemaWindow({ releaseDate: '2026-12-16' }, nowDate), true);
+  assert.equal(isMovieInCinemaWindow({ releaseDate: '2026-10-15' }, nowDate), true);
+  assert.equal(isMovieInCinemaWindow({ releaseDate: '2026-12-20' }, nowDate), false);
+  assert.equal(isMovieInCinemaWindow({ releaseDate: '2026-06-01' }, nowDate), false);
+  assert.equal(isMovieInCinemaWindow({ year: '2026' }, nowDate), true);
+  assert.equal(isMovieInCinemaWindow({ year: '2024' }, nowDate), false);
+  assert.equal(isMovieInCinemaWindow({}, nowDate), false);
+
+  assert.equal(shouldProbeMovieQualityGate({ type: 'series', releaseDate: '2026-12-01', cachedGate: null, now: nowMs }), false);
+  assert.equal(shouldProbeMovieQualityGate({ type: 'movie', releaseDate: '2026-12-01', upcoming: true, cachedGate: null, now: nowMs }), false);
+  assert.equal(shouldProbeMovieQualityGate({ type: 'movie', releaseDate: '2026-12-01', cachedGate: null, now: nowMs }), true);
+  assert.equal(shouldProbeMovieQualityGate({
+    type: 'movie',
+    releaseDate: '2026-12-01',
+    cachedGate: { blocked: false, reason: null, checkedAt: nowMs - 60_000 },
+    now: nowMs,
+  }), false);
+  assert.equal(shouldProbeMovieQualityGate({
+    type: 'movie',
+    releaseDate: '2026-12-01',
+    cachedGate: { blocked: true, reason: 'cam', checkedAt: nowMs - 7 * 60 * 60 * 1000 },
+    now: nowMs,
+  }), true);
+});
+
+test('probeMovieQualityGate detects CAM-only copies, clears on proper copies, and skips caching on error', async () => {
+  const writes: Array<{ type: string; videoId: string; blocked: boolean; reason: string | null }> = [];
+  const writeGate = (type: string, videoId: string, d: { blocked: boolean; reason: any }) => {
+    writes.push({ type, videoId, blocked: d.blocked, reason: d.reason });
+  };
+  const camStream = parseStream({ name: 'Torrentio 1080p', title: 'Movie.2026.1080p.CAM.mkv', url: 'https://x/cam.mp4' }, 'Torrentio', 'en', false);
+  const webStream = parseStream({ name: 'Torrentio 1080p', title: 'Movie.2026.1080p.WEB-DL.mkv', url: 'https://x/web.mp4' }, 'Torrentio', 'en', false);
+
+  const camRes = await probeMovieQualityGate(
+    { videoId: 'tt100', title: 'Movie', releaseDate: '2026-12-01' },
+    { fetchStreams: async () => [camStream], writeGate },
+  );
+  assert.equal(camRes?.blocked, true);
+  assert.equal(camRes?.reason, 'cam');
+  assert.deepEqual(writes[0], { type: 'movie', videoId: 'tt100', blocked: true, reason: 'cam' });
+
+  const webRes = await probeMovieQualityGate(
+    { videoId: 'tt100', title: 'Movie', releaseDate: '2026-12-01' },
+    { fetchStreams: async () => [camStream, webStream], writeGate },
+  );
+  assert.equal(webRes?.blocked, false);
+  assert.deepEqual(writes[1], { type: 'movie', videoId: 'tt100', blocked: false, reason: null });
+
+  const errRes = await probeMovieQualityGate(
+    { videoId: 'tt101', title: 'Movie', releaseDate: '2026-12-01' },
+    { fetchStreams: async () => { throw new Error('offline'); }, writeGate },
+  );
+  assert.equal(errRes, null);
+  assert.equal(writes.length, 2);
 });

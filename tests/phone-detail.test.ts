@@ -12,7 +12,7 @@ test('phone detail i18n keys exist in both Hebrew and English dictionaries', () 
   const enBlock = src.slice(src.indexOf('const en: Dict = {'), src.indexOf('const dicts:'));
   assert.ok(heBlock.length > 100 && enBlock.length > 100);
 
-  const keys = ['showMore', 'showLess', 'share', 'download', 'rateAction', 'linkCopied', 'downloadSeason', 'trailersMore', 'seasonOverview', 'reminder', 'reminderSaved', 'downloadEpisode'];
+  const keys = ['showMore', 'showLess', 'share', 'download', 'rateAction', 'linkCopied', 'downloadSeason', 'trailersMore', 'seasonOverview', 'reminder', 'reminderSaved', 'downloadEpisode', 'qualityGateLooking', 'qualityGateOnlyCam'];
   for (const k of keys) {
     const heMatch = new RegExp(`\\b${k}:\\s*'([^']+)'`).exec(heBlock);
     const enMatch = new RegExp(`\\b${k}:\\s*'([^']+)'`).exec(enBlock);
@@ -75,9 +75,9 @@ test('Detail.tsx implements Netflix-like phone layout while preserving desktop/T
   assert.match(phoneBranch, /activePhoneTab === 'collection'/);
   assert.match(phoneBranch, /phoneMode/);
 
-  // 75e: Quality gate label ('רק CAM זמין') and not-out-yet state kept on phone
+  // 75e: Quality gate label ('עדיין מחפשים עותק איכותי') and not-out-yet state kept on phone
   assert.match(phoneBranch, /quality-gate-muted/);
-  assert.match(phoneBranch, /t\('qualityGateOnlyCam'\)/);
+  assert.match(phoneBranch, /t\('qualityGateLooking'\)/);
   assert.match(phoneBranch, /t\('notOutYet'\)/);
 
   // Desktop/TV branch stays intact

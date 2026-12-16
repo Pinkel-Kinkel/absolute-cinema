@@ -9,10 +9,13 @@ import {
   isDebridPlaceholderUrl,
   isKnownNotCachedRd,
   isRdCached,
+  rankStreams,
   streamScore,
 } from './streams.ts';
 import {
   cacheQualityGate,
+  isQualityGateFresh,
+  qualityGateDecision,
   qualityGateReason,
   readQualityGate,
   type QualityGateCache,
@@ -1309,10 +1312,111 @@ let inflightCheck: Promise<ReleaseAlert[]> | null = null;
 let lastManualAt = 0;
 const cleanupFns: Array<() => void> = [];
 
+/** True when a released movie is within the cinema window (or lacks an exact date but is from the current/recent year). */
+export function isMovieInCinemaWindow(
+  opts: { releaseDate?: string; released?: string; year?: string },
+  now = new Date(),
+): boolean {
+  const today = toDateKey(now);
+  const rel = normalizeAirDate(opts.releaseDate || opts.released);
+  if (rel) {
+    if (rel > today) return false;
+    const daysSince = (Date.parse(today + 'T12:00:00Z') - Date.parse(rel + 'T12:00:00Z')) / 86_400_000;
+    return daysSince >= 0 && daysSince <= MOVIE_CINEMA_WINDOW_DAYS;
+  }
+  const yearNum = opts.year ? Number(opts.year.slice(0, 4)) : NaN;
+  if (!Number.isFinite(yearNum) || yearNum > now.getFullYear()) return false;
+  return yearNum === now.getFullYear() || (yearNum === now.getFullYear() - 1 && now.getMonth() < 4);
+}
+
+/** True when Detail should run a background quality-gate probe for this title. */
+export function shouldProbeMovieQualityGate(opts: {
+  type: Kind;
+  releaseDate?: string;
+  released?: string;
+  year?: string;
+  upcoming?: boolean;
+  cachedGate: QualityGateCache | null;
+  now?: number;
+}): boolean {
+  if (opts.type !== 'movie' || opts.upcoming) return false;
+  const nowMs = opts.now ?? Date.now();
+  if (isQualityGateFresh(opts.cachedGate, nowMs)) return false;
+  return isMovieInCinemaWindow(
+    { releaseDate: opts.releaseDate, released: opts.released, year: opts.year },
+    new Date(nowMs),
+  );
+}
+
+const inflightQualityProbes = new Map<string, Promise<ReturnType<typeof qualityGateDecision> | null>>();
+
+/** Fetches streams using releaseWatch's browser addon path, runs qualityGateDecision, and caches the gate. */
+export async function fetchBrowserStreams(
+  type: Kind,
+  videoId: string,
+  ctx: { originalLang?: string; anime?: boolean; imdbId?: string },
+): Promise<StreamInfo[]> {
+  const { getStreams } = await import('../api/addons');
+  const res = await getStreams(type, videoId, ctx);
+  return res.streams || [];
+}
+
+/** Background CAM/TS check for Detail: fetches streams, runs qualityGateDecision, and persists the cached gate. */
+export function probeMovieQualityGate(
+  opts: {
+    videoId: string;
+    title: string;
+    releaseDate?: string;
+    originalLang?: string;
+    anime?: boolean;
+    imdbId?: string;
+    tv?: boolean;
+  },
+  deps?: {
+    fetchStreams?: typeof fetchBrowserStreams;
+    writeGate?: typeof cacheQualityGate;
+  },
+): Promise<ReturnType<typeof qualityGateDecision> | null> {
+  const key = `${opts.videoId}|${opts.tv ? 1 : 0}`;
+  const existing = !deps ? inflightQualityProbes.get(key) : undefined;
+  if (existing) return existing;
+
+  const fetchFn = deps?.fetchStreams ?? fetchBrowserStreams;
+  const writeFn = deps?.writeGate ?? cacheQualityGate;
+
+  const task = (async () => {
+    try {
+      const streams = await fetchFn('movie', opts.videoId, {
+        originalLang: opts.originalLang,
+        anime: opts.anime,
+        imdbId: opts.imdbId,
+      });
+      const ranked = rankStreams(streams, {
+        releaseDate: opts.releaseDate,
+        title: opts.title,
+        anime: opts.anime,
+        tv: opts.tv,
+      });
+      const decision = qualityGateDecision(ranked, opts.title, streams);
+      writeFn('movie', opts.videoId, decision);
+      return decision;
+    } catch {
+      return null;
+    }
+  })();
+
+  if (!deps) {
+    inflightQualityProbes.set(key, task);
+    void task.finally(() => {
+      if (inflightQualityProbes.get(key) === task) inflightQualityProbes.delete(key);
+    });
+  }
+  return task;
+}
+
 async function buildBrowserDeps(): Promise<ReleaseCheckDeps> {
-  const [{ getState }, { getStreams }, { fetchMyListCardData }, { getMeta }] = await Promise.all([
+  const [{ getState }, { fetchMyListCardData }, { getMeta }] = await Promise.all([
     import('../store'),
-    import('../api/addons'),
     import('./newEpisodeFetch'),
     import('../api/meta'),
   ]);
@@ -1321,10 +1425,7 @@ async function buildBrowserDeps(): Promise<ReleaseCheckDeps> {
     getHistory: () => getState().history,
     getLang: () => getState().settings.lang,
     getTmdbKey: () => getState().settings.tmdbKey || '',
-    fetchStreams: async (type, videoId, ctx) => {
-      const res = await getStreams(type, videoId, ctx);
-      return res.streams || [];
-    },
+    fetchStreams: fetchBrowserStreams,
     fetchSeriesInfo: async (item, lang, tmdbKey) => {
       const data = await fetchMyListCardData(item, lang, tmdbKey);
       if (!data) return null;

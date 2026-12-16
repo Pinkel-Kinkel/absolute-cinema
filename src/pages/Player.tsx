@@ -14,8 +14,8 @@ import { useSeasonArt } from '../api/seasonArt';
 import {
   debridPlaceholderKind, isDebridPlaceholder, isDebridPlaceholderUrl,
   isHardVideoProbe, isLikelyHardVideo, isUndecodableCodec, likelyUnsupportedAudio,
-  parseStream, rankStreams, shouldTranscodeVideoToH264,
-  type AudioContainerHint, type VideoProbeInfo,
+  parseStream, pickAltAudioStreams, rankStreams, shouldTranscodeVideoToH264,
+  type AltAudioOption, type AudioContainerHint, type VideoProbeInfo,
 } from '../lib/streams';
 import {
   badStreams, beginRemuxClock, checkPlayable, chooseBestProbedCandidate, demoteBad,
@@ -42,7 +42,7 @@ import { useT, useLang } from '../i18n';
 import type { Cue, Episode, Kind, Meta, StreamInfo, SubtitleTrack } from '../types';
 import { back, navigate, titleHref, watchHref } from '../router';
 import {
-  IconBack, IconCheck, IconExitFull, IconForward, IconFull, IconHD, IconMore, IconMute, IconNext, IconPause, IconPlay, IconRewind,
+  IconAudio, IconBack, IconCheck, IconExitFull, IconForward, IconFull, IconHD, IconMore, IconMute, IconNext, IconPause, IconPlay, IconRewind,
   IconSpeed, IconSubs, IconVolume, IconAlert, IconPuzzle, IconStack, IconX,
 } from '../components/Icons';
 import { SourcesSheet, takePick } from '../components/Sources';
@@ -61,7 +61,7 @@ import { useAutoTranslate } from '../lib/autoTranslate';
 import { isTV, restoreTvFocus, setTvPlayerViewport } from '../lib/tvnav';
 import { cuesToVtt, nativeErrorPositionSec, nativePlayerSupported, playNative, unloadWebVideo } from '../lib/nativePlayer';
 
-type Menu = null | 'subs' | 'quality' | 'speed' | 'party' | 'engine' | 'episodes' | 'more';
+type Menu = null | 'subs' | 'audio' | 'quality' | 'speed' | 'party' | 'engine' | 'episodes' | 'more';
 
 interface AudioTrackItem {
   commentary?: boolean;
@@ -1505,6 +1505,16 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     return playbackTime(el.currentTime, remuxStartRef.current, sourcePending.current, probedDurRef.current || knownDurRef.current);
   }, []);
 
+  // what the clock and bar show: while the app listens behind the loading screen the video runs 2.5x,
+  // so they stay on the start point instead of racing ahead
+  const getShownTime = useCallback(() => {
+    const el = video.current;
+    if (el && holdRef.current && silentListen && holdFromRef.current !== null) {
+      return playbackTime(holdFromRef.current, remuxStartRef.current, sourcePending.current, probedDurRef.current || knownDurRef.current);
+    }
+    return getRealTime();
+  }, [getRealTime]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const getEffDuration = useCallback(() => {
     const el = video.current;
     const elDur = el?.duration;
@@ -2776,7 +2786,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const n = normLang(activeTrack.lang, activeTrack.label);
       if (n) return n;
     }
-    if (current?.audio === 'dub' || (current?.audioLangs.includes('en') && !current.audioLangs.includes('ja'))) return 'en';
+    if (current?.audio === 'dub') return current.audioLangs[0] || 'en';
+    if (current?.audioLangs.includes('en') && !current.audioLangs.includes('ja') && (anime || origLang !== 'en')) return 'en';
     return anime ? 'ja' : current?.audioLangs[0] || origLang || 'orig';
   }, [anime, audioTracks, audioTrack, current, origLang]);
 
@@ -3562,11 +3573,21 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (s.quality) targetQuality.current = s.quality;
     if (streams) setStreams(preferGood(demoteBad(rankStreams(streams, rankOpts(ffmpegOkRef.current)), badStreams(id)), id));
     manualUrlRef.current = s.url;
-    startAt.current = getRealTime();
+    const pos = getRealTime();
+    if (pos > 0 || !startAt.current) startAt.current = pos;
     save();
     setCurrent(s);
     if (s.url === current?.url) setRetryNonce((n) => n + 1);
     setMenu(null);
+  };
+
+  const selectAltAudio = (a: AltAudioOption) => {
+    if (type === 'series') setSeriesAudioLang(id, a.lang);
+    if (anime && (a.lang === 'ja' || a.lang === 'en')) {
+      setSeriesAudio(id, a.lang);
+      autoSubKey.current = '';
+    }
+    switchStream(a.stream);
   };
 
   // a film in a series: the next film, offered near the end like a next episode
@@ -3860,25 +3881,19 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     return [...by.entries()].sort((a, b) => b[0] - a[0]).map(([q, s]) => ({ q, s }));
   }, [streams, current, anime]);
 
-  // Source-switch fallback for anime ONLY when internal multi-track switching is unavailable.
+  // Source-switch fallback when internal multi-track switching is unavailable (or has <= 1 language).
+  const hasRealAudioChoices = audioMenu.length > 1;
   const altAudio = useMemo(() => {
-    if (!anime || !streams || !current || audioTracks.length > 1) return [];
-    const opts: { key: 'ja' | 'en'; s: StreamInfo }[] = [];
-    for (const key of ['ja', 'en'] as const) {
-      const candidates = streams.filter((s) => s.url && s.audioLangs.includes(key));
-      // Without internal track selection (no ffmpeg/native tracks), prefer single-language dub for 'en'
-      // because a dual-audio file plays its default Japanese track 0.
-      const exact = key === 'en'
-        ? candidates.filter((s) => s.audio === 'dub')
-        : candidates.filter((s) => s.audio === 'original');
-      const pool = exact.length ? exact : candidates;
-      const sameQ = pool.find((s) => s.quality === current.quality) || pool[0];
-      if (sameQ) opts.push({ key, s: sameQ });
-    }
-    // Never offer two choices that resolve to the exact same stream URL.
-    if (opts.length === 2 && opts[0].s.url === opts[1].s.url) return [];
-    return opts;
-  }, [anime, streams, current, audioTracks.length]);
+    if (!streams || !current || hasRealAudioChoices) return [];
+    return pickAltAudioStreams(streams, current, {
+      anime,
+      origLang,
+      hasFfmpeg: !!ffmpegOk,
+      failedUrls: failedUrlsRef.current,
+    });
+  }, [streams, current, hasRealAudioChoices, anime, origLang, ffmpegOk]);
+  const hasAltAudioChoices = !hasRealAudioChoices && altAudio.length > 1;
+  const hasAudioOptions = hasRealAudioChoices || hasAltAudioChoices;
 
   // Check next-episode / next-film prompts directly on timeupdate (no per-tick React state).
   const checkEndPrompts = useCallback(() => {
@@ -4446,8 +4461,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           {phoneUi ? (
             <>
               <div className="pl-seek-row">
-                <TimeDisplay mode="current" videoRef={video} dur={dur} idle={idle && playing} getTime={getRealTime} remuxGen={remuxGen} previewSetterRef={previewSetterRef} />
-                <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getRealTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} />
+                <TimeDisplay mode="current" videoRef={video} dur={dur} idle={idle && playing} getTime={getShownTime} remuxGen={remuxGen} previewSetterRef={previewSetterRef} />
+                <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getShownTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} />
                 <span className="pl-time pl-time-dur">{fmt(dur)}</span>
               </div>
               <div className="pl-phone-row">
@@ -4465,6 +4480,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                   <button type="button" className={`pl-phone-btn${menu === 'subs' ? ' active' : ''}`} data-menu-btn data-tv-tracks="1" onClick={() => setMenu(menu === 'subs' ? null : 'subs')} aria-expanded={menu === 'subs'}>
                     <IconSubs /><span className="pl-label-long">{t('subsAndAudio')}</span><span className="pl-label-short">{t('subtitles')}</span>
                   </button>
+                  {hasAudioOptions ? (
+                    <button type="button" className={`pl-phone-btn${menu === 'audio' ? ' active' : ''}`} data-menu-btn onClick={() => setMenu(menu === 'audio' ? null : 'audio')} aria-expanded={menu === 'audio'}>
+                      <IconAudio /><span>{t('audio')}</span>
+                    </button>
+                  ) : null}
                   <button type="button" className={`pl-phone-btn${menu === 'speed' ? ' active' : ''}`} data-menu-btn onClick={() => setMenu(menu === 'speed' ? null : 'speed')} aria-expanded={menu === 'speed'}>
                     <IconSpeed /><span>{t('speed')}</span>{rate !== 1 ? <bdi className="pl-phone-pill">{rate}×</bdi> : null}
                   </button>
@@ -4478,7 +4498,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             </>
           ) : (
             <>
-              <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getRealTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} />
+              <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getShownTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} />
               <div className="pl-controls">
                 <button className="icon-btn" onClick={togglePlay} aria-label={t('play')}>{playing ? <IconPause /> : <IconPlay />}</button>
                 <button className="icon-btn pl-seek" onClick={() => seekBy(-10)} aria-label="-10"><IconRewind /></button>
@@ -4487,7 +4507,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                   <button className="icon-btn" onClick={() => setMuted((m) => !m)} aria-label={t('mute')}>{muted || volume === 0 ? <IconMute /> : <IconVolume />}</button>
                   <input className="pl-vol" type="range" min={0} max={1} step={0.02} value={muted ? 0 : volume} onChange={(e) => { setVolume(Number(e.target.value)); setMuted(false); }} aria-label="volume" />
                 </div>
-                <TimeDisplay videoRef={video} dur={dur} idle={idle && playing} getTime={getRealTime} remuxGen={remuxGen} previewSetterRef={previewSetterRef} />
+                <TimeDisplay videoRef={video} dur={dur} idle={idle && playing} getTime={getShownTime} remuxGen={remuxGen} previewSetterRef={previewSetterRef} />
                 <div className="pl-grow" />
                 {type === 'series' && meta ? <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'episodes' ? null : 'episodes')} title={t('episodes')} aria-label={t('episodes')} aria-expanded={menu === 'episodes'}><IconStack /></button> : null}
                 {nextEp ? <button className="icon-btn" onClick={goNext} title={t('nextEpisode')} aria-label={t('nextEpisode')}><IconNext /></button> : null}
@@ -4501,6 +4521,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                   {party.status === 'open' && party.people.length > 1 ? <span className="party-count">{party.people.length}</span> : null}
                 </button>
                 <button className="icon-btn" data-menu-btn data-tv-tracks="1" onClick={() => setMenu(menu === 'subs' ? null : 'subs')} title={`${t('subtitles')} / ${t('audio')}`} aria-label={t('subtitles')}><IconSubs /></button>
+                {hasAudioOptions ? (
+                  <button className={`icon-btn${menu === 'audio' ? ' active' : ''}`} data-menu-btn onClick={() => setMenu(menu === 'audio' ? null : 'audio')} title={t('audio')} aria-label={t('audio')} aria-expanded={menu === 'audio'}><IconAudio /></button>
+                ) : null}
                 <button className="icon-btn" data-menu-btn onClick={() => setMenu(menu === 'quality' ? null : 'quality')} title={t('quality')} aria-label={t('quality')}><IconHD /></button>
                 <button className="icon-btn tv-hide" data-menu-btn onClick={() => setMenu(menu === 'speed' ? null : 'speed')} title={t('speed')} aria-label={t('speed')}><IconSpeed /></button>
                 <button className="icon-btn pl-fill-btn" onClick={() => setFill((f) => !f)} title={fill ? t('fitScreen') : t('fillScreen')} aria-label={fill ? t('fitScreen') : t('fillScreen')}>
@@ -4529,10 +4552,35 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                 save(); setMenu(null);
                 if (ep.id !== videoId) navigate(watchHref(type, id, ep.id), true);
               }} />}
+              {menu === 'audio' && hasAudioOptions && (
+                <>
+                  <h4>{t('audio')}</h4>
+                  {hasRealAudioChoices ? audioMenu.map((a) => {
+                    const activeObj = audioTracks.find((x) => x.i === audioTrack);
+                    const activeCode = (activeObj && normLang(activeObj.lang, activeObj.label)) || normLang(origLang);
+                    const itemCode = normLang(a.lang, a.label) || normLang(origLang);
+                    const checked = activeCode ? activeCode === itemCode : a.i === audioTrack;
+                    return (
+                      <button key={a.i} className="pl-opt" onClick={() => { selectAudioTrack(a); setMenu(null); }}>
+                        <span className="ck">{checked ? <IconCheck /> : null}</span>
+                        <span className="grow">{langName(a.lang, a.label, t, origLang)}</span>
+                      </button>
+                    );
+                  }) : altAudio.map((a) => {
+                    const on = audioLang === a.lang;
+                    return (
+                      <button key={a.lang} className="pl-opt" onClick={() => selectAltAudio(a)}>
+                        <span className="ck">{on ? <IconCheck /> : null}</span>
+                        <span className="grow">{langName(a.lang, '', t, origLang)}</span>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
               {menu === 'subs' && (
                 <>
-                  {(altAudio.length > 1 || audioMenu.length > 0) && <h4>{t('audio')}</h4>}
-                  {audioMenu.length > 0 ? audioMenu.map((a) => {
+                  {(hasAudioOptions || audioMenu.length > 0) && <h4>{t('audio')}</h4>}
+                  {hasRealAudioChoices ? audioMenu.map((a) => {
                     const activeObj = audioTracks.find((x) => x.i === audioTrack);
                     const activeCode = (activeObj && normLang(activeObj.lang, activeObj.label)) || normLang(origLang);
                     const itemCode = normLang(a.lang, a.label) || normLang(origLang);
@@ -4543,17 +4591,27 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                         <span className="grow">{langName(a.lang, a.label, t, origLang)}</span>
                       </button>
                     );
-                  }) : altAudio.length > 1 ? altAudio.map((a) => {
+                  }) : hasAltAudioChoices ? altAudio.map((a) => {
                     // Checkmark reflects what is actually playing (dual-audio without internal switching plays JA track 0).
-                    const on = audioLang === a.key;
+                    const on = audioLang === a.lang;
                     return (
-                      <button key={a.key} className="pl-opt" onClick={() => { setSeriesAudio(id, a.key); autoSubKey.current = ''; switchStream(a.s); }}>
+                      <button key={a.lang} className="pl-opt" onClick={() => selectAltAudio(a)}>
                         <span className="ck">{on ? <IconCheck /> : null}</span>
-                        <span className="grow">{a.key === 'ja' ? t('japanese') : t('english')}</span>
-
+                        <span className="grow">{langName(a.lang, '', t, origLang)}</span>
                       </button>
                     );
-                  }) : null}
+                  }) : audioMenu.map((a) => {
+                    const activeObj = audioTracks.find((x) => x.i === audioTrack);
+                    const activeCode = (activeObj && normLang(activeObj.lang, activeObj.label)) || normLang(origLang);
+                    const itemCode = normLang(a.lang, a.label) || normLang(origLang);
+                    const checked = activeCode ? activeCode === itemCode : a.i === audioTrack;
+                    return (
+                      <button key={a.i} className="pl-opt" onClick={() => selectAudioTrack(a)}>
+                        <span className="ck">{checked ? <IconCheck /> : null}</span>
+                        <span className="grow">{langName(a.lang, a.label, t, origLang)}</span>
+                      </button>
+                    );
+                  })}
 
                   <SubtitleMenu
                     timingOptions={timingOptions}
