@@ -455,7 +455,7 @@ function TopNav({ path }: { path: string }) {
   const hideBackOnPhone = isPrimaryPhoneRoute(path);
 
   return (
-    <nav className={`nav ${solid || alwaysSolid ? 'solid' : ''}`}>
+    <nav className={`nav ${solid || alwaysSolid ? 'solid' : ''}${path.startsWith('/search') ? ' on-search' : ''}`}>
       {/* The app runs in its own window with no browser bar, so every page but home gets its own way back. */}
       {path !== '/' ? (
         <button

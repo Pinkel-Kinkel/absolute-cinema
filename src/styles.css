@@ -2424,3 +2424,9 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
       linear-gradient(to top, var(--bg) 0%, rgba(7, 7, 11, 0.7) 30%, rgba(7, 7, 11, 0.15) 70%, rgba(7, 7, 11, 0.35) 100%);
   }
 }
+/* Tablet search page: the links step aside so the search field is wide enough to type in and show suggestions */
+@media (min-width: 761px) and (max-width: 1100px) {
+  :root:not(.tv) .nav.on-search .nav-links { display: none; }
+  :root:not(.tv) .nav.on-search .nav-search-wrap { flex: 1 1 auto; max-width: none; }
+  :root:not(.tv) .nav-search-wrap .search-suggest-menu { min-width: 320px; inset-inline-start: auto; }
+}
