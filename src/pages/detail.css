@@ -292,7 +292,8 @@
 .detail .season-tabs::-webkit-scrollbar {
   display: none;
 }
-.detail .season-tabs button {
+.detail .season-tabs button,
+.detail .season-tabs a.film-tab {
   position: relative;
   z-index: 0;
   flex: 0 0 auto;
@@ -321,10 +322,12 @@
   border: 1px solid rgba(255, 77, 90, 0.42);
   z-index: -1;
 }
-.detail .season-tabs button.spin-tab {
+.detail .season-tabs button.spin-tab,
+.detail .season-tabs a.film-tab {
   max-width: 220px;
 }
-.detail .season-tabs button.spin-tab span {
+.detail .season-tabs button.spin-tab span,
+.detail .season-tabs a.film-tab span {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -334,7 +337,8 @@
   outline: 2px solid #fff;
   outline-offset: 2px;
 }
-.detail .season-tabs button.spin-tab:not(.active) {
+.detail .season-tabs button.spin-tab:not(.active),
+.detail .season-tabs a.film-tab {
   color: #cfcfd6;
 }
 .detail .season-tabs button.spin-tab.active {
@@ -1213,3 +1217,5 @@
   outline: 3px solid #fff;
   outline-offset: 2px;
 }
+.detail .season-tabs a.film-tab { font-size: 13.5px; line-height: 1.25; }
+.detail .season-tabs a.film-tab:hover { color: #fff; border-color: rgba(255, 255, 255, 0.28); }

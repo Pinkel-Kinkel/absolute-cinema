@@ -81,7 +81,7 @@ export function Search({ initial, autoFocus = false }: { initial: string; autoFo
     if (!autoFocus) return;
     const focusMobile = () => {
       if (typeof window === 'undefined') return;
-      if (!window.matchMedia?.('(max-width: 760px)').matches) return;
+      if (!window.matchMedia?.('(max-width: 1100px)').matches) return;
       if (document.documentElement.classList.contains('tv')) return;
       input.current?.focus();
     };
@@ -95,7 +95,7 @@ export function Search({ initial, autoFocus = false }: { initial: string; autoFo
   useEffect(() => {
     const onFocusSearch = () => {
       if (typeof window === 'undefined') return;
-      if (!window.matchMedia?.('(max-width: 760px)').matches) return;
+      if (!window.matchMedia?.('(max-width: 1100px)').matches) return;
       if (document.documentElement.classList.contains('tv')) return;
       input.current?.focus();
       window.scrollTo({ top: 0, behavior: 'smooth' });

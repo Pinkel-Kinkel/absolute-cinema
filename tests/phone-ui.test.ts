@@ -92,12 +92,12 @@ test('Hero renders poster-ratio phone card with logo, genre dots, full-width Pla
   assert.match(src, /className="hero-content"/);
 });
 
-test('Search renders mobile inline search input and focuses it on phone only', () => {
+test('Search renders mobile inline search input and focuses it on phone and tablet only', () => {
   const src = read('src/pages/Search.tsx');
   assert.match(src, /className="mobile-search-box"/);
   assert.match(src, /className="mobile-search-input"/);
   assert.match(src, /FOCUS_SEARCH_EVENT/);
-  assert.match(src, /\(max-width: 760px\)/);
+  assert.match(src, /\(max-width: 1100px\)/);
   assert.match(src, /classList\.contains\('tv'\)/);
 });
 

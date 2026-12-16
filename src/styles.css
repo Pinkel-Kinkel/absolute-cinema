@@ -1816,6 +1816,9 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   }
   [dir='ltr'] .hero-phone-dot .dot-fill { --dot-origin: left; }
 
+}
+/* Phone + tablet (not TV): floating bottom tab pill and inline search box */
+@media (max-width: 1100px) {
   /* Floating bottom tab pill */
   :root:not(.tv) .mobile-tabs-wrap {
     display: flex;
@@ -2424,9 +2427,21 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
       linear-gradient(to top, var(--bg) 0%, rgba(7, 7, 11, 0.7) 30%, rgba(7, 7, 11, 0.15) 70%, rgba(7, 7, 11, 0.35) 100%);
   }
 }
-/* Tablet search page: the links step aside so the search field is wide enough to type in and show suggestions */
+/* Tablet: bottom tab pill like the phone; search, diary, home and settings move down there */
 @media (min-width: 761px) and (max-width: 1100px) {
-  :root:not(.tv) .nav.on-search .nav-links { display: none; }
-  :root:not(.tv) .nav.on-search .nav-search-wrap { flex: 1 1 auto; max-width: none; }
-  :root:not(.tv) .nav-search-wrap .search-suggest-menu { min-width: 320px; inset-inline-start: auto; }
+  :root:not(.tv) .nav-search-wrap,
+  :root:not(.tv) .nav > a.icon-btn[href="#/settings"],
+  :root:not(.tv) .nav-links a[href="#/"],
+  :root:not(.tv) .nav-links a[href="#/diary"] { display: none; }
+  :root:not(.tv) .nav-links { flex: 1 1 auto; }
+  :root:not(.tv) .mobile-search-wrap { display: block; margin-bottom: 16px; }
+  :root:not(.tv) .mobile-search-wrap .mobile-search-box { margin-bottom: 0; }
+  :root:not(.tv) .page { padding-bottom: calc(104px + var(--safe-bottom)); }
+  :root:not(.tv) .page-pad { padding-bottom: calc(104px + var(--safe-bottom)); }
+  :root:not(.tv) .detail .detail-body { padding-bottom: calc(108px + var(--safe-bottom)); }
+  :root:not(.tv) .mobile-tabs { width: min(100%, 440px); }
 }
+/* Episode row in the app: the download button is a fifth column, so the date and check stay on the same line */
+.ep:has(> .dl-icon-btn) { grid-template-columns: 28px 210px 1fr auto auto; }
+@media (max-width: 1100px) { .ep:has(> .dl-icon-btn) { grid-template-columns: 24px 180px 1fr auto auto; gap: 14px; } }
+@media (max-width: 760px) { .ep:has(> .dl-icon-btn) { grid-template-columns: 132px 1fr; gap: 12px; } }
