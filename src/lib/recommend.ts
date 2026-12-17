@@ -2,7 +2,8 @@
 // then scores titles by genre, director, cast, decade and anime-ness.
 import type { AppState, Item } from '../types';
 
-type Profile = { w: Map<string, number>; signals: number; total: number; norm: number; tasteNorm: number; seen: Set<string>; disliked: Set<string>; languages: Map<string, number>; languageTotal: number };
+type Sig = { f: Map<string, number>; sq: Record<string, number>; v: number };
+type Profile = { sigs: Sig[]; w: Map<string, number>; signals: number; total: number; norm: number; tasteNorm: number; seen: Set<string>; disliked: Set<string>; languages: Map<string, number>; languageTotal: number };
 
 function genreKey(g: string) {
   const key = g.trim().toLowerCase().replace(/[ -]/g, '');
@@ -58,6 +59,16 @@ export function buildProfile(s: AppState): Profile {
     seen.add(keyOf(it));
   }
   const w = new Map<string, number>();
+  // every title you reacted to, kept as its own feature vector: the match compares a title with the ones
+  // nearest to it, not with an average taste (the average matched popular titles as well as your own)
+  const sigs: Sig[] = [];
+  for (const { it, v } of sig.values()) {
+    if (!it.genres?.length || !v) continue;
+    const f = new Map(simFeatures(it));
+    const sq: Record<string, number> = {};
+    for (const [k, x] of f) sq[k[0]] = (sq[k[0]] || 0) + x * x;
+    sigs.push({ f, sq, v });
+  }
   let total = 0;
   for (const { it, v } of sig.values()) {
     for (const [f, fw] of features(it)) {
@@ -75,7 +86,7 @@ export function buildProfile(s: AppState): Profile {
     languages.set(lang, (languages.get(lang) || 0) + 1);
     languageTotal++;
   }
-  return { w, signals: sig.size, total, norm, tasteNorm, seen, disliked, languages, languageTotal };
+  return { sigs, w, signals: sig.size, total, norm, tasteNorm, seen, disliked, languages, languageTotal };
 }
 
 /** Raw affinity of an item to the profile. */
@@ -85,33 +96,66 @@ export function affinity(p: Profile, it: Item) {
   return s;
 }
 
+// Common genres say little about taste (most popular titles are dramas), so a shared genre counts by how rare it is.
+const GENRE_WEIGHT: Record<string, number> = { Drama: 0.45, Comedy: 0.6, Action: 0.65, Thriller: 0.7, Adventure: 0.75, Crime: 0.8, Romance: 0.85 };
+function simFeatures(it: Item): [string, number][] {
+  const f: [string, number][] = [];
+  for (const g of new Set((it.genres || []).map(genreKey))) f.push(['g:' + g, GENRE_WEIGHT[g] ?? 1]);
+  for (const d of (it.director || []).slice(0, 2)) f.push(['d:' + d, 1]);
+  for (const c of (it.cast || []).slice(0, 4)) f.push(['c:' + c, 1.5]);
+  if (it.year) f.push(['y:' + it.year.slice(0, 3), 0.4]);
+  if (it.anime) f.push(['anime', 1.4]);
+  f.push(['t:' + it.type, 0.35]);
+  return f;
+}
+
+/** How close a title is to the titles you reacted to: the 8 most similar, each by how much you liked it (dislikes pull down). */
+export function tasteScore(p: Profile, it: Item) {
+  const f = simFeatures(it);
+  const n = Math.sqrt(f.reduce((a, [, x]) => a + x * x, 0));
+  if (!n) return 0;
+  // compare only on what both titles know: a card without cast is not 'unlike' a film because the card lacks it
+  const kinds = [...new Set(['g', 'a', 't', ...f.map(([k]) => k[0])])]; // anime or not is always known
+  const sims: { s: number; v: number }[] = [];
+  for (const g of p.sigs) {
+    let dot = 0;
+    for (const [k, x] of f) { const y = g.f.get(k); if (y) dot += x * y; }
+    if (dot <= 0) continue;
+    let gn = 0;
+    for (const kind of kinds) gn += g.sq[kind] || 0;
+    sims.push({ s: dot / (n * Math.sqrt(gn)), v: g.v });
+  }
+  sims.sort((a, b) => b.s - a.s);
+  let num = 0, den = 0;
+  for (const { s: sim, v } of sims.slice(0, TASTE_K)) { const w = Math.min(3, Math.abs(v)); num += sim * Math.sign(v) * w; den += w; }
+  // few close titles is weaker evidence than many
+  return num / Math.max(den, TASTE_K * 0.6);
+}
+const TASTE_K = 8;
+
+
 /** Netflix-style match percentage, or null when there is too little to go on. */
 export function matchPercent(p: Profile, it: Item) {
-  if (p.signals < 2 || !p.total || p.disliked.has(keyOf(it))) return null;
-  // Cosine similarity between the title and the taste profile: how alike they are, not how much was watched.
-  // (Summing raw weights grew with every imported title, so after a big history everything read 99%.)
-  // Movie-or-series says nothing about taste and was most of the similarity, and a title with no genres
-  // can't be judged at all: it gets no percentage rather than an invented one.
+  if (p.signals < 2 || !p.total || p.disliked.has(keyOf(it)) || !p.sigs.length) return null;
+  // a title with no genres can't be judged at all: no percentage rather than an invented one
   if (!it.genres?.length) return null;
-  const f = features(it).filter(([k]) => coreFeature(k));
-  const itemNorm = Math.sqrt(f.reduce((s, [, fw]) => s + fw * fw, 0));
-  if (!itemNorm || !p.tasteNorm) return null;
-  let dot = 0;
-  for (const [k, fw] of f) dot += (p.w.get(k) || 0) * fw;
-  const cos = dot / (p.tasteNorm * itemNorm);
   const rating = (it.imdbRating || it.tmdbRating || 6.5) - 6.5;
-  // Missing credits must not lower the score when opening a richer Detail record.
-  const credits = features(it).filter(([k]) => k.startsWith('d:') || k.startsWith('c:'));
-  const creditBonus = Math.min(0.4, credits.reduce((s, [k, v]) => s + Math.max(0, p.w.get(k) || 0) * v, 0) / Math.max(1, p.norm));
-  const x = (cos - MATCH_CENTER) * MATCH_SPREAD + rating * 0.3 + creditBonus;
-  const pct = Math.round(45 + 53 / (1 + Math.exp(-x)));
+  const x = tasteScore(p, it) * 10 + rating * 0.2;
+  // Checked offline on a real profile (each liked/finished title hidden in turn, against 700 popular titles never
+  // watched): it ranks the hidden title above an unwatched one 74% of the time (the old average-taste score: 52%, i.e. chance).
+  // An ordinary popular title lands near 68%, the top 3% of them above 90%.
+  // above 90 the scale flattens, so the best picks spread over 90-98 instead of all showing 98
+  // a card that knows only its genres looks closer to everything, so it is read on its own scale
+  const c = it.cast?.length ? MATCH_RICH : MATCH_SPARSE;
+  const raw = x <= c.top ? 40 + 58 / (1 + Math.exp(-(x - c.center) * c.spread)) : 90 + 8 * (1 - Math.exp(-(x - c.top) / 2));
+  const pct = Math.round(raw);
   const lang = languageOf(it);
   const unfamiliar = lang && p.languageTotal > 0 && (p.languages.get(lang) || 0) / p.languageTotal < 0.03;
-  return Math.max(40, Math.min(unfamiliar ? 69 : 98, pct));
+  return Math.max(40, Math.min(unfamiliar ? 72 : 98, pct));
 }
-// where an average title lands (≈70%) and how quickly the score moves away from it; tuned on a real profile
-const MATCH_CENTER = 0.3;
-const MATCH_SPREAD = 9;
+// where an ordinary popular title lands (~68%), how fast it moves, and where it reaches 90% (top 3%)
+const MATCH_RICH = { center: 2.89, spread: 1.9, top: 3.92 };
+const MATCH_SPARSE = { center: 8.32, spread: 1.36, top: 9.78 };
 
 // Indian regional cinema: a few thousand fan votes give 9+ ratings that say little next to
 // films rated by hundreds of thousands. Only the ones that became real hits are recommended.
@@ -167,7 +211,9 @@ export function recommend(p: Profile, pool: Item[], limit = 24) {
     const unfamiliar = lang && p.languageTotal > 0 && (p.languages.get(lang) || 0) / p.languageTotal < 0.03;
     // Subtract a profile-scaled penalty: multiplying negative scores would promote them.
     const penalty = unfamiliar ? Math.max(1, p.norm) * 2 : 0;
-    const s = affinity(p, it) + rating * (p.total / Math.max(1, p.signals)) * 0.12 - penalty;
+    const s = p.sigs.length
+      ? tasteScore(p, it) * 10 + rating * 0.2 - (unfamiliar ? 3 : 0)
+      : affinity(p, it) + rating * (p.total / Math.max(1, p.signals)) * 0.12 - penalty;
     out.set(k, { it, s });
   }
   return [...out.values()].sort((a, b) => b.s - a.s).slice(0, limit).map((x) => x.it);

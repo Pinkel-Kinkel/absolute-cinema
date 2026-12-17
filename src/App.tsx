@@ -58,6 +58,11 @@ export function App({ introActive = false }: { introActive?: boolean }) {
     const id = setTimeout(warmSearchIndex, 5000);
     return () => clearTimeout(id);
   }, [lang]);
+  // titles you reacted to but that came without genres are filled in quietly, so the match % learns from all of them
+  useEffect(() => {
+    const id = setTimeout(() => { void import('./lib/tasteFill').then((m) => m.fillTaste()).catch(() => {}); }, 15000);
+    return () => clearTimeout(id);
+  }, []);
   // the player's code is fetched quietly once the home screen is up, so opening a film stays instant
   useEffect(() => { const id = setTimeout(() => { void import('./pages/Player'); }, 6000); return () => clearTimeout(id); }, []);
   // old manual "watched" marks leave the diary; re-checked after the account sync has brought the cloud copy
