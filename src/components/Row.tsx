@@ -110,7 +110,7 @@ export function Row({ title, sub, load, deps = [], items: given }: { title: stri
     if (given) { setItems(given); return; }
     const el = ref.current;
     if (!el) return;
-    const io = new IntersectionObserver((e) => { if (e[0].isIntersecting) { setVisible(true); io.disconnect(); } }, { rootMargin: document.documentElement.classList.contains('tv') ? '400px 0px' : '600px 0px' });
+    const io = new IntersectionObserver((e) => { if (e[0].isIntersecting) { setVisible(true); io.disconnect(); } }, { rootMargin: document.documentElement.classList.contains('tv') ? '1000px 0px' : '600px 0px' });
     io.observe(el);
     return () => io.disconnect();
   }, [given]);

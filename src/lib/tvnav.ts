@@ -287,7 +287,13 @@ function pickVertical(dir: 'up' | 'down', a: DOMRect, ca: { x: number; y: number
   const gapOf = (b: DOMRect) => (dir === 'down' ? b.top - a.bottom : a.top - b.bottom);
   // only items fully past this one (an item beside it, e.g. the side rail, is not the next row)
   const inRail = !!document.activeElement?.closest('.tv-rail');
-  const ahead = all.filter(({ el, r: b }) => !!el.closest('.tv-rail') === inRail && (dir === 'down' ? b.top >= a.bottom - 8 : b.bottom <= a.top + 8));
+  let ahead = all.filter(({ el, r: b }) => !!el.closest('.tv-rail') === inRail && (dir === 'down' ? b.top >= a.bottom - 8 : b.bottom <= a.top + 8));
+  // on TV the banner stays put at the top while the rows scroll under it, so its buttons are always 'just above':
+  // going up from a row, the row above comes first (even scrolled out of view) and the banner only after the first row
+  if (dir === 'up' && !document.activeElement?.closest('.hero')) {
+    const rows = ahead.filter(({ el }) => !el.closest('.hero'));
+    if (rows.length) ahead = rows;
+  }
   if (!ahead.length) return null;
   const nearest = Math.min(...ahead.map(({ r }) => Math.max(0, gapOf(r))));
   // the next line: everything starting within a short distance of the nearest item
@@ -507,6 +513,12 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope?: ParentN
   const allowRail = !scope && !activeOverlay;
   const best = dir === 'up' || dir === 'down' ? pickVertical(dir, a, ca, all) : pickHorizontal(dir, a, all, allowRail);
   if (dir === 'left' || dir === 'right') stickyX = null;
+  if (!best && dir === 'down' && !scope && !activeOverlay) {
+    // the next row is still loading (a grey placeholder can't take focus): bring it on screen so it loads,
+    // rather than swallowing the press; the next Down lands on it
+    const pending = [...document.querySelectorAll<HTMLElement>('.row')].find((row) => row.getBoundingClientRect().top > a.bottom - 4 && !row.querySelector(FOCUSABLE));
+    if (pending) { pending.scrollIntoView({ block: 'center', behavior: 'auto' }); return true; }
+  }
   if (!best) return false;
   focusItem(best);
   // instant scrolling: smooth scrolling on a TV piles up frames and feels laggy
