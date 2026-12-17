@@ -9,7 +9,7 @@ import { toast } from './ui';
 import { getMeta } from '../api/meta';
 import { selectDisplayLogo } from '../api/tmdb';
 import { useLocalDescription } from '../api/translate';
-import { releaseLabel } from '../lib/release';
+import { lockedPlayText } from '../lib/release';
 import { formatRuntime, genreLabel, useLang, useT } from '../i18n';
 import { toggleMyList, useStore } from '../store';
 import { useNameInLang, useProfile } from './Cards';
@@ -208,7 +208,7 @@ export function Hero({
             genres: m.genres,
             description: m.description,
             runtime: m.runtime || '',
-            release: slide.type === 'movie' ? releaseLabel(m.releaseDate, lang) : null,
+            release: slide.type === 'movie' ? lockedPlayText(m.releaseDate || m.released, lang, new Date(), m.digitalDate) : null,
           },
         }));
       }).catch(() => {
@@ -366,7 +366,7 @@ export function Hero({
                     title={curMeta.release}
                     onClick={(e) => e.stopPropagation()}
                   >
-                    {t('notOutYet')} · {curMeta.release}
+                    {curMeta.release}
                   </button>
                 ) : (
                   <button
@@ -454,7 +454,7 @@ export function Hero({
       {shownDesc ? <p className="hero-desc" dir="auto">{shownDesc}</p> : null}
       <div className="hero-actions">
         {curMeta?.release ? (
-          <button className="btn btn-primary" disabled title={curMeta.release}>{lang === 'he' ? 'עוד לא יצא' : 'Not out yet'} · {curMeta.release}</button>
+          <button className="btn btn-primary" disabled title={curMeta.release}>{curMeta.release}</button>
         ) : (
           <button className="btn btn-primary" onClick={() => navigate(titleHref(it.type, it.id) + '?play=1')}><IconPlay />{t('play')}</button>
         )}

@@ -9,7 +9,7 @@ import { getJson } from '../api/http';
 import { cleanCjkText, hasCjk, isHebrewPosterUrl, resolveDetailTitles, sanitizePeopleNames, selectDisplayLogo } from '../api/tmdb';
 import { markManyWatched, markWatched, rate, rememberItem, setSeriesAudio, toggleMyList, useStore } from '../store';
 import { formatRuntime, genreLabel, useLang, useT, type TKey } from '../i18n';
-import { releaseLabel } from '../lib/release';
+import { inCinemaLabel, lockedPlayText, noDigitalYet, releaseLabel } from '../lib/release';
 import { useLocalDescription } from '../api/translate';
 import type { Episode, HistoryEntry, Item, Kind, Lang, Meta, Ratings, StreamInfo } from '../types';
 import { navigate, titleHref, watchHref } from '../router';
@@ -295,8 +295,10 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   }, [meta, spin, activeSeason, specialsSplit.realSpecials, history, spinHistory, type, id, lang, t]);
 
   useEffect(() => {
+    // a film that is not out or only in cinemas has no real copy: stay on the title page
+    if (type === 'movie' && meta && lockedPlayText(meta.releaseDate || meta.released, lang, new Date(), meta.digitalDate)) return;
     if (autoplay && target) navigate(watchHref(type, target.showId, target.videoId), true);
-  }, [autoplay, target, type]);
+  }, [autoplay, target, type, meta, lang]);
 
   const seasonArt = useSeasonArt(spin || meta, activeSeason);
   const seasonTrailers = useSeasonTrailers(meta, activeSeason);
@@ -393,6 +395,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
       videoId: movieVideoId,
       title: meta.name || '',
       releaseDate: meta.releaseDate || meta.released,
+      digitalDate: meta.digitalDate,
       originalLang: meta.originalLanguage,
       anime: meta.anime,
       imdbId: meta.imdbId || (/^tt\d+$/.test(id) ? id : undefined),
@@ -408,6 +411,9 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   if (err) return <div className="page-pad center"><p className="muted">{t('error')}</p><button className="btn btn-glass" onClick={() => location.reload()}>{t('retry')}</button></div>;
   if (!meta) return <DetailSkeleton isPhone={isPhone} />;
   const upcoming = type === 'movie' ? releaseLabel(meta.releaseDate, lang) : null;
+  // opened in cinemas under three weeks ago: any copy is fake, so the play button is locked too
+  const inCinema = type === 'movie' && !upcoming ? inCinemaLabel(meta.releaseDate || meta.released, lang, new Date(), meta.digitalDate) : null;
+  const locked = !!(upcoming || inCinema);
 
   const cur = spin || meta;
   const sInfo = !spin && activeSeason != null ? seasonInfo?.[activeSeason] : undefined;
@@ -484,8 +490,10 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   };
 
   const activeRatings = spin ? spinRatings : ratings;
-  const cachedGate = target ? readQualityGate(type, target.videoId) : null;
-  const gateBlocked = !!(target && ((type === 'movie' && tooEarlyForDigital(meta.releaseDate || meta.released)) || (cachedGate ? cachedGate.blocked : (probedGate?.videoId === target.videoId && probedGate.blocked))));
+  // a streaming film already out digitally: an older 'too early' block saved for it no longer applies
+  const digitalOut = type === 'movie' && !!meta.digitalDate && meta.digitalDate <= new Date().toISOString().slice(0, 10);
+  const cachedGate = target && !digitalOut ? readQualityGate(type, target.videoId) : null;
+  const gateBlocked = !!(target && ((type === 'movie' && tooEarlyForDigital(meta.releaseDate || meta.released, new Date(), meta.digitalDate)) || (cachedGate ? cachedGate.blocked : (probedGate?.videoId === target.videoId && probedGate.blocked))));
   const seasonCount = cur.seasons?.filter((x) => x > 0).length || 0;
   const hasEpisodesSection = type === 'series' && (visibleSeasons.length > 0 || (fr?.related?.length ?? 0) > 0 || extraSpinoffs.length > 0);
   const hasSimilarSection = !!(meta.similar && meta.similar.length > 0);
@@ -693,10 +701,10 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
           {genreLine ? <div className="dp-genres">{genreLine}</div> : null}
 
           <div className="dp-play-wrap">
-            {upcoming ? (
-              <button className="btn btn-primary dp-play" disabled title={upcoming}>
-                <span>{t('notOutYet')}</span>
-                <span className="detail-play-sub">{upcoming}</span>
+            {locked ? (
+              <button className="btn btn-primary dp-play" disabled title={upcoming || noDigitalYet(lang)}>
+                <span>{upcoming ? t('notOutYet') : inCinema}</span>
+                <span className="detail-play-sub">{upcoming || noDigitalYet(lang)}</span>
               </button>
             ) : (
               <button
@@ -709,7 +717,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 {target?.sub ? <span className="detail-play-sub">{target.sub}</span> : null}
               </button>
             )}
-            {!upcoming && resumeProgress ? (
+            {!locked && resumeProgress ? (
               <div className="dp-progress">
                 <div className="dp-progress-track" role="progressbar" aria-valuenow={Math.round(resumeProgress.ratio * 100)} aria-valuemin={0} aria-valuemax={100}>
                   <span style={{ width: `${resumeProgress.ratio * 100}%` }} />
@@ -753,7 +761,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 </button>
               ) : null}
 
-              {type === 'series' || upcoming || gateBlocked ? <button type="button" className={`dp-action${inList ? ' on' : ''}`} aria-pressed={inList} onClick={() => {
+              {type === 'series' || locked || gateBlocked ? <button type="button" className={`dp-action${inList ? ' on' : ''}`} aria-pressed={inList} onClick={() => {
                 if (!inList) toggleMyList(meta);
                 toast(t('reminderSaved'));
                 void requestSystemNotificationPermission().catch(() => {});
@@ -768,7 +776,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   <span className="dp-action-label">{t('trailer')}</span>
                 </button>
               ) : null}
-              {type === 'movie' && <DownloadButton action disabled={!!upcoming || gateBlocked} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
+              {type === 'movie' && <DownloadButton action disabled={locked || gateBlocked} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
             </div>
 
             <AnimatePresence>
@@ -1007,11 +1015,11 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
             <div className="chips">{(meta.genres || []).slice(0, 5).map((g) => <span className="chip" key={g}>{genreLabel(g, lang)}</span>)}</div>
             {description ? <LocalDesc text={description} /> : null}
             <div className="detail-actions">
-              {type === 'movie' && !isTv && <DownloadButton disabled={!!upcoming || gateBlocked} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
-              {upcoming ? (
-                // not released yet: no torrents exist, so say when it comes out instead of a play button that finds nothing
-                <button type="button" className="btn btn-primary" disabled title={upcoming}>
-                  {lang === 'he' ? 'עוד לא יצא' : 'Not out yet'}<span className="detail-play-sub">{upcoming}</span>
+              {type === 'movie' && !isTv && <DownloadButton disabled={locked || gateBlocked} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
+              {locked ? (
+                // not released yet (or only in cinemas): no real copy exists, so say so instead of a play button
+                <button type="button" className="btn btn-primary" disabled title={upcoming || noDigitalYet(lang)}>
+                  {upcoming ? (lang === 'he' ? 'עוד לא יצא' : 'Not out yet') : inCinema}<span className="detail-play-sub">{upcoming || noDigitalYet(lang)}</span>
                 </button>
               ) : (
                 <button type="button" className={`btn btn-primary ${gateBlocked ? 'quality-gate-muted' : ''}`} disabled={!target} onClick={() => target && navigate(watchHref(type, target.showId, target.videoId))}>

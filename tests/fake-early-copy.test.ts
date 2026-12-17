@@ -18,3 +18,17 @@ test('this early, even a 1080p WEB-DL is held back as not real yet', () => {
   const later = qualityGateDecision([fake], 'Dune: Part Three', [fake], new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10));
   assert.equal(later.blocked, false);
 });
+
+test('a streaming film (out digitally on day one) is not held back', () => {
+  assert.equal(tooEarlyForDigital('2026-12-11', now), true);
+  assert.equal(tooEarlyForDigital('2026-12-11', now, '2026-12-11'), false);
+  assert.equal(tooEarlyForDigital('2026-12-11', now, '2027-01-20'), true); // digital date still ahead
+});
+
+test('locked play button text', async () => {
+  const { lockedPlayText } = await import('../src/lib/release.ts');
+  assert.match(lockedPlayText('2026-12-16', 'he', now) || '', /בקולנוע/);
+  assert.match(lockedPlayText('2027-01-10', 'en', now) || '', /Not out yet/);
+  assert.equal(lockedPlayText('2026-10-01', 'en', now), null);
+  assert.equal(lockedPlayText('2026-12-11', 'en', now, '2026-12-11'), null);
+});

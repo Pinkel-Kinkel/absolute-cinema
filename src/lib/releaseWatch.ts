@@ -1374,6 +1374,7 @@ export function probeMovieQualityGate(
     videoId: string;
     title: string;
     releaseDate?: string;
+    digitalDate?: string;
     originalLang?: string;
     anime?: boolean;
     imdbId?: string;
@@ -1404,7 +1405,7 @@ export function probeMovieQualityGate(
         anime: opts.anime,
         tv: opts.tv,
       });
-      const decision = qualityGateDecision(ranked, opts.title, streams, opts.releaseDate);
+      const decision = qualityGateDecision(ranked, opts.title, streams, opts.releaseDate, opts.digitalDate);
       writeFn('movie', opts.videoId, decision);
       return decision;
     } catch {

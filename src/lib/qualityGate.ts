@@ -46,7 +46,9 @@ export const EARLIEST_DIGITAL_DAYS = 21;
  * A film that opened in cinemas less than three weeks ago (or hasn't opened) has no real digital copy:
  * a '1080p WEB-DL' of it is a fake (another film, a still image for two hours) or a relabelled cinema recording.
  */
-export function tooEarlyForDigital(releaseDate?: string, now = new Date()): boolean {
+export function tooEarlyForDigital(releaseDate?: string, now = new Date(), digitalDate?: string): boolean {
+  // already released digitally (a streaming film): real copies exist
+  if (digitalDate && /^\d{4}-\d{2}-\d{2}/.test(digitalDate) && Date.parse(digitalDate.slice(0, 10) + 'T00:00:00Z') <= now.getTime()) return false;
   if (!releaseDate || !/^\d{4}-\d{2}-\d{2}/.test(releaseDate)) return false;
   const rel = Date.parse(releaseDate.slice(0, 10) + 'T00:00:00Z');
   if (!Number.isFinite(rel)) return false;
@@ -54,10 +56,10 @@ export function tooEarlyForDigital(releaseDate?: string, now = new Date()): bool
 }
 
 /** Input is ranked: preserve that order when choosing the least-bad copy. */
-export function qualityGateDecision<T extends Source>(sources: T[], title = '', siblings: Source[] = sources, releaseDate?: string) {
-  if (sources.length && tooEarlyForDigital(releaseDate)) {
+export function qualityGateDecision<T extends Source>(sources: T[], title = '', siblings: Source[] = sources, releaseDate?: string, digitalDate?: string) {
+  if (sources.length && tooEarlyForDigital(releaseDate, new Date(), digitalDate)) {
     // every copy is suspect this early: the gate shows 'still looking for a real copy'
-    return { blocked: true, selected: sources[0], reason: (qualityGateReason(sources[0], title, siblings) || 'cam') as QualityGateReason };
+    return { blocked: true, selected: sources[0], reason: (qualityGateReason(sources[0], title, siblings) || 'cam') as QualityGateReason, early: true };
   }
   const proper = sources.find((s) => !qualityGateReason(s, title, siblings));
   const selected = proper || sources[0];
@@ -69,7 +71,9 @@ const PREFIX = 'ac-quality-gate:';
 const TTL = 24 * 60 * 60 * 1000;
 /** Minimum interval between automatic Detail page background stream probes for the same title. */
 export const QUALITY_GATE_PROBE_TTL = 6 * 60 * 60 * 1000;
-export function cacheQualityGate(type: string, videoId: string, decision: Pick<QualityGateCache, 'blocked' | 'reason'>) {
+export function cacheQualityGate(type: string, videoId: string, decision: Pick<QualityGateCache, 'blocked' | 'reason'> & { early?: boolean }) {
+  // a block that comes only from the release date is worked out again each time: once a digital copy is out it must lift
+  if (decision.early) return;
   try { localStorage.setItem(PREFIX + type + ':' + videoId, JSON.stringify({ blocked: decision.blocked, reason: decision.reason, checkedAt: Date.now() })); } catch { /* storage unavailable */ }
 }
 export function readQualityGate(type: string, videoId: string): QualityGateCache | null {

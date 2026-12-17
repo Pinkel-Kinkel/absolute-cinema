@@ -818,7 +818,14 @@ export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: numb
       )
     : undefined;
   let certification: string | undefined;
+  let digitalDate: string | undefined;
   if (type === 'movie') {
+    // a streaming film (Netflix...) is out digitally from day one: its earliest digital release date
+    const today = new Date().toISOString().slice(0, 10);
+    for (const c of d.release_dates?.results || []) for (const x of c.release_dates || []) {
+      const day = String(x.release_date || '').slice(0, 10);
+      if (x.type === 4 && day && day <= today && (!digitalDate || day < digitalDate)) digitalDate = day;
+    }
     const us = (d.release_dates?.results || []).find((r: any) => r.iso_3166_1 === 'US');
     certification = us?.release_dates?.find((x: any) => x.certification)?.certification;
   } else {
@@ -856,6 +863,7 @@ export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: numb
     tagline,
     certification,
     releaseDate: (type === 'movie' ? d.release_date : d.first_air_date) || undefined,
+    digitalDate,
     originalLanguage: d.original_language,
     similar: (d.recommendations?.results || []).filter((r: any) => r.poster_path).slice(0, 20)
       .map((r: any) => fromTmdb(r, r.media_type === 'tv' ? 'series' : type)),

@@ -9,6 +9,7 @@ import { toggleMyList, useStore } from '../store';
 import { Img } from './ui';
 import { IconCheck, IconInfo, IconMute, IconPlay, IconPlus } from './Icons';
 import { backgroundTrailerUrl, useBackgroundTrailer } from '../lib/ytPlayer';
+import { lockedPlayText } from '../lib/release';
 import './preview.css';
 
 const HOVER_DELAY_MS = 900;
@@ -171,6 +172,8 @@ interface PreviewMeta {
   genres?: string[];
   year?: string;
   seasons?: number[];
+  releaseDate?: string;
+  digitalDate?: string;
 }
 
 const previewMetaCache = new Map<string, PreviewMeta>();
@@ -215,6 +218,8 @@ function fetchPreviewMeta(type: Kind, id: string, lang: Lang): Promise<PreviewMe
         genres: m.genres,
         year: m.year,
         seasons: m.seasons,
+        releaseDate: m.releaseDate || m.released,
+        digitalDate: m.digitalDate,
       };
       previewMetaCache.set(key, res);
       previewMetaInFlight.delete(key);
@@ -446,6 +451,7 @@ function HoverPreviewCard({
   const usingPoster = !meta?.background && !item.background && !!poster;
   const year = meta?.year || item.year;
   const runtime = meta?.runtime ? formatRuntime(meta.runtime, lang) : '';
+  const lockedPlay = item.type === 'movie' ? lockedPlayText(meta?.releaseDate || item.released, lang, new Date(), meta?.digitalDate) : null;
   const seasonCount = item.type === 'series' ? (meta?.seasons || []).filter((n) => n > 0).length : 0;
   const durationLabel = runtime || (seasonCount > 0 ? `${seasonCount} ${seasonCount === 1 ? t('season') : t('seasons')}` : '');
   const genres = (meta?.genres?.length ? meta.genres : item.genres || []).slice(0, 3);
@@ -546,10 +552,17 @@ function HoverPreviewCard({
         ) : null}
 
         <div className="hp-actions">
-          <button type="button" className="hp-btn hp-btn-play" onClick={openPlay}>
-            <IconPlay />
-            <span>{t('play')}</span>
-          </button>
+          {lockedPlay ? (
+            // not out, or only in cinemas: no real copy to play
+            <button type="button" className="hp-btn hp-btn-play hp-btn-locked" disabled title={lockedPlay}>
+              <span>{lockedPlay}</span>
+            </button>
+          ) : (
+            <button type="button" className="hp-btn hp-btn-play" onClick={openPlay}>
+              <IconPlay />
+              <span>{t('play')}</span>
+            </button>
+          )}
           <button
             type="button"
             className={`hp-btn hp-btn-ghost hp-btn-list${inList ? ' on' : ''}`}

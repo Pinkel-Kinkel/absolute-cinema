@@ -398,3 +398,11 @@
     display: none;
   }
 }
+
+.hp-btn-locked,
+.hp-btn-locked:hover {
+  opacity: .72;
+  cursor: default;
+  font-size: 12px;
+  white-space: nowrap;
+}

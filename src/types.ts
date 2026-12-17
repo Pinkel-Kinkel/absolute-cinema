@@ -59,6 +59,7 @@ export interface Meta extends Item {
   seasonMetas?: Record<number, SeasonMeta>;
   originalLanguage?: string;
   releaseDate?: string; // first release, YYYY-MM-DD; in the future for a film not out yet
+  digitalDate?: string; // earliest digital/streaming release (TMDB type 4) on or before today, e.g. a Netflix film
   similar?: Item[];
   tagline?: string;
   castFull?: CastMember[];

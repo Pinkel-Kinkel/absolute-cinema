@@ -982,7 +982,8 @@ async function newBigFilms(genre: string): Promise<Item[]> {
     with_genres: genre ? genreToTmdb('movie', genre) : undefined, sort_by: 'popularity.desc',
     'primary_release_date.gte': day(-45), 'primary_release_date.lte': day(21),
   }).catch(() => null);
-  const res = ((j?.results || []) as any[]).filter((r) => r.poster_path);
+  // world-wide releases only: TMDB popularity is inflated by local hits (Indian, Turkish...), which the user never wants here
+  const res = ((j?.results || []) as any[]).filter((r) => r.poster_path && r.original_language === 'en');
   // only real crowd-pullers: well above the median of the coming/new films
   const pops = res.map((r) => Number(r.popularity) || 0).sort((a, b) => a - b);
   const bar = Math.max(40, (pops[pops.length >> 1] || 0) * 2.5);
