@@ -92,7 +92,17 @@ export const DEFAULT_BATCH_SIZE = 40;
 export const DEFAULT_CONTEXT_SIZE = 4;
 export const DEFAULT_CONCURRENCY = 2;
 export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-export const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
+// gemini-2.x were retired (404): every translation silently fell back to free Google Translate.
+// 3.8 Flash with low thinking (~4 s a call) translates; 3.5 Flash-Lite is the quick backup.
+export const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'] as const;
+
+/** Thinking settings per model: unlimited thinking makes 3.8 Flash take ~45 s; 'minimal' is refused by it. */
+export function geminiThinking(model: string): Record<string, unknown> | undefined {
+  if (/lite/.test(model)) return { thinkingLevel: 'minimal' };
+  if (/^gemini-3/.test(model)) return { thinkingLevel: 'low' };
+  if (model.includes('2.5')) return { thinkingBudget: 0 };
+  return undefined;
+}
 
 // ---------- language helpers ----------
 
@@ -199,6 +209,26 @@ export function buildTranslationCacheKey(input: CacheKeyInput): string {
 const LETTER_RE = /\p{L}/u;
 const OUTER_TAG_RE = /^<([ibu])>([\s\S]*)<\/\1>$/i;
 const DIALOGUE_LINE_RE = /^\s*[-–—]\s*\S/;
+
+/**
+ * Hearing-impaired captions ("[NARRATOR] And then…", "[snickering]", "(EREN) Run!") are the English file's
+ * notes, not dialogue: Hebrew subtitles never carry them, and the translator kept them only some of the time.
+ * Speaker labels and bracketed sounds go; a line that was only a sound becomes empty (nothing shown).
+ */
+export function stripHearingTags(text: string): string {
+  if (!text) return text;
+  return text
+    .split('\n')
+    .map((line) => line
+      .replace(/\[[^\]\n]{1,40}\]\s*/g, '')
+      .replace(/^(\s*(?:<[ibu]>)?\s*-?\s*)\(([A-Z][A-Z .'-]{1,30})\)\s*/, '$1')
+      .replace(/^(\s*(?:<[ibu]>)?\s*-?\s*)[A-Z][A-Z .'-]{2,24}:\s+/, '$1')
+      .replace(/^\s*\((?:[^)\n]{1,40})\)\s*$/, '')
+      .replace(/\s{2,}/g, ' ')
+      .trimEnd())
+    .filter((line) => line.replace(/<\/?[ibu]>|[-\s]/gi, '') !== '' || false)
+    .join('\n');
+}
 
 export function hasTranslatableText(text: string): boolean {
   const stripped = text.replace(/<\/?[ibu]>/gi, '').trim();
@@ -521,9 +551,8 @@ export function buildGeminiRequestBody(opts: {
     temperature: 0.2,
     responseMimeType: 'application/json',
   };
-  if (model.includes('2.5')) {
-    generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  }
+  const thinking = geminiThinking(model);
+  if (thinking) generationConfig.thinkingConfig = thinking;
 
   return {
     systemInstruction: { parts: [{ text: systemText }] },
@@ -817,7 +846,7 @@ export async function runAutoTranslate(
     const texts: string[] = [];
     for (let i = b.start; i < b.end; i++) {
       indices.push(i);
-      texts.push(cues[i].t);
+      texts.push(stripHearingTags(cues[i].t));
     }
 
     // Prefer already-translated prevContext lines (keeps names & Hebrew gender consistent)

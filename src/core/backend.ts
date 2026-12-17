@@ -1221,7 +1221,7 @@ export function createBackend(ctx: Ctx) {
   // ---------- automatic subtitle translation (cache + Gemini / Google Translate) ----------
   const SUB_TR_KEY_RE = /^[a-zA-Z0-9_.:-]{4,120}$/;
   const SUB_TR_MAX_TRACKS = 80;
-  const SUB_TR_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  const SUB_TR_GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite']; // gemini-2.x retired (404)
   const SUB_TR_LANG_MAP: Record<string, string> = {
     he: 'iw', heb: 'iw', iw: 'iw', en: 'en', eng: 'en', ja: 'ja', jpn: 'ja',
     es: 'es', spa: 'es', fr: 'fr', fre: 'fr', fra: 'fr', de: 'de', ger: 'de', deu: 'de',
@@ -1374,7 +1374,7 @@ export function createBackend(ctx: Ctx) {
     let lastStatus = 502;
     for (const model of SUB_TR_GEMINI_MODELS) {
       const generationConfig: Record<string, unknown> = { temperature: 0.2, responseMimeType: 'application/json' };
-      if (model.includes('2.5')) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      generationConfig.thinkingConfig = /lite/.test(model) ? { thinkingLevel: 'minimal' } : { thinkingLevel: 'low' };
       const body = JSON.stringify({
         systemInstruction: { parts: [{ text: systemText }] },
         contents: [{ role: 'user', parts: [{ text: JSON.stringify(userPayload) }] }],
