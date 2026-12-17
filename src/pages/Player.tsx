@@ -1677,7 +1677,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       setTorrentOnly(r.streams.filter((s) => !s.url).length);
       const ranked = preferGood(demoteBad(rankStreams(r.streams.filter((s) => s.url), rankOpts(hasFfmpeg)), badStreams(id)), id);
       gateSiblings.current = r.streams;
-      const gate = qualityGateDecision(ranked, meta.name, r.streams);
+      const gate = qualityGateDecision(ranked, meta.name, r.streams, type === 'movie' ? meta.releaseDate : undefined);
       cacheQualityGate(type, videoId, gate);
       setStreams(ranked);
       const playable = gate.blocked ? ranked : ranked.filter((s) => !qualityGateReason(s, meta.name, r.streams));

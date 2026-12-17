@@ -39,8 +39,26 @@ export function qualityGateReason(s: Source, title = '', siblings: Source[] = []
   return null;
 }
 
+/** Days after the cinema release before a real digital copy (WEB-DL / Blu-ray) can exist. */
+export const EARLIEST_DIGITAL_DAYS = 21;
+
+/**
+ * A film that opened in cinemas less than three weeks ago (or hasn't opened) has no real digital copy:
+ * a '1080p WEB-DL' of it is a fake (another film, a still image for two hours) or a relabelled cinema recording.
+ */
+export function tooEarlyForDigital(releaseDate?: string, now = new Date()): boolean {
+  if (!releaseDate || !/^\d{4}-\d{2}-\d{2}/.test(releaseDate)) return false;
+  const rel = Date.parse(releaseDate.slice(0, 10) + 'T00:00:00Z');
+  if (!Number.isFinite(rel)) return false;
+  return now.getTime() - rel < EARLIEST_DIGITAL_DAYS * 864e5;
+}
+
 /** Input is ranked: preserve that order when choosing the least-bad copy. */
-export function qualityGateDecision<T extends Source>(sources: T[], title = '', siblings: Source[] = sources) {
+export function qualityGateDecision<T extends Source>(sources: T[], title = '', siblings: Source[] = sources, releaseDate?: string) {
+  if (sources.length && tooEarlyForDigital(releaseDate)) {
+    // every copy is suspect this early: the gate shows 'still looking for a real copy'
+    return { blocked: true, selected: sources[0], reason: (qualityGateReason(sources[0], title, siblings) || 'cam') as QualityGateReason };
+  }
   const proper = sources.find((s) => !qualityGateReason(s, title, siblings));
   const selected = proper || sources[0];
   return { blocked: !!selected && !proper, selected, reason: selected ? qualityGateReason(selected, title, siblings) : null };

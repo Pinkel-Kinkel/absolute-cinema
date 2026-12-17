@@ -1,5 +1,5 @@
 import { DownloadButton } from './Downloads';
-import { readQualityGate } from '../lib/qualityGate';
+import { readQualityGate, tooEarlyForDigital } from '../lib/qualityGate';
 import '../components/qualityGate.css';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -485,7 +485,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
 
   const activeRatings = spin ? spinRatings : ratings;
   const cachedGate = target ? readQualityGate(type, target.videoId) : null;
-  const gateBlocked = !!(target && (cachedGate ? cachedGate.blocked : (probedGate?.videoId === target.videoId && probedGate.blocked)));
+  const gateBlocked = !!(target && ((type === 'movie' && tooEarlyForDigital(meta.releaseDate || meta.released)) || (cachedGate ? cachedGate.blocked : (probedGate?.videoId === target.videoId && probedGate.blocked))));
   const seasonCount = cur.seasons?.filter((x) => x > 0).length || 0;
   const hasEpisodesSection = type === 'series' && (visibleSeasons.length > 0 || (fr?.related?.length ?? 0) > 0 || extraSpinoffs.length > 0);
   const hasSimilarSection = !!(meta.similar && meta.similar.length > 0);

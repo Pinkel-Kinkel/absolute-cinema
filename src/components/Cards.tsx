@@ -13,7 +13,7 @@ import { usePoster } from '../api/heposters';
 import { useSeasonArt } from '../api/seasonArt';
 import { getState, useStore } from '../store';
 import { buildProfile, matchPercent } from '../lib/recommend';
-import { readQualityGate } from '../lib/qualityGate';
+import { EARLIEST_DIGITAL_DAYS, readQualityGate } from '../lib/qualityGate';
 import { useLang, useT } from '../i18n';
 import { getJson } from '../api/http';
 import { cleanCjkText, hasCjk, isTmdbImageUrl, peekHebrewCard, tmdbFindImdb, tmdbHebrewCard, tmdbLocalize, type TmdbHeCard } from '../api/tmdb';
@@ -339,6 +339,7 @@ function noStreamYet(item: Item): 'cardNotOut' | 'cardInCinema' | null {
   if (item.released > today) return 'cardNotOut';
   const days = (Date.parse(today) - Date.parse(item.released)) / 864e5;
   if (days > 40) return null;
+  if (days < EARLIEST_DIGITAL_DAYS) return 'cardInCinema'; // any 'copy' this early is fake or a recording
   const gate = readQualityGate('movie', item.imdbId || item.id);
   if (gate && !gate.blocked) return null;
   return 'cardInCinema';

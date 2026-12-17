@@ -18,6 +18,7 @@ import {
   qualityGateDecision,
   qualityGateReason,
   readQualityGate,
+  tooEarlyForDigital,
   type QualityGateCache,
 } from './qualityGate.ts';
 import {
@@ -805,8 +806,14 @@ export async function runReleaseCheckSweep(
       }
 
       const videoId = imdbId || item.id;
+      // an 'out now' alert sent before the rule existed (a fake copy days after the cinema release) is taken back
+      if (tooEarlyForDigital(releaseDate, new Date(nowMs)) && nextAlerts[movieAlertId(item.id)]) {
+        delete nextAlerts[movieAlertId(item.id)];
+        changed = true;
+      }
       const streams = await deps.fetchStreams('movie', videoId, { originalLang, anime, imdbId }).catch(() => [] as StreamInfo[]);
-      const reliable = pickReliableCopy(streams, { type: 'movie', title: displayTitle, anime });
+      // a 'copy' within three weeks of the cinema release is fake or a relabelled recording: never 'out now'
+      const reliable = tooEarlyForDigital(releaseDate, new Date(nowMs)) ? null : pickReliableCopy(streams, { type: 'movie', title: displayTitle, anime });
 
       const updatedWatch: WatchedReleaseEntry = {
         ...watch,
@@ -1397,7 +1404,7 @@ export function probeMovieQualityGate(
         anime: opts.anime,
         tv: opts.tv,
       });
-      const decision = qualityGateDecision(ranked, opts.title, streams);
+      const decision = qualityGateDecision(ranked, opts.title, streams, opts.releaseDate);
       writeFn('movie', opts.videoId, decision);
       return decision;
     } catch {

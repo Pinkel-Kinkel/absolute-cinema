@@ -130,7 +130,7 @@ test('probeMovieQualityGate detects CAM-only copies, clears on proper copies, an
   const webStream = parseStream({ name: 'Torrentio 1080p', title: 'Movie.2026.1080p.WEB-DL.mkv', url: 'https://x/web.mp4' }, 'Torrentio', 'en', false);
 
   const camRes = await probeMovieQualityGate(
-    { videoId: 'tt100', title: 'Movie', releaseDate: '2026-12-01' },
+    { videoId: 'tt100', title: 'Movie', releaseDate: '2026-10-01' },
     { fetchStreams: async () => [camStream], writeGate },
   );
   assert.equal(camRes?.blocked, true);
@@ -138,14 +138,14 @@ test('probeMovieQualityGate detects CAM-only copies, clears on proper copies, an
   assert.deepEqual(writes[0], { type: 'movie', videoId: 'tt100', blocked: true, reason: 'cam' });
 
   const webRes = await probeMovieQualityGate(
-    { videoId: 'tt100', title: 'Movie', releaseDate: '2026-12-01' },
+    { videoId: 'tt100', title: 'Movie', releaseDate: '2026-10-01' },
     { fetchStreams: async () => [camStream, webStream], writeGate },
   );
   assert.equal(webRes?.blocked, false);
   assert.deepEqual(writes[1], { type: 'movie', videoId: 'tt100', blocked: false, reason: null });
 
   const errRes = await probeMovieQualityGate(
-    { videoId: 'tt101', title: 'Movie', releaseDate: '2026-12-01' },
+    { videoId: 'tt101', title: 'Movie', releaseDate: '2026-10-01' },
     { fetchStreams: async () => { throw new Error('offline'); }, writeGate },
   );
   assert.equal(errRes, null);

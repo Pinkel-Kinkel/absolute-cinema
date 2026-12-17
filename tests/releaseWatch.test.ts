@@ -228,7 +228,7 @@ test('movie sweep waits through CAM-only period, fires Hebrew alert once WEB-DL 
     type: 'movie',
     name: 'הסרט החדש',
     poster: 'https://img.example/poster.jpg',
-    released: '2026-11-28',
+    released: '2026-11-10',
     year: '2026',
   };
 
