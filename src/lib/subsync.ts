@@ -3,7 +3,11 @@
 // Finds a shift (seconds) and a speed ratio (for 23.976 / 24 / 25 fps releases).
 import type { Cue } from '../types';
 
-export interface Alignment { offset: number; ratio: number; matched: number; confidence: number }
+export interface Alignment {
+  offset: number; ratio: number; matched: number; confidence: number;
+  /** when the timing jumps part-way (an opening or a scene cut in one release): from target time `from` on, use `offset` */
+  segments?: { from: number; offset: number }[];
+}
 
 const RATIOS = [1, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24, 25 / 24, 24 / 25];
 
@@ -76,7 +80,105 @@ export function align(target: Cue[], reference: Cue[]): Alignment | null {
     const confidence = matched / tgt.length;
     if (!best || matched > best.matched) best = { offset: Math.round(offset * 100) / 100, ratio, matched, confidence };
   }
+  if (best && best.confidence < 0.97) {
+    const segments = findSegments(target.map((c) => c.s).sort((a, b) => a - b), ref, best);
+    if (segments) {
+      const tgtAll = sample(target.map((c) => c.s), 600);
+      const hits = tgtAll.filter((t0) => {
+        const t = t0 * best!.ratio + offsetAt(segments, t0);
+        return Math.abs(nearest(ref, t) - t) < 0.35;
+      }).length;
+      if (hits >= best.matched + Math.max(10, tgtAll.length * 0.05)) best = { ...best, segments, matched: hits, confidence: hits / tgtAll.length };
+    }
+  }
   return best;
+}
+
+const WINDOW = 120; // seconds of target per local check
+
+function localShift(starts: number[], ref: number[], ratio: number, around: number) {
+  const votes = new Map<number, number>();
+  for (const t0 of starts) {
+    const t = t0 * ratio + around;
+    for (let i = lowerBound(ref, t - 30); i < ref.length && ref[i] - t <= 30; i++) {
+      const bin = Math.round((ref[i] - t) * 10);
+      votes.set(bin, (votes.get(bin) || 0) + 1);
+    }
+  }
+  let bestBin = 0, bestVotes = -1;
+  for (const [bin, v] of votes) {
+    const v3 = v + (votes.get(bin - 1) || 0) + (votes.get(bin + 1) || 0);
+    if (v3 > bestVotes || (v3 === bestVotes && Math.abs(bin) < Math.abs(bestBin))) { bestVotes = v3; bestBin = bin; }
+  }
+  let off = around + bestBin / 10;
+  const gaps: number[] = [];
+  for (const t0 of starts) {
+    const t = t0 * ratio + off;
+    const g = nearest(ref, t) - t;
+    if (Math.abs(g) < 0.5) gaps.push(g);
+  }
+  if (gaps.length) { gaps.sort((a, b) => a - b); off += gaps[gaps.length >> 1]; }
+  const hits = starts.filter((t0) => Math.abs(nearest(ref, t0 * ratio + off) - (t0 * ratio + off)) < 0.35).length;
+  return { off, hits };
+}
+
+/** Local shifts per two-minute stretch; a lasting jump (kept for 2+ stretches) becomes a new segment. */
+function findSegments(tgt: number[], ref: number[], a: Alignment): { from: number; offset: number }[] | null {
+  if (tgt.length < 40) return null;
+  const wins: { from: number; off: number; ok: boolean; hits: number }[] = [];
+  for (let i = 0; i < tgt.length;) {
+    const from = tgt[i];
+    let j = i;
+    while (j < tgt.length && tgt[j] < from + WINDOW) j++;
+    const part = tgt.slice(i, j);
+    const { off, hits } = localShift(part, ref, a.ratio, a.offset);
+    wins.push({ from, off, hits, ok: part.length >= 6 && hits >= part.length * 0.5 });
+    i = j;
+  }
+  const good = wins.filter((w) => w.ok);
+  if (good.length < 3) return null;
+  // group runs of similar shifts; a run must hold two stretches to count (one odd stretch is noise)
+  const runs: { from: number; offs: number[]; hits: number }[] = [];
+  for (const w of good) {
+    const last = runs[runs.length - 1];
+    if (last && Math.abs(median(last.offs) - w.off) < 0.4) { last.offs.push(w.off); last.hits += w.hits; }
+    else runs.push({ from: w.from, offs: [w.off], hits: w.hits });
+  }
+  const kept = runs.filter((r) => r.offs.length >= 2 || r.hits >= 20); // a short piece before the opening still counts
+  if (kept.length < 2) return null;
+  const merged: { from: number; offset: number }[] = [];
+  for (const r of kept) {
+    const offset = Math.round(median(r.offs) * 100) / 100;
+    const prev = merged[merged.length - 1];
+    if (prev && Math.abs(prev.offset - offset) < 0.4) continue;
+    merged.push({ from: merged.length ? r.from : -Infinity, offset });
+  }
+  if (merged.length < 2) return null;
+  // the jump sits somewhere inside a two-minute stretch: move each border to the line where it really happens
+  const fits = (t0: number, off: number) => { const t = t0 * a.ratio + off; return Math.abs(nearest(ref, t) - t) < 0.35; };
+  for (let k = 1; k < merged.length; k++) {
+    const lo = merged[k].from - WINDOW, hi = merged[k].from + WINDOW;
+    const near = tgt.filter((t) => t >= lo && t <= hi);
+    let bestCut = merged[k].from, bestScore = -1;
+    for (const cut of near) {
+      let sc = 0;
+      for (const t of near) sc += fits(t, t < cut ? merged[k - 1].offset : merged[k].offset) ? 1 : 0;
+      if (sc > bestScore) { bestScore = sc; bestCut = cut; }
+    }
+    merged[k].from = bestCut;
+  }
+  return merged;
+}
+
+function median(xs: number[]) {
+  const s = [...xs].sort((a, b) => a - b);
+  return s[s.length >> 1];
+}
+
+function offsetAt(segments: { from: number; offset: number }[], t: number) {
+  let off = segments[0].offset;
+  for (const sg of segments) if (t >= sg.from) off = sg.offset;
+  return off;
 }
 
 /** Use an alignment only when it is clearly better than leaving the subtitle alone. */
@@ -92,6 +194,10 @@ export function worthApplying(a: Alignment | null, target: Cue[], reference: Cue
 }
 
 export function applyAlignment(cues: Cue[], a: Alignment): Cue[] {
+  if (a.segments?.length) {
+    const segs = a.segments;
+    return cues.map((c) => { const o = offsetAt(segs, c.s); return { ...c, s: c.s * a.ratio + o, e: c.e * a.ratio + o }; });
+  }
   return cues.map((c) => ({ ...c, s: c.s * a.ratio + a.offset, e: c.e * a.ratio + a.offset }));
 }
 

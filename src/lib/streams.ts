@@ -661,7 +661,10 @@ export function pickAltAudioStreams(
   });
 
   const targetLangs = [...new Set([orig, 'en', 'he'])];
-  const curHas = (l: string) => current.audioLangs.includes(l);
+  // a dual-audio file whose tracks the player can't switch plays one of them (usually the original); a copy
+  // that has only that language is the sure way to get it, so it is preferred over the dual file itself
+  const curDual = current.audio === 'dual';
+  const curHas = (l: string) => !curDual && current.audioLangs.includes(l);
 
   const pickBest = (pool: StreamInfo[], preferCurrent: boolean): StreamInfo | null => {
     if (!pool.length) return null;
@@ -694,6 +697,8 @@ export function pickAltAudioStreams(
     let picked: StreamInfo | null = null;
     if (exact.length) {
       picked = pickBest(exact, true);
+    } else if (curDual && current.audioLangs.includes(lang)) {
+      picked = current; // no single-language copy: the dual file itself (another dual file would play the same way)
     } else if (lang === orig) {
       picked = pickBest(candidates, curHas(lang));
     } else if (!curHas(lang)) {

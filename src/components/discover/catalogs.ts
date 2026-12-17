@@ -971,6 +971,26 @@ async function wellKnownOnly<T extends Item>(items: T[]): Promise<T[]> {
   return (withRecommendationVotes(items, votes) as T[]).filter(wellKnownEnough);
 }
 
+/** The big new films (in cinemas, or out in the next three weeks) have too few votes for any popular list,
+ *  yet people look for them: the most popular few go on top of the first page; their posters say there is no stream yet. */
+async function newBigFilms(genre: string): Promise<Item[]> {
+  const { tmdbKey: key, lang } = getState().settings;
+  if (!key) return [];
+  const day = (d: number) => new Date(Date.now() + d * 864e5).toISOString().slice(0, 10);
+  const j = await tmdbReq('/discover/movie', key, {
+    language: lang === 'he' ? 'he-IL' : 'en-US', page: 1, include_adult: 'false',
+    with_genres: genre ? genreToTmdb('movie', genre) : undefined, sort_by: 'popularity.desc',
+    'primary_release_date.gte': day(-45), 'primary_release_date.lte': day(21),
+  }).catch(() => null);
+  const res = ((j?.results || []) as any[]).filter((r) => r.poster_path);
+  // only real crowd-pullers: well above the median of the coming/new films
+  const pops = res.map((r) => Number(r.popularity) || 0).sort((a, b) => a - b);
+  const bar = Math.max(40, (pops[pops.length >> 1] || 0) * 2.5);
+  const out = res.filter((r) => Number(r.popularity) >= bar).slice(0, 6).map((r) => fromTmdb(r, 'movie'));
+  addToSearchIndex(out);
+  return out;
+}
+
 /** Main entry point for loading a Discover page. */
 export async function fetchDiscoverPage(opts: {
   type: DiscoverType;
@@ -980,9 +1000,25 @@ export async function fetchDiscoverPage(opts: {
   cursor: number;
 }): Promise<DiscoverPageResult> {
   const { type, catalog, genre, year, cursor } = opts;
+  const page = await fetchDiscoverPageRaw(opts);
+  if (type !== 'movie' || cursor !== 0 || year || !/popular|trending|\btop\b/i.test(`${catalog.label} ${catalog.id} ${catalog.builtinKind || ''}`) || /rated/i.test(catalog.label)) return page;
+  const fresh = await newBigFilms(genre).catch(() => [] as Item[]);
+  const keyOf = (it: Item) => `${(it.name || '').toLowerCase().replace(/[^a-z0-9\u0590-\u05ff]+/g, '')}|${it.year || ''}`;
+  const have = new Set(page.items.flatMap((it) => [it.id, it.imdbId, keyOf(it)].filter(Boolean)));
+  const add = fresh.filter((it) => !have.has(it.id) && !(it.imdbId && have.has(it.imdbId)) && !have.has(keyOf(it)));
+  return { ...page, items: [...add, ...page.items] as typeof page.items };
+}
+
+async function fetchDiscoverPageRaw(opts: Parameters<typeof fetchDiscoverPage>[0]): Promise<DiscoverPageResult> {
+  const { type, catalog, genre, year, cursor } = opts;
   if (catalog.source === 'addon') {
     const res = await fetchAddonCatalogPage(catalog, genre, year, cursor);
-    return isRecommendationCatalog(catalog) ? { ...res, items: await wellKnownOnly(res.items) } : res;
+    if (!isRecommendationCatalog(catalog)) return res;
+    // an add-on's own picks come ordered by rating; they are ordered by your taste here, like the app's own list
+    const known = await wellKnownOnly(res.items);
+    const profile = buildProfile(getState());
+    const items = profile.signals >= 2 && profile.sigs.length ? recommend(profile, known, known.length) as typeof known : known;
+    return { ...res, items };
   }
   const kind = catalog.builtinKind || 'popular';
   if (kind === 'forYou') {

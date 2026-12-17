@@ -4559,7 +4559,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                     const activeObj = audioTracks.find((x) => x.i === audioTrack);
                     const activeCode = (activeObj && normLang(activeObj.lang, activeObj.label)) || normLang(origLang);
                     const itemCode = normLang(a.lang, a.label) || normLang(origLang);
-                    const checked = activeCode ? activeCode === itemCode : a.i === audioTrack;
+                    const checked = activeCode && normLang(a.lang, a.label) && normLang(activeObj?.lang, activeObj?.label) ? activeCode === itemCode : a.i === audioTrack;
                     return (
                       <button key={a.i} className="pl-opt" onClick={() => { selectAudioTrack(a); setMenu(null); }}>
                         <span className="ck">{checked ? <IconCheck /> : null}</span>
@@ -4584,7 +4584,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                     const activeObj = audioTracks.find((x) => x.i === audioTrack);
                     const activeCode = (activeObj && normLang(activeObj.lang, activeObj.label)) || normLang(origLang);
                     const itemCode = normLang(a.lang, a.label) || normLang(origLang);
-                    const checked = activeCode ? activeCode === itemCode : a.i === audioTrack;
+                    const checked = activeCode && normLang(a.lang, a.label) && normLang(activeObj?.lang, activeObj?.label) ? activeCode === itemCode : a.i === audioTrack;
                     return (
                       <button key={a.i} className="pl-opt" onClick={() => selectAudioTrack(a)}>
                         <span className="ck">{checked ? <IconCheck /> : null}</span>
@@ -4604,7 +4604,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                     const activeObj = audioTracks.find((x) => x.i === audioTrack);
                     const activeCode = (activeObj && normLang(activeObj.lang, activeObj.label)) || normLang(origLang);
                     const itemCode = normLang(a.lang, a.label) || normLang(origLang);
-                    const checked = activeCode ? activeCode === itemCode : a.i === audioTrack;
+                    const checked = activeCode && normLang(a.lang, a.label) && normLang(activeObj?.lang, activeObj?.label) ? activeCode === itemCode : a.i === audioTrack;
                     return (
                       <button key={a.i} className="pl-opt" onClick={() => selectAudioTrack(a)}>
                         <span className="ck">{checked ? <IconCheck /> : null}</span>
@@ -4783,6 +4783,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
 /** Display only the localized language, never release or codec labels. Unnamed tracks use the title's original language. */
 function langName(code: string | undefined, label: string, t: ReturnType<typeof useT>, origLang?: string) {
+  // an unnamed second/third voice track: say which track, not 'Japanese' twice
+  const num = !normLang(code, label) && /^#(\d+)$/.exec(label || '');
+  if (num && num[1] !== '1') return `${t('audio')} ${num[1]}`;
   const c = normLang(code, label) || normLang(origLang);
   if (!c) return t('audio');
   if (c === 'ja') return t('japanese');

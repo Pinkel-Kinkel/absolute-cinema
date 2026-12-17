@@ -209,6 +209,14 @@ export function filterAudioMenu<T extends { i: number; lang?: string; label: str
     const entry = groups.get(key);
     if (entry) out.push(entry.item);
   }
+  // a file with several voice tracks that don't say their language (common in anime releases): only one
+  // language is known, so the other unnamed tracks are offered too (as 'Track 2') instead of vanishing
+  if (out.length < 2) {
+    for (const a of nonComm) {
+      if (out.length >= 3) break;
+      if (!out.includes(a) && !normLang(a.lang, a.label)) out.push(a);
+    }
+  }
   return out;
 }
 

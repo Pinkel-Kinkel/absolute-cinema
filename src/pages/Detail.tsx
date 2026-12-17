@@ -768,7 +768,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   <span className="dp-action-label">{t('trailer')}</span>
                 </button>
               ) : null}
-              {type === 'movie' && <DownloadButton action disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
+              {type === 'movie' && <DownloadButton action disabled={!!upcoming || gateBlocked} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
             </div>
 
             <AnimatePresence>
@@ -1007,7 +1007,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
             <div className="chips">{(meta.genres || []).slice(0, 5).map((g) => <span className="chip" key={g}>{genreLabel(g, lang)}</span>)}</div>
             {description ? <LocalDesc text={description} /> : null}
             <div className="detail-actions">
-              {type === 'movie' && !isTv && <DownloadButton disabled={!!upcoming} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
+              {type === 'movie' && !isTv && <DownloadButton disabled={!!upcoming || gateBlocked} request={{ type, id, videoId: meta.imdbId || id, title: meta.name, poster: meta.poster, runtimeMin: parseInt(meta.runtime || '', 10) || undefined }} />}
               {upcoming ? (
                 // not released yet: no torrents exist, so say when it comes out instead of a play button that finds nothing
                 <button type="button" className="btn btn-primary" disabled title={upcoming}>

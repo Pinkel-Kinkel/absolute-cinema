@@ -153,6 +153,11 @@ export function matchPercent(p: Profile, it: Item) {
   const unfamiliar = lang && p.languageTotal > 0 && (p.languages.get(lang) || 0) / p.languageTotal < 0.03;
   return Math.max(40, Math.min(unfamiliar ? 72 : 98, pct));
 }
+/** The taste score of a title that knows only its genres, moved onto the scale of a title with full cast,
+ *  so lists mixing both are ordered the way their percentages read. */
+function onRichScale(x: number, it: Item) {
+  return it.cast?.length ? x : (x - MATCH_SPARSE.center) * MATCH_SPARSE.spread / MATCH_RICH.spread + MATCH_RICH.center;
+}
 // where an ordinary popular title lands (~68%), how fast it moves, and where it reaches 90% (top 3%)
 const MATCH_RICH = { center: 2.89, spread: 1.9, top: 3.92 };
 const MATCH_SPARSE = { center: 8.32, spread: 1.36, top: 9.78 };
@@ -212,7 +217,7 @@ export function recommend(p: Profile, pool: Item[], limit = 24) {
     // Subtract a profile-scaled penalty: multiplying negative scores would promote them.
     const penalty = unfamiliar ? Math.max(1, p.norm) * 2 : 0;
     const s = p.sigs.length
-      ? tasteScore(p, it) * 10 + rating * 0.2 - (unfamiliar ? 3 : 0)
+      ? onRichScale(tasteScore(p, it) * 10 + rating * 0.2, it) - (unfamiliar ? 3 : 0)
       : affinity(p, it) + rating * (p.total / Math.max(1, p.signals)) * 0.12 - penalty;
     out.set(k, { it, s });
   }

@@ -66,3 +66,19 @@ test('cached partial-reference alignment preserves the winning timing family', (
 });
 
 
+
+test('a release whose timing jumps after the opening is synced piece by piece', () => {
+  // reference: 24 minutes of lines; target = same lines, but from minute 3 on 8.5 s late (an extra opening)
+  let seed = 7; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  let at = 5; const ref = Array.from({ length: 360 }, (_, i) => { at += 1.5 + rnd() * 5; return { s: at, e: at + 1.4, text: 'x' + i }; });
+  const target = ref.map((c) => (c.s < 180 ? { ...c } : { ...c, s: c.s + 8.5, e: c.e + 8.5 }));
+  const a = align(target, ref)!;
+  assert.ok(a.segments && a.segments.length === 2, 'two pieces');
+  assert.ok(worthApplying(a, target, ref));
+  const fixed = applyAlignment(target, a);
+  const off = fixed.filter((c, i) => Math.abs(c.s - ref[i].s) > 0.3).length;
+  assert.ok(off <= 4, `lines still off: ${off}`);
+  // an ordinary constant shift stays one piece
+  const shifted = ref.map((c) => ({ ...c, s: c.s + 3, e: c.e + 3 }));
+  assert.equal(align(shifted, ref)!.segments, undefined);
+});

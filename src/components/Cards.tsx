@@ -13,6 +13,7 @@ import { usePoster } from '../api/heposters';
 import { useSeasonArt } from '../api/seasonArt';
 import { getState, useStore } from '../store';
 import { buildProfile, matchPercent } from '../lib/recommend';
+import { readQualityGate } from '../lib/qualityGate';
 import { useLang, useT } from '../i18n';
 import { getJson } from '../api/http';
 import { cleanCjkText, hasCjk, isTmdbImageUrl, peekHebrewCard, tmdbFindImdb, tmdbHebrewCard, tmdbLocalize, type TmdbHeCard } from '../api/tmdb';
@@ -218,6 +219,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
     cancelPendingHover(instanceId);
   };
 
+  const noStream = noStreamYet(item);
   return (
     <>
       <a
@@ -242,6 +244,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
               {showTmdb ? <span className="cr"><b style={{ color: 'var(--gold)' }}>★</b>{item.tmdbRating!.toFixed(1)}</span> : null}
             </div>
           ) : null}
+          {noStream ? <span className="card-nostream">{t(noStream)}</span> : null}
           {progress > 0.02 ? <div className="card-progress"><span style={{ width: `${progress * 100}%` }} /></div> : null}
           {h?.finished && item.type === 'movie' ? <span className="card-check"><IconCheck /></span> : null}
         </div>
@@ -327,4 +330,16 @@ export function SkeletonRow({ wide = false }: { wide?: boolean }) {
       ))}
     </div>
   );
+}
+
+/** A new film with nothing to watch yet: not out, or still only in cinemas (unless a good copy was already found). */
+function noStreamYet(item: Item): 'cardNotOut' | 'cardInCinema' | null {
+  if (item.type !== 'movie' || !item.released) return null;
+  const today = new Date().toISOString().slice(0, 10);
+  if (item.released > today) return 'cardNotOut';
+  const days = (Date.parse(today) - Date.parse(item.released)) / 864e5;
+  if (days > 40) return null;
+  const gate = readQualityGate('movie', item.imdbId || item.id);
+  if (gate && !gate.blocked) return null;
+  return 'cardInCinema';
 }

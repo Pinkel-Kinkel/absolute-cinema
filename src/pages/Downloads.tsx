@@ -18,6 +18,8 @@ export function DownloadButton({ request, disabled = false, compact = false, act
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   if (!supportsDownloads()) return null;
+  // nothing to download yet (not out, or only a cinema recording): no button at all rather than a dead one
+  if (disabled) return null;
   compact = compact || variant === 'icon-only' || variant === 'season';
   const text = busy ? t('downloadPreparing') : error ? t('downloadFailed') : label || (variant === 'season' ? t('downloadSeason') : t('download'));
   return (

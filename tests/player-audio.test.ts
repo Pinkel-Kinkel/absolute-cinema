@@ -129,3 +129,19 @@ test('Player.tsx renders dedicated audio button in both phone and tablet/desktop
   assert.match(phoneRow, /hasAudioOptions[\s\S]{0,200}setMenu\(menu === 'audio' \? null : 'audio'\)[\s\S]{0,120}<IconAudio \/>/);
   assert.match(desktopRow, /hasAudioOptions[\s\S]{0,200}setMenu\(menu === 'audio' \? null : 'audio'\)[\s\S]{0,120}<IconAudio \/>/);
 });
+
+test('anime audio: unnamed extra voice tracks stay in the menu; dual file prefers single-language copies', async () => {
+  const { filterAudioMenu } = await import('../src/lib/subs.ts');
+  const two = [{ i: 0, label: '#1', default: true }, { i: 1, label: '#2' }];
+  assert.deepEqual(filterAudioMenu(two, 0, 'ja').map((a) => a.i), [0, 1]);
+  const tagged = [{ i: 0, lang: 'jpn', label: 'Japanese', default: true }, { i: 1, label: '#2' }];
+  assert.deepEqual(filterAudioMenu(tagged, 0, 'ja').map((a) => a.i), [0, 1]);
+  const both = [{ i: 0, lang: 'jpn', label: 'Japanese' }, { i: 1, lang: 'eng', label: 'English' }, { i: 2, label: '#3' }];
+  assert.deepEqual(filterAudioMenu(both, 0, 'ja').map((a) => a.i), [0, 1]);
+
+  const dual = mkAnime('Show S01E01 1080p Dual Audio x264 AAC', 'http://x/dual.mkv');
+  const ja = mkAnime('[SubsPlease] Show - 01 (1080p) AAC', 'http://x/ja.mkv');
+  // only a dual file and a Japanese-only copy: Japanese = the sure copy, English = the dual file
+  const onlyDual = pickAltAudioStreams([dual, ja], dual, { anime: true, hasFfmpeg: false });
+  assert.deepEqual(onlyDual.map((o) => [o.lang, o.stream.url]), [['ja', 'http://x/ja.mkv'], ['en', 'http://x/dual.mkv']]);
+});
