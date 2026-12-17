@@ -16,7 +16,7 @@ import { buildProfile, matchPercent } from '../lib/recommend';
 import { EARLIEST_DIGITAL_DAYS, readQualityGate } from '../lib/qualityGate';
 import { useLang, useT } from '../i18n';
 import { getJson } from '../api/http';
-import { cleanCjkText, hasCjk, isTmdbImageUrl, peekHebrewCard, tmdbFindImdb, tmdbHebrewCard, tmdbLocalize, type TmdbHeCard } from '../api/tmdb';
+import { cleanCjkText, fetchDigitalOut, hasCjk, isTmdbImageUrl, peekDigitalOut, peekHebrewCard, tmdbFindImdb, tmdbHebrewCard, tmdbLocalize, type TmdbHeCard } from '../api/tmdb';
 import {
   HoverPreviewPortal,
   cancelPendingHover,
@@ -219,7 +219,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
     cancelPendingHover(instanceId);
   };
 
-  const noStream = noStreamYet(item);
+  const noStream = useNoStreamLabel(item);
   return (
     <>
       <a
@@ -330,6 +330,35 @@ export function SkeletonRow({ wide = false }: { wide?: boolean }) {
       ))}
     </div>
   );
+}
+
+function cardTmdbId(item: Item): number | undefined {
+  if (item.tmdbId) return item.tmdbId;
+  const m = /^tmdb:(?:movie:)?(\d+)$/.exec(item.id);
+  return m ? Number(m[1]) : undefined;
+}
+
+/** The 'in cinemas' label, dropped once TMDB says the film is out digitally (a Netflix film is out on day one). */
+function useNoStreamLabel(item: Item) {
+  const base = noStreamYet(item);
+  const id = cardTmdbId(item);
+  const [digital, setDigital] = useState<boolean | undefined>(() => (id ? peekDigitalOut(id) : undefined));
+  useEffect(() => {
+    if (base !== 'cardInCinema' || digital !== undefined) return;
+    const key = getState().settings.tmdbKey;
+    if (!key) return;
+    let live = true;
+    (async () => {
+      let tid = id;
+      if (!tid && item.imdbId) tid = (await tmdbFindImdb(key, 'en', item.imdbId).catch(() => null))?.tmdbId;
+      if (!tid && /^tt\d+$/.test(item.id)) tid = (await tmdbFindImdb(key, 'en', item.id).catch(() => null))?.tmdbId;
+      if (!tid) return;
+      const out = await fetchDigitalOut(key, tid);
+      if (live) setDigital(out);
+    })();
+    return () => { live = false; };
+  }, [base, id, item.id, item.imdbId, digital]);
+  return base === 'cardInCinema' && digital ? null : base;
 }
 
 /** A new film with nothing to watch yet: not out, or still only in cinemas (unless a good copy was already found). */

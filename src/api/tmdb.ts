@@ -688,6 +688,51 @@ export function pickLogo(logos: any[] | undefined, lang: Lang): string | undefin
   return en;
 }
 
+// ---------- digital release (streaming films are out on day one) ----------
+/** Earliest digital release (TMDB type 4) on or before today, across all countries. */
+export function earliestDigital(results: any[] | undefined, today = new Date().toISOString().slice(0, 10)): string | undefined {
+  let out: string | undefined;
+  for (const c of results || []) for (const x of c?.release_dates || []) {
+    const day = String(x?.release_date || '').slice(0, 10);
+    if (x?.type === 4 && /^\d{4}-\d{2}-\d{2}$/.test(day) && day <= today && (!out || day < out)) out = day;
+  }
+  return out;
+}
+const DIGITAL_KEY = 'ac-digital-v1';
+const DIGITAL_TTL = 12 * 3600e3;
+function digitalStore(): Record<string, { d: string | null; at: number }> {
+  try { return JSON.parse(localStorage.getItem(DIGITAL_KEY) || '{}') || {}; } catch { return {}; }
+}
+export function rememberDigital(tmdbId: number, date: string | undefined) {
+  try {
+    const s = digitalStore();
+    s[tmdbId] = { d: date || null, at: Date.now() };
+    const keys = Object.keys(s);
+    if (keys.length > 400) for (const k of keys.sort((a, b) => s[a].at - s[b].at).slice(0, keys.length - 400)) delete s[k];
+    localStorage.setItem(DIGITAL_KEY, JSON.stringify(s));
+  } catch { /* storage unavailable */ }
+}
+/** true/false when known (checked in the last 12h, or already out), undefined when it needs a look. */
+export function peekDigitalOut(tmdbId: number): boolean | undefined {
+  const e = digitalStore()[tmdbId];
+  if (!e) return undefined;
+  if (e.d) return true; // once out digitally, stays out
+  return Date.now() - e.at < DIGITAL_TTL ? false : undefined;
+}
+const digitalInFlight = new Map<number, Promise<boolean>>();
+export function fetchDigitalOut(key: string, tmdbId: number): Promise<boolean> {
+  const known = peekDigitalOut(tmdbId);
+  if (known !== undefined) return Promise.resolve(known);
+  if (!digitalInFlight.has(tmdbId)) {
+    digitalInFlight.set(tmdbId, req(`/movie/${tmdbId}/release_dates`, key).then((j: any) => {
+      const d = earliestDigital(j?.results);
+      rememberDigital(tmdbId, d);
+      return !!d;
+    }).catch(() => false).finally(() => digitalInFlight.delete(tmdbId)));
+  }
+  return digitalInFlight.get(tmdbId)!;
+}
+
 export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: number): Promise<Meta> {
   const language = tmdbLang(lang);
   const t = tv(type);
@@ -821,11 +866,8 @@ export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: numb
   let digitalDate: string | undefined;
   if (type === 'movie') {
     // a streaming film (Netflix...) is out digitally from day one: its earliest digital release date
-    const today = new Date().toISOString().slice(0, 10);
-    for (const c of d.release_dates?.results || []) for (const x of c.release_dates || []) {
-      const day = String(x.release_date || '').slice(0, 10);
-      if (x.type === 4 && day && day <= today && (!digitalDate || day < digitalDate)) digitalDate = day;
-    }
+    digitalDate = earliestDigital(d.release_dates?.results);
+    rememberDigital(tmdbId, digitalDate);
     const us = (d.release_dates?.results || []).find((r: any) => r.iso_3166_1 === 'US');
     certification = us?.release_dates?.find((x: any) => x.certification)?.certification;
   } else {

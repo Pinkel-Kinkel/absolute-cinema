@@ -4,7 +4,7 @@
 import { addonBase, loadManifest, resourcesOf, supports, type Manifest } from '../../api/addons';
 import { cinemetaCatalog, isAnimeLike, unescapeHtml } from '../../api/cinemeta';
 import { getJson, withTimeout } from '../../api/http';
-import { hebrewNames, knownItems, searchTitles } from '../../api/meta';
+import { hebrewNames, knownItems, localizeSaved, searchTitles } from '../../api/meta';
 import { fromTmdb, genreToTmdb, img as tmdbImg } from '../../api/tmdb';
 import { tFor } from '../../i18n';
 import { affinity, buildProfile, recommend, topGenres, wellKnownEnough, withRecommendationVotes } from '../../lib/recommend';
@@ -705,7 +705,11 @@ async function fetchAddonCatalogPage(
   if (!cat.isCollection) {
     // Hebrew names come from Wikidata, which answers slowly: never hold the posters back for them
     const plain = items;
-    items = await withTimeout(localizeHebrewItems(items, lang), 2000).catch(() => plain);
+    items = lang === 'en'
+      // add-ons hand over the original title and a local poster ('En nombre de otro', a Spanish Netflix poster):
+      // TMDB's English name and poster instead
+      ? await withTimeout(localizeSaved(items, 'en') as Promise<DiscoverItem[]>, 4000).catch(() => plain)
+      : await withTimeout(localizeHebrewItems(items, lang), 2000).catch(() => plain);
     addToSearchIndex(items.filter((x) => /^tt\d+$/.test(x.id) || /^tmdb:(movie|series):\d+$/.test(x.id)));
   }
 

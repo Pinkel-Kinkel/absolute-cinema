@@ -168,7 +168,7 @@ function ResolvablePosterCard({
 // ---------- device cache: the grid opens instantly with what was shown last time, then refreshes ----------
 const ADDON_CATS_KEY = 'ac-discover-addon-cats';
 let sessionGrid: { pageId: string; items: DiscoverItem[]; cursor: number; hasMore: boolean; at: number } | null = null;
-const PAGE_CACHE_KEY = 'ac-discover-pages';
+const PAGE_CACHE_KEY = 'ac-discover-pages-v2'; // v2: English names/posters for add-on items, no local hits
 type CachedPage = { at: number; items: DiscoverItem[]; nextCursor: number; hasMore: boolean };
 function readJson<T>(key: string): T | null {
   try { return JSON.parse(localStorage.getItem(key) || 'null') as T | null; } catch { return null; }
