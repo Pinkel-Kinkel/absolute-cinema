@@ -1387,7 +1387,7 @@ export function createBackend(ctx: Ctx) {
           45000,
         );
         lastStatus = r.status;
-        if (r.status === 404) continue;
+        if (r.status === 404 || r.status === 429 || r.status >= 500) continue; // busy: try the next model
         if (!r.ok) return { ok: false, status: r.status };
         const parsed = parseGeminiSubJson(await r.json(), opts.texts.length);
         if (parsed) return { ok: true, texts: parsed };

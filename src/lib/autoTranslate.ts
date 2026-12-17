@@ -201,7 +201,12 @@ export function createDirectGeminiBatchTranslator(
     if (input.signal?.aborted) throw makeAbortError();
 
     let lastStatus = 0;
-    for (const model of GEMINI_MODELS) {
+    // Gemini is often briefly busy (429/503): try the lighter model, then the main one once more, before Google
+    const attempts = [...GEMINI_MODELS, GEMINI_MODELS[0]];
+    for (let a = 0; a < attempts.length; a++) {
+      const model = attempts[a];
+      if (a === GEMINI_MODELS.length) await new Promise((res) => setTimeout(res, 1500));
+      if (input.signal?.aborted) throw makeAbortError();
       const body = JSON.stringify(buildGeminiRequestBody({
         texts: input.texts,
         prevContext: input.prevContext,
@@ -218,7 +223,7 @@ export function createDirectGeminiBatchTranslator(
         signal: input.signal,
       });
       lastStatus = r.status;
-      if (r.status === 404) continue;
+      if (r.status === 404 || r.status === 429 || r.status >= 500) continue;
       if (!r.ok) throw new Error(`gemini ${r.status}`);
       const parsed = parseGeminiBatchResponse(await r.json(), input.texts.length);
       if (!parsed) throw new Error('gemini parse');
