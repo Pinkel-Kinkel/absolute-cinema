@@ -36,47 +36,81 @@ const WORDS: [RegExp, string][] = [
 
 export function parseQuality(text: string): { quality: number; label: string } {
   const t = text.toLowerCase();
-  if (/2160p|\b4k\b|\buhd\b/.test(t)) return { quality: 2160, label: '4K' };
-  if (/1440p|\b2k\b/.test(t)) return { quality: 1440, label: '1440p' };
-  if (/1080p|1080i|\bfhd\b/.test(t)) return { quality: 1080, label: '1080p' };
-  if (/720p|\bhd\b/.test(t)) return { quality: 720, label: '720p' };
+  if (/2160p|3840x2160|\b4k\b|\buhd\b/.test(t)) return { quality: 2160, label: '4K' };
+  if (/1440p|2560x1440|\b2k\b/.test(t)) return { quality: 1440, label: '1440p' };
+  if (/1080p|1080i|1920x1080|\bfhd\b/.test(t)) return { quality: 1080, label: '1080p' };
+  if (/720p|1280x720|\bhd\b/.test(t)) return { quality: 720, label: '720p' };
   if (/576p|540p|480p|\bsd\b|dvdrip|\bcam\b|\bts\b/.test(t)) return { quality: 480, label: '480p' };
   return { quality: 0, label: '' };
 }
+
+/** Strips a leading occurrence of the title's own name from release lines so titles like 'Cam (2018)' aren't flagged as CAM. */
+function stripOwnTitlePrefix(text: string, title: string): string {
+  const tokens = title.trim().split(/[\s._:'"-]+/).filter(Boolean);
+  if (!tokens.length) return text;
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pat = tokens.map(esc).join('[\\s._:\'"-]+');
+  const lineRe = new RegExp(`^((?:\\[[^\\]]*\\]\\s*|⚡\\s*)*)${pat}(?=$|[\\s._:-]+(?:\\d{4}|s\\d{1,2}|\\d{3,4}p|[hx]\\.?26[45]|web|blu|hd|dvd|cam|ts|tc|scr|$))`, 'i');
+  return text.split(/\r?\n/).map((line) => line.replace(lineRe, '$1 ')).join('\n');
+}
+
+const HARDSUB_RE = /\bhc(?:[\s._-]?rip)?\b|hard[\s._-]?sub(?:bed|s|titles?)?|hard[\s._-]?coded|kor[\s._-]?sub(?:bed|s)?/i;
+
+/** Hardcoded/burnt-in subtitles (HC, HardSub, Hardcoded, KorSub). */
+export function isHardCodedSub(text: string): boolean {
+  return HARDSUB_RE.test(text);
+}
+
+const CAM_TAG_RE = /\b(hd|hq)?[\s._-]?cam([\s._-]?rip)?\b|\btele[\s._-]?(sync|cine)\b|\b(hd|hq)?[\s._-]?ts([\s._-]?rip)?\b|\b(hd|hq)?[\s._-]?tc([\s._-]?rip)?\b|\b(dvd|bd|web|hd)?scr(eener|rip)?\b|\bp(re)?[\s._-]?dvd([\s._-]?rip)?\b|\bnew[\s._-]?source\b|\bs[\s._-]+print\b|\bwork[\s._-]?print\b|\b(?:line|mic)[\s._-]+(?:audio|dub(?:bed)?|rip|in|hd|ts|tc|cam)\b|\b(?:hq|clean|hd)[\s._-]+(?:line|mic)\b|\b(?:hd)?(?:cam|ts|tc)[\s._-]+(?:line|mic)\b|cinema[\s._-]?city/i;
 
 /**
  * A copy filmed in a cinema, or taken from a pre-release screener, or with subtitles burnt into the picture:
  * such releases often still call themselves 1080p, so they are recognised by name and never picked first.
  */
-export function isCamRip(text: string): boolean {
-  return /\b(hd)?cam(rip)?\b|\bhq-?cam\b|\btele-?(sync|cine)\b|\b(hd)?ts(rip)?\b|\bhd-?tc\b|\btc(-?rip)?\b|\b(dvd)?scr(eener)?\b|\bp(re)?-?dvd(rip)?\b|\bnew[\s._-]?source\b|\bs-?print\b|\bworkprint\b|\bhc\b|hard-?sub|korsub|cinema\s?city/i.test(text);
+export function isCamRip(text: string, title = ''): boolean {
+  let clean = title ? stripOwnTitlePrefix(text, title) : text;
+  // Mask MPEG-TS container references (H.264.TS.MP4, MPEG-TS, trailing .ts file extension) so they don't trigger Telesync 'TS'.
+  clean = clean
+    .replace(/\bmpeg[\s._-]?ts\b|\bm2ts\b/gi, ' ')
+    .replace(/\b(h\.?26[45]|avc|hevc)[\s._-]+ts(?=(?:[\s._-]+(?:mp4|mkv|avi|mov|m4v))?(?:$|[\s._\-\r\n]))/gi, '$1 ')
+    .replace(/\.(?:ts)(?=$|[?#\r\n])/gim, (m, off, str) => {
+      const before = str.slice(Math.max(0, off - 40), off);
+      return /(?:x264|h\.?26[45]|x265|hevc|avc|xvid|aac|ac3|dts|1080i)$/i.test(before) || hasProperSource(str) ? ' ' : m;
+    });
+  return CAM_TAG_RE.test(clean) || HARDSUB_RE.test(clean);
 }
 
 /**
  * Subtitles in a foreign script burnt into the picture: Arabic-subbed copies (Arabic script in the name, 'AR-SUB',
- * Egybest / Akwam / MyCima style site tags) and Chinese fansub copies ([CHS], 简体, 内嵌).
+ * Egybest / Akwam / MyCima style site tags) and Chinese hardsub copies ([CHS], 简体, 内嵌 — not [GB] or soft-muxed 内封).
  */
-const FOREIGN_SUB_RE = /[\u0600-\u06FF]|\b(arabic|ara?)[\s._-]?sub(bed|s|titled|titles)?\b|\bsub(bed|titled)?[\s._-]?(in[\s._-]?)?arabic\b|\b(egy-?best|akwam|my-?cima|cima-?club|cima4u|shahid4u|fasel-?hd|arab-?seed|egy-?dead|we-?cima|cima-?now|anime4up|wit-?anime|okanime|anime-?lek|movizland|tuk-?tuk)\b|\[(chs|cht|big5|gb)\]|简体|繁体|繁體|简繁|内嵌/i;
+const FOREIGN_ARABIC_RE = /[\u0600-\u06FF]|\b(arabic|ara?)[\s._-]?sub(bed|s|titled|titles)?\b|\bsub(bed|titled)?[\s._-]?(in[\s._-]?)?arabic\b|\b(egy-?best|akwam|my-?cima|cima-?club|cima4u|shahid4u|fasel-?hd|arab-?seed|egy-?dead|we-?cima|cima-?now|anime4up|wit-?anime|okanime|anime-?lek|movizland|tuk-?tuk)\b/i;
+const FOREIGN_ZH_RE = /\[(chs|cht|big5|gbk)\]|简体|繁体|繁體|简繁|内嵌/i;
 export function isForeignHardSub(text: string): boolean {
-  return FOREIGN_SUB_RE.test(text);
+  if (FOREIGN_ARABIC_RE.test(text)) return true;
+  if (!FOREIGN_ZH_RE.test(text)) return false;
+  // 内封 means soft-muxed MKV tracks (not burnt in), unless 内嵌 (hard-embedded) is also present
+  if (/内封/.test(text) && !/内嵌/.test(text)) return false;
+  return true;
 }
 
 /** Not the film itself: a trailer, sample, stage greeting, making-of… (a word that is part of the title is ignored). */
-const EXTRA_RE = /\b(trailers?|teasers?|sample|featurettes?|stage[\s._-]?greetings?|butai[\s._-]?aisatsu|premiere[\s._-]?event|press[\s._-]?conference|interviews?|making[\s._-]?of|behind[\s._-]?the[\s._-]?scenes|promo|ncop|nced|creditless)\b|舞台挨拶|予告/gi;
+const EXTRA_RE = /\b(trailers?|teasers?|samples?|featurettes?|stage[\s._-]?greetings?|butai[\s._-]?aisatsu|premiere[\s._-]?event|press[\s._-]?conference|interviews?|making[\s._-]?of|behind[\s._-]?the[\s._-]?scenes|promo|ncop|nced|creditless)\b|舞台挨拶|予告/gi;
 export function isExtra(text: string, title = ''): boolean {
-  if (/(?:^|[\\/\s])extras?[\\/]/i.test(text)) return true;
+  if (/(?:^|[\\/\r\n])extras?[\\/]/i.test(text)) return true;
   const own = title.toLowerCase();
   return [...text.matchAll(EXTRA_RE)].some((m) => !own.includes(m[0].toLowerCase()));
 }
 
 /** Says where the copy came from: a streaming service or disc, never a cinema. */
 export function hasProperSource(text: string): boolean {
-  return /\b(web[\s._-]?(dl|rip)|web|blu-?ray|bd-?rip|br-?rip|bd-?remux|remux|bdmv|hdtv|dvd-?rip|amzn|nf|dsnp|hmax|atvp|hulu|pcok|itunes|cr)\b/i.test(text);
+  return /\b(web[\s._-]?(?:dl|rip|mux)|blu[\s._-]?ray|bd[\s._-]?rip|br[\s._-]?rip|bd[\s._-]?remux|remux|bdmv|hdtv|pdtv|dvd[\s._-]?rip|amzn|nf|netflix|dsnp|hmax|atvp|appletv|hulu|pcok|pmtp|crav|stan|bcore|vudu|itunes(?:hd)?|crunchyroll|cr)\b|(?:2160p|1440p|1080p|720p|\b4k|\buhd)[\s._-]+web\b|\bweb[\s._-]+(?:[hx]\.?26[45]|hevc|av1|aac|ddp|dd\+|ac3|eac3|dts|flac|2160p|1080p|720p)\b/i.test(text);
 }
 
-/** Seeders as addons write them: 👤 12, 👥 12, Seeders: 12, S:12. */
+/** Seeders as addons write them: 👤 12, 👥 12, 🌱 12, Seeders: 12, S:12. */
 export function parseSeeders(text: string): number | undefined {
-  const m = /👤\s*(\d+)/.exec(text) || /👥\s*(\d+)/.exec(text) || /\bseed(?:er)?s?\s*[:=]?\s*(\d+)/i.exec(text)
+  const m = /👤\s*(\d+)/.exec(text) || /👥\s*(\d+)/.exec(text) || /🌱\s*(\d+)/.exec(text)
+    || /\bseed(?:er)?s?\s*[:=]?\s*(\d+)/i.exec(text)
     || /(?:^|[\s|•,(\[])S\s*:\s*(\d+)\b/.exec(text) || /\bpeers?\s*[:=]\s*(\d+)/i.exec(text);
   return m ? Number(m[1]) : undefined;
 }
@@ -109,7 +143,8 @@ export function parseStream(s: any, addonName: string, originalLang: string | un
   const filename: string | undefined = s.behaviorHints?.filename;
   const text = `${name}\n${title}\n${filename || ''}`;
   const q = parseQuality(text);
-  const size = parseSize(title);
+  const sizeFromTitle = parseSize(title);
+  const size = sizeFromTitle.bytes ? sizeFromTitle : parseSize(name);
   const hintBytes = typeof s.behaviorHints?.videoSize === 'number' && Number.isFinite(s.behaviorHints.videoSize) && s.behaviorHints.videoSize > 0
     ? s.behaviorHints.videoSize
     : undefined;
@@ -117,12 +152,16 @@ export function parseStream(s: any, addonName: string, originalLang: string | un
   const sizeLabel = size.label ?? (hintBytes
     ? (hintBytes >= 1024 ** 3 ? `${Math.round((hintBytes / 1024 ** 3) * 100) / 100} GB` : `${Math.round(hintBytes / 1024 ** 2)} MB`)
     : undefined);
-  const langs = parseLangs(title + ' ' + (filename || ''));
+  const rawLangText = title + ' ' + (filename || '');
+  // Ignore subtitle-only language tags ('[French.Subtitles]', '[PL.Subs]', 'Sub.Ita', 'English Subs') for audio detection
+  const audioLangText = rawLangText
+    .replace(/\b(?:sub|subs|subbed|subtitles?|napisy|legendas?)[\s._:-]+(?:[a-z]{2,14}(?:[\s._,&/-]+[a-z]{2,14})*)\b/gi, ' ')
+    .replace(/\b(?:[a-z]{2,14})[\s._-]+(?:sub|subs|subbed|subtitles?)\b/gi, ' ');
+  const langs = parseLangs(audioLangText);
   // 'Hindi English' / 'ENG + RUS' / 'S01E02 ENG' carries an English track ('English subs' / 'Sub Eng' doesn't)
-  const engSrc = (title + ' ' + (filename || '')).replace(/\b(?:sub|subs|subbed|subtitles?)[\s._-]+(?:english|eng)\b/gi, '');
-  if (/\b(english|eng)\b(?![\s._-]*(sub|subs|subtitles?|subbed|cc)\b)/i.test(engSrc) && !langs.includes('en')) langs.push('en');
-  const dual = /dual[\s._-]?audio|\bdual\b/i.test(text);
-  const multi = /\bmulti\b/i.test(text);
+  if (/\b(english|eng)\b/i.test(audioLangText) && !langs.includes('en')) langs.push('en');
+  const dual = /dual[\s._-]?audio|\bdual\b(?![\s._-]*(?:sub|subs|subbed|subtitles?)\b)/i.test(text);
+  const multi = /\bmulti\b(?![\s._-]*(?:sub|subs|subbed|subtitles?)\b)/i.test(text);
   const dubWord = /\bdub(bed)?\b|english dub|eng[\s._-]?dub/i.test(text);
   let audio: StreamInfo['audio'] = 'unknown';
   let audioLangs: string[] = [];
@@ -494,7 +533,7 @@ export function streamScore(s: StreamInfo, prefer: Prefer = {}) {
   let score = qualityFit(s.quality, prefer.quality || 1080);
   const label = `${s.name} ${s.title} ${s.filename || ''}`;
   // a cinema-camera / screener / hard-subbed copy only plays when nothing proper exists
-  const cam = s.qualityLabel === 'CAM';
+  const cam = prefer.title ? isCamRip(label, prefer.title) : (s.qualityLabel === 'CAM' || isCamRip(label));
   if (cam) score -= 5000;
   // Arabic / Chinese subtitles burnt into the picture, or a dub into a language that is neither original nor English
   if (isForeignHardSub(label)) score -= 5000;
@@ -565,15 +604,17 @@ export function rankStreams(list: StreamInfo[], prefer: Prefer = {}) {
   return [...list].sort((a, b) => streamScore(b, prefer) - streamScore(a, prefer));
 }
 
+function isWrongStream(s: StreamInfo, title?: string): boolean {
+  const txt = `${s.name}\n${s.title}\n${s.filename || ''}`;
+  const cam = title ? isCamRip(txt, title) : (s.qualityLabel === 'CAM' || isCamRip(txt));
+  return cam || hasUnwantedAudio(s) || isForeignHardSub(txt) || isExtra(txt, title);
+}
+
 /** The next source to try after one failed or loaded too slowly: same quality and audio first. */
-export function nextSource(current: StreamInfo, ranked: StreamInfo[], failed: string[], opts?: { preferCached?: boolean }) {
-  const open = ranked.filter((s) => s.url && s.url !== current.url && !failed.includes(s.url));
+export function nextSource(current: StreamInfo, ranked: StreamInfo[], failed: string[], opts?: { preferCached?: boolean; title?: string }) {
+  const open = ranked.filter((s) => s.url && s.url !== current.url && !failed.includes(s.url) && !isDebridPlaceholderUrl(s.url));
   // a foreign dub, a burnt-in Arabic subtitle or a trailer is never the next choice while a proper copy is left
-  const wrong = (s: StreamInfo) => {
-    const txt = `${s.name} ${s.title} ${s.filename || ''}`;
-    return s.qualityLabel === 'CAM' || hasUnwantedAudio(s) || isForeignHardSub(txt) || isExtra(txt);
-  };
-  const okBase = open.filter((s) => !wrong(s));
+  const okBase = open.filter((s) => !isWrongStream(s, opts?.title));
   const ok = okBase.some((s) => !isKnownNotCachedRd(s)) ? okBase.filter((s) => !isKnownNotCachedRd(s)) : okBase;
   const sameAudio = (s: StreamInfo) => s.audioLangs.join() === current.audioLangs.join();
   const pickFrom = (pool: StreamInfo[]) =>
@@ -606,21 +647,17 @@ export function pickAltAudioStreams(
     origLang?: string;
     hasFfmpeg?: boolean;
     failedUrls?: readonly string[];
+    title?: string;
   } = {},
 ): AltAudioOption[] {
   if (!streams.length || !current.url) return [];
   const failed = new Set(opts.failedUrls || []);
   const orig = opts.anime ? 'ja' : (opts.origLang || current.audioLangs[0] || 'en');
 
-  const isDisqualified = (s: StreamInfo) => {
-    const txt = `${s.name} ${s.title} ${s.filename || ''}`;
-    return s.qualityLabel === 'CAM' || hasUnwantedAudio(s) || isForeignHardSub(txt) || isExtra(txt);
-  };
-
   const eligible = streams.filter((s) => {
     if (!s.url) return false;
     if (s.url === current.url) return true;
-    return !failed.has(s.url) && !isDebridPlaceholderUrl(s.url) && !isDisqualified(s);
+    return !failed.has(s.url) && !isDebridPlaceholderUrl(s.url) && !isWrongStream(s, opts.title);
   });
 
   const targetLangs = [...new Set([orig, 'en', 'he'])];

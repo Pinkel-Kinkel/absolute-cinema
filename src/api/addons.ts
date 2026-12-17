@@ -52,8 +52,15 @@ function withEngine(
   rdKey: string,
   allowWebTorrent = true,
 ): StreamInfo {
-  if (s.url || !raw?.infoHash) return s;
-  const hash = String(raw.infoHash).trim().toLowerCase();
+  const magnetMatch = !raw?.infoHash && typeof s.url === 'string'
+    ? /^magnet:\?[^#]*\bxt=urn:btih:([0-9a-f]{40})\b/i.exec(s.url)
+    : null;
+  if (magnetMatch) {
+    s = { ...s, url: undefined, infoHash: magnetMatch[1].toLowerCase() };
+  }
+  const rawHash = raw?.infoHash || s.infoHash;
+  if (s.url || !rawHash) return s;
+  const hash = String(rawHash).trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(hash)) return s;
   const fileIdx = Number.isInteger(raw.fileIdx) && raw.fileIdx >= 0 ? raw.fileIdx : s.fileIdx;
   if (rdKey) {

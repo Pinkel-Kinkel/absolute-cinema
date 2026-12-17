@@ -1,5 +1,5 @@
 import type { StreamInfo } from '../types';
-import { isCamRip, isExtra, isForeignHardSub } from './streams.ts';
+import { isCamRip, isExtra, isForeignHardSub, isHardCodedSub } from './streams.ts';
 
 export type QualityGateReason = 'cam' | 'extra' | 'hardsub';
 type Source = Pick<StreamInfo, 'name' | 'title' | 'filename'> & Partial<Pick<StreamInfo, 'sizeBytes' | 'infoHash' | 'fileIdx'>>;
@@ -12,8 +12,8 @@ export function isProbedClip(duration?: number, expectedRuntimeSec?: number): bo
 function ownReason(s: Source, title: string): QualityGateReason | null {
   const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
   if (isExtra(text, title)) return 'extra';
-  if (isForeignHardSub(text) || /hard-?sub|korsub|\bhc\b/i.test(text)) return 'hardsub';
-  if (isCamRip(text)) return 'cam';
+  if (isForeignHardSub(text) || isHardCodedSub(text)) return 'hardsub';
+  if (isCamRip(text, title) || (!title && (s as { qualityLabel?: string }).qualityLabel === 'CAM')) return 'cam';
   return null;
 }
 

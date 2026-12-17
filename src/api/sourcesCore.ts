@@ -3,6 +3,7 @@
 // Zero DOM / Vite / Capacitor imports so Node unit tests run directly.
 import type { Kind, StreamInfo } from '../types.ts';
 import {
+  hasProperSource,
   isCamRip,
   isExtra,
   isForeignHardSub,
@@ -25,7 +26,7 @@ import {
 export const TORRENTIO_BASE = 'https://torrentio.strem.fun';
 const IMDB_VIDEO_RE = /^tt\d+(?::\d+:\d+)?$/;
 const VIDEO_EXT_RE = /\.(?:mkv|mp4|avi|mov|webm|m4v|ts|m2ts|wmv|flv|mpg|mpeg)$/i;
-const EXTRA_PATH_RE = /(?:^|[\\/\s])extras?[\\/]/i;
+const EXTRA_PATH_RE = /(?:^|[\\/\r\n])extras?[\\/]/i;
 
 export interface ExtraSourcesSettings {
   rdKey?: string;
@@ -241,11 +242,13 @@ function combineDuplicates(a: StreamInfo, b: StreamInfo): StreamInfo {
     .map((l) => l.replace(/^\[RD[^\]]*\]\s*/i, '').trim())
     .find(Boolean);
 
-  // Never lose CAM, extra, or foreign-hardsub signals when deduping an addon stream with Torrentio
+  // Never lose CAM, extra, foreign-hardsub, or proper-source/release tags when deduping an addon stream with Torrentio
   const secCam = secondary.qualityLabel === 'CAM' || isCamRip(secText);
   if (secCam) {
     qualityLabel = 'CAM';
     if (!isCamRip(priText)) title = title ? `${title}\n${secFirstLine || 'CAM'}` : (secFirstLine || 'CAM');
+  } else if (hasProperSource(secText) && !hasProperSource(priText) && secFirstLine) {
+    title = title ? `${title}\n${secFirstLine}` : secFirstLine;
   }
   if (isExtra(secText) && !isExtra(priText) && !EXTRA_PATH_RE.test(filename || '')) {
     if (secFirstLine) title = title ? `${title}\n${secFirstLine}` : secFirstLine;

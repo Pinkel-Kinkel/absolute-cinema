@@ -3,8 +3,8 @@
 // and which copies of a title already proved bad, so the player moves on by itself.
 import type { Cue, StreamInfo, SubtitleTrack } from '../types';
 import {
-  hasUnwantedAudio, isBrowserSafeAudio, isDebridPlaceholder, isDebridPlaceholderUrl,
-  isExtra, isForeignHardSub, isHardVideoProbe, isLikelyHardVideo, isRawAnime, isRdCached,
+  hasUnwantedAudio, isBrowserSafeAudio, isCamRip, isDebridPlaceholder, isDebridPlaceholderUrl,
+  isExtra, isForeignHardSub, isHardVideoProbe, isKnownNotCachedRd, isLikelyHardVideo, isRawAnime, isRdCached,
   isSmoothH264Probe, isUncachedRd, likelyCompatibleAudio, likelyHasEnglishSubs,
   likelyUnsupportedAudio, parseLangs, parseQuality, type AudioContainerHint,
 } from './streams.ts';
@@ -14,6 +14,8 @@ const ISO3: Record<string, string> = {
   jpn: 'ja', eng: 'en', heb: 'he', iw: 'he', ara: 'ar', hin: 'hi', tam: 'hi', tel: 'hi', rus: 'ru', ukr: 'uk', spa: 'es', ita: 'it',
   fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', por: 'pt', tur: 'tr', per: 'fa', fas: 'fa', chi: 'zh', zho: 'zh', kor: 'ko',
   tha: 'th', vie: 'vi', ind: 'id', pol: 'pl', dut: 'nl', nld: 'nl', urd: 'ur', may: 'ms', msa: 'ms', fil: 'tl', tgl: 'tl',
+  swe: 'sv', dan: 'da', nor: 'no', nob: 'no', nno: 'no', fin: 'fi', hun: 'hu', ces: 'cs', cze: 'cs',
+  ron: 'ro', rum: 'ro', ell: 'el', gre: 'el', hrv: 'hr', srp: 'sr', slk: 'sk', slo: 'sk', bul: 'bg', cat: 'ca',
 };
 
 const TEXT_SUB_CODEC_RE = /^(subrip|srt|ass|ssa|webvtt|mov_text|text|ttml)$/i;
@@ -125,7 +127,8 @@ export function judgeProbe(p: ProbeLike, opts: JudgeProbeOpts): BadCopy | null {
   if (known.length && !known.some((l) => ok.has(l))
     && (known.length === tracks.length || (defaultLang && !ok.has(defaultLang)))) return 'audio';
   const h = p.video?.height;
-  if (h && h > 0 && h < 480) return 'resolution';
+  const w = p.video?.width;
+  if (h && h > 0 && h < 460 && (!w || w < 800)) return 'resolution';
   const dur = p.duration;
   const exp = opts.expectedRuntimeSec;
   if (!opts.isRemux && dur && Number.isFinite(dur) && dur > 0 && exp && exp > 600 && Math.abs(dur - exp) / exp > 0.25) return 'duration';
@@ -250,8 +253,11 @@ export function evaluateSilence(
 }
 
 /** A stable id for a copy that never contains its URL (addon URLs may carry a private token). */
-export function streamKey(s: Pick<StreamInfo, 'infoHash' | 'filename' | 'sizeBytes' | 'url' | 'title'>): string {
-  if (s.infoHash) return 'h:' + s.infoHash.toLowerCase();
+export function streamKey(s: Pick<StreamInfo, 'infoHash' | 'filename' | 'sizeBytes' | 'url' | 'title'> & Partial<Pick<StreamInfo, 'fileIdx'>>): string {
+  if (s.infoHash) {
+    const idx = typeof s.fileIdx === 'number' && s.fileIdx > 0 ? `:${s.fileIdx}` : '';
+    return 'h:' + s.infoHash.toLowerCase() + idx;
+  }
   if (s.filename) return 'f:' + s.filename + '|' + (s.sizeBytes || '');
   let h = 5381;
   const src = s.url || s.title || '';
@@ -260,6 +266,7 @@ export function streamKey(s: Pick<StreamInfo, 'infoHash' | 'filename' | 'sizeByt
 }
 
 const KEY = 'ac-bad-streams';
+const BAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 type BadMap = Record<string, { keys: string[]; at: number }>;
 
 function load(): BadMap {
@@ -269,7 +276,15 @@ function load(): BadMap {
       localStorage.removeItem(KEY);
       localStorage.setItem('ac-bad-streams-reset', '1');
     }
-    return JSON.parse(localStorage.getItem(KEY) || '{}') || {};
+    const raw = JSON.parse(localStorage.getItem(KEY) || '{}') || {};
+    const now = Date.now();
+    const fresh: BadMap = {};
+    for (const [id, entry] of Object.entries<any>(raw)) {
+      if (entry && Array.isArray(entry.keys) && Number.isFinite(entry.at) && now - entry.at <= BAD_TTL_MS) {
+        fresh[id] = entry;
+      }
+    }
+    return fresh;
   } catch { return {}; }
 }
 
@@ -319,15 +334,22 @@ export function nextBetter(
   ranked: StreamInfo[],
   failedUrls: string[],
   bad: string[],
-  opts?: { preferEngSubs?: boolean; preferCompatibleAudio?: boolean; preferCached?: boolean },
+  opts?: { preferEngSubs?: boolean; preferCompatibleAudio?: boolean; preferCached?: boolean; title?: string },
 ): StreamInfo | null {
   const curKey = streamKey(current);
-  // the same file from another add-on fails the same way; a copy Real-Debrid does not store is played
-  // with the app's own torrent engine instead (Player's engineFallback), which is not this list
+  // the same file from another add-on usually fails the same way; try distinct identities first,
+  // but still rescue with another addon's untried non-lazy URL if no distinct identity remains and it wasn't marked bad.
   const failedKeys = new Set(ranked.filter((s) => !!s.url && failedUrls.includes(s.url)).map(streamKey));
-  let pool = ranked.filter((s) => s.url && s.url !== current.url && !failedUrls.includes(s.url)
-    && streamKey(s) !== curKey && !failedKeys.has(streamKey(s)) && !bad.includes(streamKey(s))
-    && !isDisqualifiedCopy(s) && !isDebridPlaceholderUrl(s.url));
+  const baseEligible = ranked.filter((s) => s.url && s.url !== current.url && !failedUrls.includes(s.url)
+    && !bad.includes(streamKey(s)) && !isDisqualifiedCopy(s, opts?.title) && !isDebridPlaceholderUrl(s.url));
+  const distinct = baseEligible.filter((s) => streamKey(s) !== curKey && !failedKeys.has(streamKey(s)));
+  const dupFallback = baseEligible.filter((s) => !distinct.includes(s) && !isKnownNotCachedRd(s) && !s.url!.startsWith('rd://resolve?'));
+  let pool = distinct.length ? distinct : dupFallback;
+  if (pool.some((s) => !isKnownNotCachedRd(s))) {
+    pool = pool.filter((s) => !isKnownNotCachedRd(s));
+  } else if (pool.every((s) => isKnownNotCachedRd(s) && s.url?.startsWith('rd://resolve?'))) {
+    return null;
+  }
   if (opts?.preferCached && pool.some(isRdCached)) pool = pool.filter(isRdCached);
   if (!pool.length) return null;
   if (opts?.preferEngSubs) {
@@ -400,9 +422,10 @@ export function formatQualityBadge(opts: {
   return `${label}${hdr}`;
 }
 
-function isDisqualifiedCopy(s: StreamInfo): boolean {
-  const txt = `${s.name} ${s.title} ${s.filename || ''}`;
-  return s.qualityLabel === 'CAM' || hasUnwantedAudio(s) || isForeignHardSub(txt) || isExtra(txt);
+function isDisqualifiedCopy(s: StreamInfo, title = ''): boolean {
+  const txt = `${s.name}\n${s.title}\n${s.filename || ''}`;
+  const cam = title ? isCamRip(txt, title) : (s.qualityLabel === 'CAM' || isCamRip(txt));
+  return cam || hasUnwantedAudio(s) || isForeignHardSub(txt) || isExtra(txt, title);
 }
 
 /**
@@ -412,13 +435,13 @@ function isDisqualifiedCopy(s: StreamInfo): boolean {
  */
 export function pickProbeCandidates(
   ranked: StreamInfo[],
-  opts?: { failedUrls?: string[]; badKeys?: string[]; max?: number },
+  opts?: { failedUrls?: string[]; badKeys?: string[]; max?: number; title?: string },
 ): StreamInfo[] {
   const max = Math.max(1, opts?.max ?? 3);
   const failed = opts?.failedUrls || [];
   const bad = opts?.badKeys || [];
   const eligible = ranked.filter((s) =>
-    !!s.url && !failed.includes(s.url) && !bad.includes(streamKey(s)) && !isDebridPlaceholderUrl(s.url));
+    !!s.url && !failed.includes(s.url) && !bad.includes(streamKey(s)) && !isDebridPlaceholderUrl(s.url) && !isKnownNotCachedRd(s));
   const first = eligible[0];
   if (!first || first.isHls) return [];
 
@@ -431,7 +454,7 @@ export function pickProbeCandidates(
 
   const rest = eligible.slice(1).filter((s) => {
     if (s.isHls || !s.url || seenUrls.has(s.url) || seenKeys.has(streamKey(s))) return false;
-    if (isDisqualifiedCopy(s)) return false;
+    if (isDisqualifiedCopy(s, opts?.title)) return false;
     if (firstCached && isUncachedRd(s)) return false;
     if (smoothFloor > 0 && s.quality > 0 && s.quality < smoothFloor) return false;
     return true;
@@ -483,7 +506,7 @@ export interface ChosenProbedCandidate {
  */
 export function chooseBestProbedCandidate(
   candidates: ProbedCandidate[],
-  opts: PlayableCheckOpts & { targetQuality?: number } = {},
+  opts: PlayableCheckOpts & { targetQuality?: number; title?: string } = {},
 ): ChosenProbedCandidate | null {
   if (!candidates.length) return null;
   const first = candidates[0];
@@ -508,7 +531,7 @@ export function chooseBestProbedCandidate(
 
   const smoothFloor = minQ >= 2160 && isHardVideoProbe(first.probe?.video, first.stream) ? 1080 : minQ;
   const validSmoothSameOrHigher = evals.filter((e) =>
-    e.smooth && !isDisqualifiedCopy(e.stream) && (smoothFloor <= 0 || e.effQ >= smoothFloor));
+    e.smooth && !isDisqualifiedCopy(e.stream, opts.title) && (smoothFloor <= 0 || e.effQ >= smoothFloor));
   if (validSmoothSameOrHigher.length) {
     validSmoothSameOrHigher.sort((a, b) => {
       const cacheDiff = Number(isRdCached(b.stream)) - Number(isRdCached(a.stream));
@@ -526,12 +549,12 @@ export function chooseBestProbedCandidate(
   }
 
   const firstEval = evals[0];
-  if (firstEval.playable?.ok && !firstEval.placeholder) {
+  if (firstEval.playable?.ok && !firstEval.placeholder && !isDisqualifiedCopy(firstEval.stream, opts.title)) {
     return { stream: firstEval.stream, probe: firstEval.probe, playable: firstEval.playable, smooth: firstEval.smooth };
   }
 
   // First candidate wasn't playable: pick the best playable alternative (preferring smooth H.264 8-bit).
-  const playableAlts = evals.filter((e) => e.playable?.ok && !e.placeholder && !isDisqualifiedCopy(e.stream));
+  const playableAlts = evals.filter((e) => e.playable?.ok && !e.placeholder && !isDisqualifiedCopy(e.stream, opts.title));
   if (playableAlts.length) {
     playableAlts.sort((a, b) => {
       const smoothDiff = Number(b.smooth) - Number(a.smooth);
@@ -544,6 +567,13 @@ export function chooseBestProbedCandidate(
     });
     const win = playableAlts[0];
     return { stream: win.stream, probe: win.probe, playable: win.playable, smooth: win.smooth };
+  }
+
+  if (firstEval.placeholder || firstEval.playable?.ok === false) {
+    const unprobed = evals.find((e) => !e.probe && !e.placeholder && !isDisqualifiedCopy(e.stream, opts.title));
+    if (unprobed) {
+      return { stream: unprobed.stream, probe: unprobed.probe, playable: unprobed.playable, smooth: unprobed.smooth };
+    }
   }
 
   return { stream: firstEval.stream, probe: firstEval.probe, playable: firstEval.playable, smooth: firstEval.smooth };
@@ -562,10 +592,12 @@ export function nextSmoothSource(
     knownProbes?: Map<string, ProbeLike>;
     judgeOpts?: JudgeProbeOpts;
     allowUncachedRd?: boolean;
+    title?: string;
   },
 ): StreamInfo | null {
   const curKey = streamKey(current);
   const minQ = current.quality || 0;
+  const smoothFloor = minQ >= 2160 && isHardVideoProbe(opts?.knownProbes?.get(current.url || '')?.video, current) ? 1080 : minQ;
   const curCached = isRdCached(current);
   const sameAudio = (s: StreamInfo) => s.audioLangs.join() === current.audioLangs.join();
 
@@ -573,7 +605,7 @@ export function nextSmoothSource(
     if (!s.url || s.isHls || s.url === current.url || failedUrls.includes(s.url)) return false;
     const k = streamKey(s);
     if (k === curKey || bad.includes(k)) return false;
-    if (isDebridPlaceholderUrl(s.url) || isDisqualifiedCopy(s)) return false;
+    if (isDebridPlaceholderUrl(s.url) || isKnownNotCachedRd(s) || isDisqualifiedCopy(s, opts?.title)) return false;
     if (!opts?.allowUncachedRd && curCached && isUncachedRd(s)) return false;
 
     const probed = opts?.knownProbes?.get(s.url);
@@ -582,12 +614,12 @@ export function nextSmoothSource(
       if (opts?.judgeOpts && judgeProbe(probed, opts.judgeOpts) !== null) return false;
       if (isHardVideoProbe(probed.video, s)) return false;
       const effQ = videoResolutionQuality(probed.video?.width, probed.video?.height) || s.quality || 0;
-      if (minQ >= 720 && effQ > 0 && effQ < minQ) return false;
+      if (smoothFloor >= 720 && effQ > 0 && effQ < smoothFloor) return false;
       return true;
     }
 
     if (isLikelyHardVideo(s)) return false;
-    if (minQ >= 720 && s.quality > 0 && s.quality < minQ) return false;
+    if (smoothFloor >= 720 && s.quality > 0 && s.quality < smoothFloor) return false;
     return true;
   });
 
