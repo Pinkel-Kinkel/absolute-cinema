@@ -32,3 +32,12 @@ test('locked play button text', async () => {
   assert.equal(lockedPlayText('2026-10-01', 'en', now), null);
   assert.equal(lockedPlayText('2026-12-11', 'en', now, '2026-12-11'), null);
 });
+
+test('progress saved on a fake early copy is not shown as watching', async () => {
+  const { watchedFakeCopy } = await import('../src/lib/qualityGate.ts');
+  const at = Date.parse('2026-12-17T20:00:00Z');
+  assert.equal(watchedFakeCopy({ item: { type: 'movie', released: '2026-12-16' }, updatedAt: at }), true);
+  assert.equal(watchedFakeCopy({ item: { type: 'movie', released: '2026-12-16' }, updatedAt: at }, true), false); // streaming film
+  assert.equal(watchedFakeCopy({ item: { type: 'movie', released: '2026-10-01' }, updatedAt: at }), false);
+  assert.equal(watchedFakeCopy({ item: { type: 'series', released: '2026-12-16' }, updatedAt: at }), false);
+});

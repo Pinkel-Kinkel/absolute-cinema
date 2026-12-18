@@ -90,3 +90,8 @@ export function isQualityGateFresh(cached: QualityGateCache | null, now = Date.n
   if (!cached || !Number.isFinite(cached.checkedAt) || cached.checkedAt > now) return false;
   return now - cached.checkedAt < maxAgeMs;
 }
+
+/** Progress saved on a film while it was only in cinemas came from a fake copy: not shown as 'watching'. */
+export function watchedFakeCopy(h: { item: { type: string; released?: string }; updatedAt: number } | undefined, digitalOut = false): boolean {
+  return !!h && h.item.type === 'movie' && !digitalOut && tooEarlyForDigital(h.item.released, new Date(h.updatedAt));
+}

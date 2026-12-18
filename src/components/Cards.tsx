@@ -13,7 +13,7 @@ import { usePoster } from '../api/heposters';
 import { useSeasonArt } from '../api/seasonArt';
 import { getState, useStore } from '../store';
 import { buildProfile, matchPercent } from '../lib/recommend';
-import { EARLIEST_DIGITAL_DAYS, readQualityGate } from '../lib/qualityGate';
+import { EARLIEST_DIGITAL_DAYS, readQualityGate, watchedFakeCopy } from '../lib/qualityGate';
 import { useLang, useT } from '../i18n';
 import { getJson } from '../api/http';
 import { cleanCjkText, fetchDigitalOut, hasCjk, isTmdbImageUrl, peekDigitalOut, peekHebrewCard, tmdbFindImdb, tmdbHebrewCard, tmdbLocalize, type TmdbHeCard } from '../api/tmdb';
@@ -190,7 +190,8 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
   const profile = useProfile();
   const h = useStore((s) => s.history[item.id]);
   const match = showMatch ? matchPercent(profile, item) : null;
-  const progress = h && !h.finished && h.duration ? h.position / h.duration : 0;
+  const tid = cardTmdbId(item);
+  const progress = h && !h.finished && h.duration && !watchedFakeCopy(h, !!(tid && peekDigitalOut(tid))) ? h.position / h.duration : 0;
   const t = useT();
   const lang = useLang();
   const baseName = useNameInLang(item, near);
