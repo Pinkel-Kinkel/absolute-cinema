@@ -117,7 +117,7 @@ test('pickAltAudioStreams supports non-anime multi-language copies (e.g. Korean 
   );
 });
 
-test('Player.tsx renders dedicated audio button in both phone and tablet/desktop control rows when >1 audio option exists', () => {
+test('audio is reachable on phone (own button) and desktop (one subtitles + audio button, Netflix-like)', () => {
   const src = read('src/pages/Player.tsx');
   const phoneRowStart = src.indexOf('<div className="pl-phone-row">');
   const desktopRowStart = src.indexOf('<div className="pl-controls">');
@@ -127,7 +127,9 @@ test('Player.tsx renders dedicated audio button in both phone and tablet/desktop
   const phoneRow = src.slice(phoneRowStart, desktopRowStart);
   const desktopRow = src.slice(desktopRowStart, menuStart);
   assert.match(phoneRow, /hasAudioOptions[\s\S]{0,200}setMenu\(menu === 'audio' \? null : 'audio'\)[\s\S]{0,120}<IconAudio \/>/);
-  assert.match(desktopRow, /hasAudioOptions[\s\S]{0,200}setMenu\(menu === 'audio' \? null : 'audio'\)[\s\S]{0,120}<IconAudio \/>/);
+  assert.match(desktopRow, /setMenu\(menu === 'subs' \? null : 'subs'\)[\s\S]{0,160}<IconSubs \/>/);
+  // the subtitles menu lists the audio choices too
+  assert.match(src.slice(menuStart), /menu === 'subs' && \([\s\S]{0,200}t\('audio'\)/);
 });
 
 test('anime audio: unnamed extra voice tracks stay in the menu; dual file prefers single-language copies', async () => {
