@@ -2619,6 +2619,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     }
 
     if (!current?.url || !ffmpegOkRef.current) return;
+    // a browser track we could not match to the file: its number means nothing to the server
+    if (a.source === 'native' && a.probeIndex === undefined) return;
     const curPos = getRealTime();
     const targetProbeIdx = a.probeIndex ?? a.i;
     const directIdx = probeTracksRef.current[0]?.i ?? 0;

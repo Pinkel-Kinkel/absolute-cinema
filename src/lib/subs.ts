@@ -280,21 +280,24 @@ export function mergeNativeAudioTracks(
     }
   });
 
-  // Pass 2: match remaining untagged native tracks to unused decodable probed tracks in stream order.
+  // Pass 2: untagged browser tracks are matched by position, never by counting what is left over.
+  // The browser lists the file's tracks in stream order and skips only the ones it cannot decode, so the
+  // n-th browser track is the n-th probed track (nothing skipped) or the n-th decodable one (some skipped).
+  // If neither count fits, the mapping is a guess: leave the track unmapped (it can still be switched in
+  // the browser, it is just never sent to the server under a wrong number).
   const unmatchedNative = raw.map((a, idx) => ({ a, idx })).filter(({ idx }) => !matched[idx]);
   if (unmatchedNative.length) {
-    const unusedSafe = probed.filter((p) => !usedProbe.has(p.i) && canDecode(p));
-    const unusedAny = probed.filter((p) => !usedProbe.has(p.i));
-    const pool = unusedSafe.length >= unmatchedNative.length
-      ? unusedSafe
-      : (unusedAny.length === unmatchedNative.length ? unusedAny : unusedSafe);
-    unmatchedNative.forEach(({ idx }, k) => {
-      const hit = pool[k];
-      if (hit) {
-        matched[idx] = hit;
-        usedProbe.add(hit.i);
-      }
-    });
+    const decodable = probed.filter(canDecode);
+    const order = raw.length === probed.length ? probed : raw.length === decodable.length ? decodable : null;
+    if (order) {
+      unmatchedNative.forEach(({ idx }) => {
+        const hit = order[idx];
+        if (hit && !usedProbe.has(hit.i)) {
+          matched[idx] = hit;
+          usedProbe.add(hit.i);
+        }
+      });
+    }
   }
 
   const maxProbeI = probed.reduce((m, p) => Math.max(m, p.i), -1);

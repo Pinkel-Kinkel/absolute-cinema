@@ -286,3 +286,16 @@ test('two tracks in the same language: only the one playing gets the checkmark',
   assert.equal(isAudioTrackChecked(tracks[0], tracks, 1, menu), true);
   assert.equal(isAudioTrackChecked(tracks[2], tracks, 1, menu), false);
 });
+
+test('untagged browser tracks keep their place when the browser skips an undecodable track in between', async () => {
+  const { mergeNativeAudioTracks } = await import('../src/lib/subs.ts');
+  // the file: 0 AAC, 1 TrueHD (browser cannot play it), 2 AAC; all untagged
+  const probed = [{ i: 0, label: '#1', codec: 'aac' }, { i: 1, label: '#2', codec: 'truehd' }, { i: 2, label: '#3', codec: 'aac' }];
+  const raw = [{ language: '', label: '' }, { language: '', label: '' }];
+  const out = mergeNativeAudioTracks(raw, probed as any, (c) => c !== 'truehd');
+  assert.equal(out.find((a) => a.nativeIndex === 0)?.probeIndex, 0);
+  assert.equal(out.find((a) => a.nativeIndex === 1)?.probeIndex, 2); // not 1: that is the skipped TrueHD track
+  // counts that fit neither way: no guessed mapping
+  const odd = mergeNativeAudioTracks([{ language: '', label: '' }, { language: '', label: '' }], [{ i: 0, label: '#1', codec: 'aac' }, { i: 1, label: '#2', codec: 'truehd' }, { i: 2, label: '#3', codec: 'truehd' }] as any, (c) => c !== 'truehd');
+  assert.equal(odd.filter((a) => a.nativeIndex !== undefined && a.probeIndex !== undefined).length, 0);
+});
