@@ -311,6 +311,9 @@ export interface LazyResolveBatchResult {
   rdError: boolean;
 }
 
+// extra wait for a smooth H.264 alternative when the top copy is already ready
+const SMOOTH_CHECK_CAP_MS = 2000;
+
 export async function resolveTopRdCandidates(
   ranked: StreamInfo[],
   opts: LazyResolveBatchOpts,
@@ -375,6 +378,7 @@ export async function resolveTopRdCandidates(
       onAttempt: () => { attempted++; },
       onRdError: () => { rdError = true; },
       earlyWin: false,
+      capFromStart: true,
     });
     return { streams: working, uncachedUrls, resolvedByOrigUrl, attempted, rdError };
   }
@@ -416,7 +420,7 @@ async function runParallelBatch(
   resolvedByOrigUrl: Map<string, StreamInfo>,
   uncachedUrls: string[],
   skipSet: Set<string>,
-  hooks: { onAttempt: () => void; onRdError: () => void; earlyWin: boolean },
+  hooks: { onAttempt: () => void; onRdError: () => void; earlyWin: boolean; capFromStart?: boolean },
 ): Promise<boolean> {
   const ctrls = targets.map(() => new AbortController());
   const abortAll = () => ctrls.forEach((c) => c.abort());
@@ -425,6 +429,7 @@ async function runParallelBatch(
   const state: Array<'pending' | 'cached' | 'uncached' | 'error'> = targets.map(() => 'pending');
   let finished = false;
   let foundAnyCached = false;
+  let capTimer: ReturnType<typeof setTimeout> | undefined;
 
   try {
     await new Promise<void>((resolveAll) => {
@@ -448,11 +453,15 @@ async function runParallelBatch(
               done();
               return;
             }
-            // Top cached copy is HEVC/10-bit on PC: wait for a smooth alternative in this batch if one is still pending
+            // Top cached copy is HEVC/10-bit on PC: wait for a smooth alternative in this batch if one is still pending,
+            // but only a couple of seconds: a ready copy beats a slow alternative
+            if (!capTimer) capTimer = setTimeout(done, SMOOTH_CHECK_CAP_MS);
           }
         }
       };
 
+      // the top copy is already playable (direct link): the smooth-copy check gets a short window only
+      if (hooks.capFromStart) capTimer = setTimeout(done, SMOOTH_CHECK_CAP_MS);
       targets.forEach((t, k) => {
         hooks.onAttempt();
         Promise.resolve()
@@ -489,6 +498,7 @@ async function runParallelBatch(
       });
     });
   } finally {
+    clearTimeout(capTimer);
     opts.signal?.removeEventListener('abort', abortAll);
   }
   return foundAnyCached;

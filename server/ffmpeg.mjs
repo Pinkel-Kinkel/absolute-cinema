@@ -119,7 +119,7 @@ const probes = new Map();
 
 async function resolveFinalUrl(url) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 4500);
+  const timer = setTimeout(() => ctrl.abort(), 2500);
   try {
     let r = await fetch(url, { method: 'HEAD', redirect: 'follow', signal: ctrl.signal });
     if (r.status === 405 || r.status === 501) {
@@ -136,11 +136,11 @@ async function resolveFinalUrl(url) {
 
 function runProbe(url) {
   return new Promise((resolve, reject) => {
-    const args = ['-v', 'error', ...INPUT, '-probesize', '5M', '-analyzeduration', '5M', '-print_format', 'json', '-show_format', '-show_streams', '-show_chapters', '-i', url];
+    const args = ['-v', 'error', ...INPUT, '-probesize', '3M', '-analyzeduration', '3M', '-print_format', 'json', '-show_format', '-show_streams', '-show_chapters', '-i', url];
     const p = spawn(FFPROBE, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     const chunks = [];
     let size = 0;
-    const timer = setTimeout(() => { p.kill(); reject(Object.assign(new Error('timeout'), { code: 'TIMEOUT' })); }, 30000);
+    const timer = setTimeout(() => { p.kill(); reject(Object.assign(new Error('timeout'), { code: 'TIMEOUT' })); }, 15000);
     p.stdout.on('data', (c) => { size += c.length; if (size > 5e6) p.kill(); else chunks.push(c); });
     p.on('error', (e) => { clearTimeout(timer); reject(e); });
     p.on('close', (code) => {

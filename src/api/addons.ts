@@ -12,6 +12,7 @@ import {
   mergeStreams,
   rdBlocked,
   rdCache,
+  torrentioStreamUrl,
   type ExtraSourcesSettings,
 } from './sources';
 import type { Kind, StreamInfo, SubtitleTrack } from '../types';
@@ -138,6 +139,23 @@ async function installed(): Promise<{ url: string; m: Manifest }[]> {
 
 export interface StreamResult { streams: StreamInfo[]; streamAddons: number; failed: number }
 
+const STREAM_ADDON_TIMEOUT = 8000;
+const STREAM_GRACE_MS = 3000;
+
+/** Starts the stream requests early (same URLs as getStreams, answers memoised by getJson) so they run while the title info loads. */
+export async function warmStreams(type: Kind, videoId: string): Promise<void> {
+  try {
+    const all = await installed();
+    for (const a of all) {
+      if (supports(a.m, 'stream', type, videoId)) void getJson(`${addonBase(a.url)}/stream/${type}/${encodeURIComponent(videoId)}.json`, { ttl: 1800 }).catch(() => {});
+    }
+    if (isExtraSourcesEnabled(getState().settings as ExtraSourcesSettings)) {
+      const u = torrentioStreamUrl(type, videoId, videoId.split(':')[0]);
+      if (u) void getJson(u, { ttl: 1800 }).catch(() => {});
+    }
+  } catch { /* warm-up only */ }
+}
+
 export async function getStreams(
   type: Kind,
   videoId: string,
@@ -150,23 +168,33 @@ export async function getStreams(
   const extraEnabled = isExtraSourcesEnabled(getState().settings as ExtraSourcesSettings);
   let failed = 0;
 
-  const addonPromise = Promise.all(targets.map(async ({ url, m }) => {
-    try {
-      const j = await withTimeout(getJson(`${addonBase(url)}/stream/${type}/${encodeURIComponent(videoId)}.json`, { ttl: 1800 }), 30000);
-      return (j.streams || []).map((s: any) => withEngine(s, parseStream(s, m.name, ctx.originalLang, !!ctx.anime), ep, rdKey, true));
-    } catch {
-      failed++;
-      return [] as StreamInfo[];
-    }
-  }));
-
-  const extraPromise = extraEnabled
-    ? fetchTorrentioStreams(type, videoId, ctx).then((list) =>
-        // without Real-Debrid the PC plays these with its own torrent engine
-        list.map((s) => withEngine({ infoHash: s.infoHash, fileIdx: s.fileIdx }, s, ep, rdKey, true)))
-    : Promise.resolve([] as StreamInfo[]);
-
-  const [lists, extraStreams] = await Promise.all([addonPromise, extraPromise]);
+  const lists: StreamInfo[][] = targets.map(() => []);
+  let extraStreams: StreamInfo[] = [];
+  // One slow add-on must not stall the start: each answer gets STREAM_ADDON_TIMEOUT, and once something
+  // useful is in, the others get only a short grace window.
+  await new Promise<void>((resolve) => {
+    let pending = targets.length + 1;
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    const one = (nonEmpty: boolean) => {
+      if (--pending <= 0) { clearTimeout(grace); resolve(); return; }
+      if (nonEmpty && !grace) grace = setTimeout(resolve, STREAM_GRACE_MS);
+    };
+    targets.forEach(async ({ url, m }, i) => {
+      try {
+        const j = await withTimeout(getJson(`${addonBase(url)}/stream/${type}/${encodeURIComponent(videoId)}.json`, { ttl: 1800 }), STREAM_ADDON_TIMEOUT);
+        lists[i] = (j.streams || []).map((s: any) => withEngine(s, parseStream(s, m.name, ctx.originalLang, !!ctx.anime), ep, rdKey, true));
+      } catch {
+        failed++;
+      }
+      one(lists[i].length > 0);
+    });
+    (extraEnabled
+      ? fetchTorrentioStreams(type, videoId, ctx).then((list) =>
+          // without Real-Debrid the PC plays these with its own torrent engine
+          list.map((s) => withEngine({ infoHash: s.infoHash, fileIdx: s.fileIdx }, s, ep, rdKey, true)))
+      : Promise.resolve([] as StreamInfo[])
+    ).catch(() => [] as StreamInfo[]).then((list) => { extraStreams = list; one(list.length > 0); });
+  });
   const free = freeFilmStreams(videoId);
   const streams = mergeStreams([...free, ...lists.flat()], extraStreams);
   const hasOwnSearch = extraEnabled && (extraStreams.length > 0 || !!rdKey);
@@ -185,7 +213,7 @@ export async function getSubtitles(type: Kind, videoId: string, file: { hash?: s
   const tail = extra.length ? '/' + extra.join('&') : '';
   const lists = await Promise.all(targets.map(async ({ url }) => {
     try {
-      const j = await withTimeout(getJson(`${addonBase(url)}/subtitles/${type}/${encodeURIComponent(videoId)}${tail}.json`, { ttl: 3600 }), 20000);
+      const j = await withTimeout(getJson(`${addonBase(url)}/subtitles/${type}/${encodeURIComponent(videoId)}${tail}.json`, { ttl: 3600 }), 10000);
       return (j.subtitles || []) as any[];
     } catch { return []; }
   }));

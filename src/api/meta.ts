@@ -137,6 +137,7 @@ function dedupe(items: Item[]) {
 
 // ---------- details ----------
 const metaCache = new Map<string, Promise<Meta>>();
+const coreMetaCache = new Map<string, Promise<Meta>>();
 export function getMeta(type: Kind, id: string): Promise<Meta> {
   const { tmdbKey, lang } = cfg();
   const k = `${lang}|${tmdbKey ? 1 : 0}|${type}|${id}`;
@@ -148,7 +149,20 @@ export function getMeta(type: Kind, id: string): Promise<Meta> {
   return metaCache.get(k)!;
 }
 
-async function loadMeta(type: Kind, id: string): Promise<Meta> {
+/** Same as getMeta without the 'more like this' row (a catalog fetch + IMDb votes the player never shows). */
+export function getMetaCore(type: Kind, id: string): Promise<Meta> {
+  const { tmdbKey, lang } = cfg();
+  const k = `${lang}|${tmdbKey ? 1 : 0}|${type}|${id}`;
+  if (metaCache.has(k)) return metaCache.get(k)!;
+  if (!coreMetaCache.has(k)) {
+    const p = loadMeta(type, id, true);
+    coreMetaCache.set(k, p);
+    p.catch(() => coreMetaCache.delete(k));
+  }
+  return coreMetaCache.get(k)!;
+}
+
+async function loadMeta(type: Kind, id: string, core = false): Promise<Meta> {
   const { tmdbKey, lang } = cfg();
   let meta: Meta;
   let cine: Meta | null = null;
@@ -221,8 +235,8 @@ async function loadMeta(type: Kind, id: string): Promise<Meta> {
       if (!meta.logo && !(lang === 'he') && tv.logo) meta.logo = tv.logo;
     }
   }
-  if (!meta.similar?.length) meta.similar = await similarFromCatalog(meta).catch(() => []);
-  if (meta.similar?.length) meta.similar = await wellKnownOnly(meta.similar);
+  if (!core && !meta.similar?.length) meta.similar = await similarFromCatalog(meta).catch(() => []);
+  if (!core && meta.similar?.length) meta.similar = await wellKnownOnly(meta.similar);
   register([meta], lang);
   return meta;
 }

@@ -67,7 +67,7 @@ export async function fetchTorrentioStreams(
   if (!url) return [];
   try {
     // Never pass auth headers or any RD token to Torrentio.
-    const j = await withTimeout(getJson<{ streams?: any[] }>(url, { ttl: 1800 }), 12000);
+    const j = await withTimeout(getJson<{ streams?: any[] }>(url, { ttl: 1800 }), 8000);
     return parseTorrentioStreams(j?.streams || [], ctx);
   } catch {
     return [];

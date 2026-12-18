@@ -5,10 +5,10 @@ import '../components/qualityGate.css';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Hls from 'hls.js';
-import { getMeta, hebrewNames, seasonEpisodes } from '../api/meta';
+import { getMetaCore, hebrewNames, seasonEpisodes } from '../api/meta';
 import { cinemetaMeta, cinemetaSearch } from '../api/cinemeta';
 import { tmdbLocalize } from '../api/tmdb';
-import { activeRdKey, getStreams, getSubtitles } from '../api/addons';
+import { activeRdKey, getStreams, getSubtitles, warmStreams } from '../api/addons';
 import { isLazyRdUrl, resolveSingleLazyStream, resolveTopCandidates } from '../api/sources';
 import { useSeasonArt } from '../api/seasonArt';
 import {
@@ -1093,16 +1093,17 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       let got: Cue[] = cached || [];
       if (!cached) {
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 25000);
-        got = await streamEmbeddedVtt(emb.url, emb.lang, ctrl.signal, (partial) => { got = partial; }).catch(() => got);
+        const timer = setTimeout(() => ctrl.abort(), 12000);
+        // ~40 lines are plenty to vote with: stop reading the file once we have them
+        got = await streamEmbeddedVtt(emb.url, emb.lang, ctrl.signal, (partial) => { got = partial; if (partial.length >= 40) ctrl.abort(); }).catch(() => got);
         clearTimeout(timer);
       }
       if (got.length >= 25) cands.push({ cues: got, release: 1000 });
     }
     const authoritative = cands.some((c) => c.release >= 1000);
-    for (const tr of pool) {
-      try { const c = await load(tr); if (c.length) cands.push({ cues: c, release: tr.score }); } catch { /* skip */ }
-    }
+    // candidates load in parallel (order kept)
+    const loaded = await Promise.all(pool.map((tr) => load(tr).catch(() => [] as Cue[])));
+    pool.forEach((tr, i) => { if (loaded[i].length) cands.push({ cues: loaded[i], release: tr.score }); });
     if (!isLive()) return null;
     for (const c of cands) c.alignment = alignTimingCandidate(cues, c.cues);
     const best = pickTimingShift(cues, cands);
@@ -1241,10 +1242,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [firstFrame, setFirstFrame] = useState(false);
   // A title opens ready to watch: the loading screen stays until the subtitles are synced to the sound,
   // so the timing never shifts after you started watching. New title = hold again.
-  // PC: the server reads the sound from the file (video paused). Phone app: the film plays silently and
+  // PC: playback starts at the first frame; the server reads the sound from the file in the background and
+  // the lines stay hidden until synced. Phone app: the film plays silently and
   // faster behind the loading screen while the app listens, then starts over from the right point.
   const silentListen = runMode !== 'server' && !direct && Capacitor.isNativePlatform() && !document.documentElement.classList.contains('tv');
-  const wantsHold = (runMode === 'server' || silentListen) && !direct;
+  // PC: no hold. The film starts at the first frame; lines that are not synced yet stay hidden and appear once synced.
+  const wantsHold = silentListen && !direct;
   const holdRef = useRef(wantsHold);
   const [holding, setHolding] = useState(holdRef.current);
   const holdFromRef = useRef<number | null>(null);
@@ -1420,9 +1423,13 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   useEffect(() => {
     let live = true;
     if (direct) { setMeta({ id, type: 'movie', name: direct.name } as Meta); return () => { live = false; }; }
-    getMeta(type, id).then((m) => live && setMeta(m)).catch(() => live && setFatal(true));
+    getMetaCore(type, id).then((m) => live && setMeta(m)).catch(() => live && setFatal(true));
     return () => { live = false; };
   }, [type, id, lang]);
+  // IMDb ids: the stream add-ons are asked at once, while the title info is still loading
+  useEffect(() => {
+    if (!direct && /^tt\d+/.test(videoId)) void warmStreams(type, videoId);
+  }, [type, videoId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const imdbId = useMemo(() => meta?.imdbId || (/^tt\d+$/.test(id) ? id : undefined), [meta?.imdbId, id]);
   const anime = !!meta?.anime || (origLang === 'ja' && (meta?.genres || []).some((g) => /anim/i.test(g)));
@@ -1762,17 +1769,19 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         const results: ProbedCandidate[] = candidates.map((stream) => ({ stream, probe: null }));
         const settled = candidates.map(() => false);
         let fastWin: StreamInfo | null = null;
+        let graceTimer: ReturnType<typeof setTimeout> | undefined;
         await new Promise<void>((resolve) => {
           let remaining = candidates.length;
           const finish = (win?: StreamInfo) => {
             if (fastWin) return;
             if (win) fastWin = win;
+            clearTimeout(graceTimer);
             parCtrl.abort();
             resolve();
           };
           candidates.forEach((cand, idx) => {
             const abs = new URL(cand.url!, location.href).href;
-            probeStreamOnce(abs, parCtrl.signal, cand.torrentId ? 12000 : 8000).then(({ data, unavailable }) => {
+            probeStreamOnce(abs, parCtrl.signal, cand.torrentId ? 7000 : 5000).then(({ data, unavailable }) => {
               if (!live || fastWin) return;
               if (unavailable) {
                 ffmpegOkRef.current = false;
@@ -1792,11 +1801,27 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                   finish(bestSoFar.stream);
                   return;
                 }
+                // #0 plays but is HEVC/10-bit: alternatives that are no smoother cannot win, so go now;
+                // otherwise give the others only a short window
+                if (settled[0] && bestSoFar && bestSoFar.playable?.ok && bestSoFar.stream.url === candidates[0].url) {
+                  if (candidates.slice(1).every((c) => isLikelyHardVideo(c))) {
+                    finish(bestSoFar.stream);
+                    return;
+                  }
+                  if (!graceTimer) {
+                    graceTimer = setTimeout(() => {
+                      if (!live || fastWin) return;
+                      const best = chooseBestProbedCandidate(results.filter((r, i) => settled[i]), checkOpts);
+                      finish((best?.playable?.ok ? best.stream : candidates[0]));
+                    }, 2500);
+                  }
+                }
               }
               if (--remaining <= 0) resolve();
             });
           });
         });
+        clearTimeout(graceTimer);
         if (!live) return;
         const chosen = fastWin || chooseBestProbedCandidate(results, checkOpts)?.stream || first;
         for (const item of results) {
@@ -2233,7 +2258,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           }
         };
 
-        const probeTimeoutMs = current.torrentId ? 20000 : 12000;
+        const probeTimeoutMs = current.torrentId ? 15000 : 8000;
         const { data: j, unavailable } = await probeStreamOnce(absUrl, probeCtrl.signal, probeTimeoutMs);
         if (cancelled) return;
         if (unavailable) {
@@ -2291,23 +2316,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           return;
         }
 
-        // Anime without embedded English text subtitles: if audio/res/duration are fine and another stream exists,
-        // wait briefly (up to 2 s) for addon subtitles so we can fail over cleanly before starting playback.
-        const earlyFail = judgeProbe(j, { ...judgeOptsRef.current, expectedRuntimeSec: metaRuntimeRef.current });
-        const embEng = hasEmbeddedEngSub(j.subtitles);
-        const hasAlt = !direct && !!streams && manualUrlRef.current !== current.url
-          && !!nextBetter(current, streams, failedUrlsRef.current, badStreams(id), { preferEngSubs: true });
-        if (!earlyFail && anime && !embEng && hasAlt) {
-          const os = onlineSubsRef.current;
-          if (os.url === current.url && !os.done && !os.hasEng) {
-            await Promise.race([
-              os.promise,
-              new Promise<void>((resolve) => setTimeout(resolve, 2000)),
-            ]);
-            if (cancelled) return;
-          }
-        }
-
+        // Anime without embedded English subtitles: no wait here; the subtitle failover effect below fails over
+        // once the probe and the add-on subtitles have both answered.
         const osNow = onlineSubsRef.current;
         const sameSubUrl = osNow.url === current.url;
         const hasAddonEngSubs = sameSubUrl
@@ -2847,7 +2857,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     });
     const cur = subSelRef.current;
     // Once watching, a "better" file in the same language would mean re-syncing mid-film: keep the one shown.
-    if (cur && picked && startedAt.current && !holdRef.current && cur.lang === picked.lang && !failedSubsRef.current.has(cur.id)) return;
+    if (cur && picked && startedAt.current && !holdRef.current && onlineSubsDoneUrl === current?.url && cur.lang === picked.lang && !failedSubsRef.current.has(cur.id)) return;
     // Never abort/refetch the exact same subtitle track when score metadata refreshes.
     if (cur && picked && cur.id === picked.id && cur.url === picked.url) return;
     // Keep already-working online subtitles in the same language UNLESS a materially better release-matched or hash-synced track arrived.
@@ -3246,7 +3256,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       return;
     }
     setSubSyncPending(true);
-    // the PC reads the sound from the file itself: no need to wait for playback (it is held paused)
+    // the PC reads the sound from the file itself: no need to wait for playback
     if (!playing && !viaServer) return;
     audioStopRef.current?.();
     audioSyncKey.current = key;
@@ -3258,15 +3268,18 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       if (timingOptionsRef.current.length > 1) return [...timingOptionsRef.current];
       const pool = (allSubTracksRef.current || []).filter((x) => !x.embedded && !isSignsSub(x) && x.id !== soundTrack.id && (x.lang === 'eng' || x.lang === 'heb')).slice(0, 5);
       const out = [0];
-      for (const tr of pool) {
-        if (cancelled) break;
+      // fetched in parallel, merged in pool order
+      const found = await Promise.all(pool.map(async (tr) => {
+        if (cancelled) return null;
         try {
           const path = '/api/subtitle?url=' + encodeURIComponent(tr.url) + '&lang=' + tr.lang;
           const r = await (runMode === 'server' ? fetch(path, { signal: request.signal }) : api(path));
           const list: Cue[] = r.ok ? ((await r.json())?.cues || []) : [];
-          const a = list.length ? align(baseline, list) : null;
-          if (a && a.ratio === 1 && a.confidence >= 0.3 && a.matched >= 25 && !out.some((o) => Math.abs(o - a.offset) < 0.6)) out.push(Math.round(a.offset * 100) / 100);
-        } catch { /* skip */ }
+          return list.length ? align(baseline, list) : null;
+        } catch { return null; }
+      }));
+      for (const a of found) {
+        if (a && a.ratio === 1 && a.confidence >= 0.3 && a.matched >= 25 && !out.some((o) => Math.abs(o - a.offset) < 0.6)) out.push(Math.round(a.offset * 100) / 100);
       }
       return out;
     })();
@@ -3301,12 +3314,13 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const listenLive = () => {
       request.abort();
       setSyncDoneId(soundTrack.id);
+      setSubSyncPending(false);
       stopListening = listenForSpeech(el, 120, (samples) => { void finish(samples); });
     };
     const giveUp = window.setTimeout(() => {
       if (viaServer && !got.length && !cancelled && canHear(el)) { listenLive(); return; }
       void finish(got.length ? got : null);
-    }, viaServer ? 40000 : 150000);
+    }, viaServer ? 30000 : 150000);
     // phone/TV listen for about two minutes: the lines are not held back that long; they show after
     // 20 s with the best timing known so far, and the sound result still corrects them when it arrives
     const softReveal = viaServer ? 0 : window.setTimeout(() => { if (audioSyncKey.current === key) setSubSyncPending(false); }, 20000);
@@ -3318,8 +3332,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const here = Math.max(30, Math.round(getRealTime()));
       // a torrent downloads in order: read the sound just ahead (far windows would wait for pieces nobody has yet)
       const fromTorrent = !!current?.torrentId || current!.url!.includes('/api/torrent/');
-      const starts = (fromTorrent ? [here] : [here, here + 700, here + 1400]).map((x) => (dur > 400 ? Math.min(x, dur - 200) : x)).filter((x, i, l) => l.indexOf(x) === i);
-      Promise.all(starts.map((from) => fetch('/api/speech?url=' + encodeURIComponent(current!.url!) + '&from=' + from + '&dur=' + (fromTorrent ? 100 : 150) + '&a=' + a, { signal: request.signal })
+      const starts = (fromTorrent ? [here] : [here, here + 700]).map((x) => (dur > 400 ? Math.min(x, dur - 200) : x)).filter((x, i, l) => l.indexOf(x) === i);
+      Promise.all(starts.map((from) => fetch('/api/speech?url=' + encodeURIComponent(current!.url!) + '&from=' + from + '&dur=' + (fromTorrent ? 70 : 80) + '&a=' + a, { signal: request.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((j) => { if (Array.isArray(j?.samples)) for (const [tt, e] of j.samples as [number, number][]) got.push({ t: tt, e }); })
         .catch(() => null)))
@@ -4344,7 +4358,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       </div> : null}
       <Reactions />
       {/* no "syncing" banner during playback: syncing happens behind the loading screen; a late result is applied quietly */}
-      <SubtitleOverlay fill={fill} videoRef={video} cues={(subSyncPending && holding) || (!autoTrEnabled && !!subSel && !subSel.synced && !subSel.embedded && !familyReady) || (autoTrEnabled && !autoTrSoundReady) ? NO_CUES : displayedCues} offset={offset} rtl={rtlSub} autoTranslated={autoTrEnabled} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
+      <SubtitleOverlay fill={fill} videoRef={video} cues={(subSyncPending && (holding || (runMode === 'server' && !direct))) || (!autoTrEnabled && !!subSel && !subSel.synced && !subSel.embedded && !familyReady) || (autoTrEnabled && !autoTrSoundReady) ? NO_CUES : displayedCues} offset={offset} rtl={rtlSub} autoTranslated={autoTrEnabled} playing={playing} remuxGen={remuxGen} getTime={getRealTime} onDragChange={setSubtitleDragging} />
 
       <AnimatePresence>
         {!qualityGate && !sourcesOpen && ((!fatal && streams?.length !== 0 && (!firstFrame || holding || nativeMode !== 'off')) || debridPreparing) ? (
