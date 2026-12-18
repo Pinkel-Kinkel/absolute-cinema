@@ -220,6 +220,10 @@ export function Hero({
 
   const curMetaKey = cur ? `${lang}|${tmdbKey ? 1 : 0}|${cur.type}|${cur.id}` : '';
   const curMeta = curMetaKey ? metaMap[curMetaKey] : undefined;
+  // until the details load, the list item's own date already says whether the film is only in cinemas
+  const lockedFull = curMeta ? curMeta.release : (cur?.type === 'movie' ? lockedPlayText(cur.released, lang) : null);
+  // short on the button ('In cinemas now'), the whole sentence as its tooltip
+  const lockedText = lockedFull && /cinemas|בקולנוע/.test(lockedFull) ? lockedFull.split(' · ')[0] : lockedFull;
   const heroItem = useMemo<Item>(() => {
     if (!cur) return { id: '', type: 'movie', name: '' };
     if (!curMeta) return cur;
@@ -358,15 +362,15 @@ export function Hero({
                 </div>
               ) : null}
               <div className="hero-phone-actions">
-                {curMeta?.release ? (
+                {lockedText ? (
                   <button
                     type="button"
                     className="btn btn-primary hero-phone-btn"
                     disabled
-                    title={curMeta.release}
+                    title={lockedFull || undefined}
                     onClick={(e) => e.stopPropagation()}
                   >
-                    {curMeta.release}
+                    {lockedText}
                   </button>
                 ) : (
                   <button
@@ -447,14 +451,16 @@ export function Hero({
         {/* both scores open their own site, as on the title page */}
         {heroImdb ? <a className="hero-imdb" href={heroImdbId ? `https://www.imdb.com/title/${heroImdbId}/` : `https://www.imdb.com/find/?q=${encodeURIComponent(curMeta?.originalName || it.originalName || it.name)}`} target="_blank" rel="noreferrer" title="IMDb"><span className="imdb">IMDb</span>{heroImdb.toFixed(1)}</a> : null}
         {heroRt !== undefined ? <a className="hero-imdb" href={`https://www.rottentomatoes.com/search?search=${encodeURIComponent(curMeta?.originalName || it.originalName || it.name)}`} target="_blank" rel="noreferrer" title="Rotten Tomatoes"><TomatoIcon fresh={heroRt >= 60} />{heroRt}%</a> : null}
-        {it.year ? <span className="hero-year">{it.year}</span> : null}
-        {curMeta?.runtime ? <span className="hero-year">{formatRuntime(curMeta.runtime, lang)}</span> : null}
-        {(it.genres || []).slice(0, 3).map((g) => <span key={g} className="chip">{genreLabel(g, lang)}</span>)}
+      </div>
+      {/* second line, plain text like a streaming service: 2026 · 2h 25m · Sci-Fi · Action */}
+      <div className="hero-facts" dir="auto">
+        {[it.year, curMeta?.runtime ? formatRuntime(curMeta.runtime, lang) : '', ...(it.genres || []).slice(0, 3).map((g) => genreLabel(g, lang))]
+          .filter(Boolean).map((x, i) => <span key={i}>{x}</span>)}
       </div>
       {shownDesc ? <p className="hero-desc" dir="auto">{shownDesc}</p> : null}
       <div className="hero-actions">
-        {curMeta?.release ? (
-          <button className="btn btn-primary" disabled title={curMeta.release}>{curMeta.release}</button>
+        {lockedText ? (
+          <button className="btn btn-primary" disabled title={lockedFull || undefined}>{lockedText}</button>
         ) : (
           <button className="btn btn-primary" onClick={() => navigate(titleHref(it.type, it.id) + '?play=1')}><IconPlay />{t('play')}</button>
         )}

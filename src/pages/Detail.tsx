@@ -1279,7 +1279,10 @@ function Episodes({
       setEps(realSpecials);
       return () => { live = false; };
     }
-    seasonEpisodes(meta, season).then((x) => live && setEps(x)).catch(() => live && setEps([]));
+    // the episodes the title's details already list show at once; TMDB/TVmaze titles and pictures fill in after
+    const quick = (meta.episodes || []).filter((e) => e.season === season);
+    setEps(quick.length ? quick : null);
+    seasonEpisodes(meta, season).then((x) => live && setEps(x.length || !quick.length ? x : quick)).catch(() => live && setEps(quick));
     return () => { live = false; };
   }, [meta, season, spinTab, extraSpinTab, spinMeta, realSpecials]);
 
@@ -1518,11 +1521,12 @@ function Episodes({
 
   return (
     <div className="section" ref={sectionRef}>
-      <h2 className="section-title">
-        {t('episodes')}
-        {seasonTabsEl}
+      {/* 'Episodes' with the watched buttons at the far end, the season pills on their own line below */}
+      <div className="ep-head">
+        <h2 className="section-title">{t('episodes')}</h2>
         {markRow}
-      </h2>
+      </div>
+      {seasonTabsEl}
       {extraSpinTab ? (
         <div className="spinoff-list">
           <SpinoffCard sp={extraSpinTab} resolved={resolvedSpinoffs[extraSpinTab.key]} />
