@@ -2,6 +2,7 @@
 import { getJson, withTimeout } from './http';
 import { getState } from '../store';
 import { parseStream } from '../lib/streams';
+import { addonSubLabel } from '../lib/subs';
 import { freeFilmStreams } from './freeFilms';
 import { runMode } from './backendClient';
 import { buildEngineStream } from '../lib/engineStream';
@@ -225,12 +226,12 @@ export async function getSubtitles(type: Kind, videoId: string, file: { hash?: s
     const lang = LANGS[String(s.lang || '').toLowerCase()];
     if (!lang) continue;
     const synced = s.m === 'h' || s.hashMatch === true;
-    const sname = String(s.subtitleFileName || s.movieReleaseName || s.id || '').replace(/^\[\w+\]\s*/, '');
+    const sname = String(s.subtitleFileName || s.movieReleaseName || s.title || s.name || s.id || '').replace(/^\[\w+\]\s*/, '');
     const overlap = release.size ? jaccard(release, releaseTokens(sname)) : 0;
     const score = (synced ? 100 : 0) + overlap * 60 + (Number(s.g) ? Math.min(10, Number(s.g) / 10) : 0)
       - (/\b(cam|hdcam|telesync|ts)\b/i.test(sname) ? 20 : 0);
-    const label = (sname || String(s.id || lang)).replace(/^\[(\w+)\]\s*/, (_m: string, src: string) => src.charAt(0) + src.slice(1).toLowerCase() + ' · ');
-    out.push({ id: String(s.id || s.url), lang, url: s.url, label, synced, score });
+    const label = addonSubLabel(s, lang);
+    out.push({ id: String(s.id || s.url), lang, url: s.url, label, synced, score, ...(s.forced ? { forced: true } : {}) });
   }
   return out.sort((a, b) => b.score - a.score);
 }

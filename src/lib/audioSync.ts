@@ -87,15 +87,16 @@ export function bestSpeechShift(samples: EnergySample[], cues: Cue[], maxShift =
     if (v !== null) curve.push({ o: Math.round(o * 10) / 10, v });
   }
   if (curve.length < 20) return null;
+  const best = curve.reduce((a, b) => (b.v > a.v ? b : a));
   const peakNear = (c: number) => curve.filter((x) => Math.abs(x.o - c) <= 0.6).reduce((a, b) => (b.v > a.v ? b : a), { o: c, v: -Infinity });
   if (candidates.length >= 2) {
     // the subtitle files already told us the possible timings: the sound only picks one
     const ranked = candidates.map(peakNear).filter((x) => Number.isFinite(x.v)).sort((a, b) => b.v - a.v);
     lastSpeechDebug = { mode: 1, first: ranked[0]?.o ?? NaN, firstV: +(ranked[0]?.v ?? 0).toFixed(3), second: ranked[1]?.o ?? NaN, secondV: +(ranked[1]?.v ?? 0).toFixed(3), lines: near.length };
-    if (ranked.length >= 2 && ranked[0].v > 0 && ranked[0].v - ranked[1].v >= 0.08) return { offset: ranked[0].o, strength: ranked[0].v - ranked[1].v };
-    return null;
+    if (ranked.length >= 2 && ranked[0].v > 0 && ranked[0].v - ranked[1].v >= 0.08 && ranked[0].v >= best.v - 0.08) {
+      return { offset: ranked[0].o, strength: ranked[0].v - ranked[1].v };
+    }
   }
-  const best = curve.reduce((a, b) => (b.v > a.v ? b : a));
   const rival = curve.filter((x) => Math.abs(x.o - best.o) > 1.5).reduce((a, b) => (b.v > a.v ? b : a), { o: 0, v: -Infinity });
   lastSpeechDebug = { best: best.o, bestV: +best.v.toFixed(3), rival: rival.o, rivalV: +rival.v.toFixed(3), lines: near.length };
   // speech sits clearly inside the lines at this shift, and no other shift comes close

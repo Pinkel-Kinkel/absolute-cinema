@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  pickAnimeSub, pickImmediateSub, shouldSwitchToEmbedded, isDubSub, isDubMatch, isSignsSub, isSparseSub, orderSubs,
-  titleOriginalLang, filterAudioMenu, pickAppTitle,
+  addonSubLabel, pickAnimeSub, pickImmediateSub, pickMenuSubTrack, shouldKeepCurrentSub, shouldSwitchToEmbedded,
+  isDubSub, isDubMatch, isSignsSub, isSparseSub, orderSubs, titleOriginalLang, filterAudioMenu, pickAppTitle,
 } from '../src/lib/subs.ts';
 
 const tr = (id: string, lang: string, label: string, score = 1) => ({ id, lang, url: id, label, synced: false, score });
@@ -271,4 +271,90 @@ test('unnamed audio tracks inherit original language and player title uses app l
     pickAppTitle({ lang: 'en', metaName: 'קוטל השדים', enName: 'Demon Slayer: Mugen Train', originalName: '劇場版 鬼滅の刃 無限列車編' }),
     'Demon Slayer: Mugen Train',
   );
+});
+
+test('combined dub + signs & songs tracks and addon title/HI dub markers are recognized as dub subtitles', () => {
+  // Combined dialogue/dub + signs & songs tracks contain full dialogue
+  for (const label of [
+    'Dub + Signs & Songs',
+    'English (Dub) + Signs & Songs',
+    'Full (Dub) + Signs & Songs',
+    'Dubtitles + Signs',
+    'Dubtitles + Signs & Songs',
+    'Signs & Songs + Dub',
+  ]) {
+    const t = emb(1, 'eng', label);
+    assert.equal(isSignsSub(t), false, `not signs-only: ${label}`);
+    assert.equal(isDubSub(t), true, `is dub sub: ${label}`);
+  }
+  // Signs-only tracks remain rejected even when mentioning dub or full
+  assert.equal(isSignsSub(emb(2, 'eng', 'English Dub (Signs & Songs)')), true);
+  assert.equal(isDubSub(emb(2, 'eng', 'English Dub (Signs & Songs)')), false);
+  assert.equal(isSignsSub(emb(3, 'eng', 'Full Signs & Songs')), true);
+  assert.equal(isSignsSub(emb(4, 'eng', 'Dub + Signs & Songs', { forced: true })), true);
+
+  // Addon subtitle metadata (title, name, hearing_impaired, hi, dub) flows into label for dub detection
+  const fromTitle = addonSubLabel({ id: '99', title: 'English (Dub)', subtitleFileName: 'fmab.s01e02.srt' }, 'eng');
+  assert.equal(isDubSub({ label: fromTitle }), true);
+  const fromNameOnly = addonSubLabel({ id: '100', name: 'Dubtitles' }, 'eng');
+  assert.equal(isDubSub({ label: fromNameOnly }), true);
+  const fromHi = addonSubLabel({ id: '101', subtitleFileName: 'fmab.s01e02.srt', hi: true }, 'eng');
+  assert.equal(isDubSub({ label: fromHi }), true);
+  const fromFlag = addonSubLabel({ id: '102', subtitleFileName: 'fmab.s01e02.srt', dub: true }, 'eng');
+  assert.equal(isDubSub({ label: fromFlag }), true);
+});
+
+test('anime subtitles re-pick on audio change (online <-> online and embedded <-> embedded) unless hand-picked', () => {
+  const onSub = tr('on-sub', 'eng', '[SubsPlease] FMAB - 02.srt', 80);
+  const onDub = tr('on-dub', 'eng', 'FMAB.S01E02.Dubtitles.srt', 70);
+  const embSub = emb(1, 'eng', 'Full Subtitles');
+  const embDub = emb(2, 'eng', 'Dub + Signs & Songs');
+  const embHe = emb(3, 'heb', 'Hebrew');
+  const baseOpts = {
+    preferredLang: 'eng' as const,
+    sameStreamManual: false,
+    playbackStarted: true,
+    cueLangReady: true,
+    curFailedOrSparse: false,
+    curLatestScore: 80,
+    curLatestSynced: false,
+  };
+
+  // Online <-> online: switching ja -> en switches regular to dub even after playback started and lower score
+  const onlineAll = [onSub, onDub];
+  assert.equal(shouldKeepCurrentSub(onSub, onDub, onlineAll, { ...baseOpts, audio: 'en' }), false);
+  // Switching back en -> ja switches dub back to regular
+  assert.equal(shouldKeepCurrentSub(onDub, onSub, onlineAll, { ...baseOpts, audio: 'ja' }), false);
+
+  // Embedded <-> embedded: switching ja -> en and en -> ja updates both in auto-pick and background embedded check
+  const embAll = [embSub, embDub];
+  assert.equal(shouldKeepCurrentSub(embSub, embDub, embAll, { ...baseOpts, audio: 'en' }), false);
+  assert.equal(shouldKeepCurrentSub(embDub, embSub, embAll, { ...baseOpts, audio: 'ja' }), false);
+  assert.equal(shouldSwitchToEmbedded(embSub, embDub, 'en', embAll, 'eng'), true);
+  assert.equal(shouldSwitchToEmbedded(embDub, embSub, 'ja', embAll, 'eng'), true);
+  assert.equal(shouldSwitchToEmbedded(embDub, embDub, 'en', embAll, 'eng'), false);
+
+  // Hand-picked subtitle on this stream is NOT overridden when audio switches
+  assert.equal(
+    shouldKeepCurrentSub(onSub, onDub, onlineAll, {
+      ...baseOpts, audio: 'en', sameStreamManual: true, manualLang: 'eng', manualTrackId: onSub.id,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldKeepCurrentSub(null, onDub, onlineAll, {
+      ...baseOpts, audio: 'en', sameStreamManual: true, manualLang: 'off',
+    }),
+    true,
+  );
+
+  // Embedded Hebrew must not hijack English dub subtitles; English dub menu picks rank-0 embedded dub over online non-dub
+  const mixed = [embHe, embSub, embDub, onSub];
+  assert.equal(shouldSwitchToEmbedded(onSub, embHe, 'en', mixed, 'heb'), false);
+  assert.equal(shouldSwitchToEmbedded(onSub, embDub, 'en', mixed, 'heb'), true);
+  assert.equal(orderSubs(mixed, 'en')[0].id, embDub.id);
+  const engForDub = orderSubs([embSub, embDub, onSub], 'en');
+  assert.equal(pickMenuSubTrack(engForDub, 'eng', 'en', mixed)?.id, embDub.id);
+  const engForJa = orderSubs([embSub, embDub, onSub], 'ja');
+  assert.equal(pickMenuSubTrack(engForJa, 'eng', 'ja', mixed)?.id, onSub.id);
 });

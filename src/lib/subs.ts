@@ -170,7 +170,219 @@ export function isCommentaryAudio(a: { commentary?: boolean; label?: string }): 
   return !!a.commentary || /commentary|director|commentaire|kommentar|audio\s*desc|descriptive|visually\s*impaired/i.test(a.label || '');
 }
 
-/** Keep ONLY the title's original language + English, hiding commentary and all other languages. Unnamed tracks inherit the title's original language. */
+export interface AudioTrackItem {
+  commentary?: boolean;
+  i: number;
+  probeIndex?: number;
+  nativeIndex?: number;
+  label: string;
+  lang?: string;
+  codec?: string;
+  default?: boolean;
+  source: 'hls' | 'native' | 'probe';
+}
+
+export interface NativeAudioTrackLike {
+  language?: string;
+  label?: string;
+  enabled?: boolean;
+}
+
+export interface AudioLabelStrings {
+  audio: string;
+  japanese: string;
+  english: string;
+  hebrew: string;
+  displayLanguage?: (code: string) => string | undefined;
+}
+
+function cleanAudioLang(code?: string): string | undefined {
+  return normLang(code) ? code!.trim() : undefined;
+}
+
+function cleanAudioLabel(label?: string): string {
+  const s = (label || '').trim();
+  if (!s || /^#\d+$/.test(s) || /^(und|xx|mul|zxx)$/i.test(s)) return '';
+  return s;
+}
+
+/**
+ * Maps browser HTMLMediaElement.audioTracks onto ffprobe audio streams without corrupting labels or
+ * indices when Chromium omits undecodable tracks (FLAC/AC3/DTS), reorders tracks, or reports 'und'.
+ */
+export function mergeNativeAudioTracks(
+  raw: readonly NativeAudioTrackLike[],
+  probed: readonly AudioTrackItem[],
+  isCodecDecodable?: (codec?: string) => boolean,
+): AudioTrackItem[] {
+  if (!probed.length) {
+    return raw.map((a, idx) => {
+      const lang = cleanAudioLang(a.language);
+      const lbl = cleanAudioLabel(a.label);
+      return {
+        i: idx,
+        probeIndex: idx,
+        nativeIndex: idx,
+        label: lbl || lang || `#${idx + 1}`,
+        lang,
+        source: 'native',
+      };
+    });
+  }
+
+  const sameLen = raw.length === probed.length;
+  const positionalOk = sameLen && raw.every((a, idx) => {
+    const nCode = normLang(a.language, a.label);
+    const pCode = normLang(probed[idx].lang, probed[idx].label);
+    return !nCode || !pCode || nCode === pCode;
+  });
+
+  const buildMapped = (a: NativeAudioTrackLike, nativeIdx: number, p: AudioTrackItem): AudioTrackItem => {
+    const lang = cleanAudioLang(a.language) || cleanAudioLang(p.lang);
+    const lbl = cleanAudioLabel(a.label) || cleanAudioLabel(p.label) || lang || `#${p.i + 1}`;
+    return {
+      ...p,
+      i: p.i,
+      probeIndex: p.probeIndex ?? p.i,
+      nativeIndex: nativeIdx,
+      lang,
+      label: lbl,
+      source: 'native',
+    };
+  };
+
+  if (positionalOk) {
+    return raw.map((a, idx) => buildMapped(a, idx, probed[idx]));
+  }
+
+  const canDecode = (p: AudioTrackItem) => (isCodecDecodable ? isCodecDecodable(p.codec) : true);
+  const usedProbe = new Set<number>();
+  const matched: Array<AudioTrackItem | undefined> = new Array(raw.length);
+
+  // Pass 1: match native tracks with explicit language or title.
+  raw.forEach((a, idx) => {
+    const nCode = normLang(a.language, a.label);
+    const nLbl = cleanAudioLabel(a.label).toLowerCase();
+    if (!nCode && !nLbl) return;
+    const avail = probed.filter((p) => !usedProbe.has(p.i));
+    const pick = (list: AudioTrackItem[]) => list.find(canDecode) || list[0];
+    let hit: AudioTrackItem | undefined;
+    if (nLbl) {
+      hit = pick(avail.filter((p) => cleanAudioLabel(p.label).toLowerCase() === nLbl && (!nCode || !normLang(p.lang, p.label) || normLang(p.lang, p.label) === nCode)));
+    }
+    if (!hit && nCode) {
+      hit = pick(avail.filter((p) => normLang(p.lang, p.label) === nCode && !isCommentaryAudio(p)))
+        || pick(avail.filter((p) => normLang(p.lang, p.label) === nCode));
+    }
+    if (hit) {
+      matched[idx] = hit;
+      usedProbe.add(hit.i);
+    }
+  });
+
+  // Pass 2: match remaining untagged native tracks to unused decodable probed tracks in stream order.
+  const unmatchedNative = raw.map((a, idx) => ({ a, idx })).filter(({ idx }) => !matched[idx]);
+  if (unmatchedNative.length) {
+    const unusedSafe = probed.filter((p) => !usedProbe.has(p.i) && canDecode(p));
+    const unusedAny = probed.filter((p) => !usedProbe.has(p.i));
+    const pool = unusedSafe.length >= unmatchedNative.length
+      ? unusedSafe
+      : (unusedAny.length === unmatchedNative.length ? unusedAny : unusedSafe);
+    unmatchedNative.forEach(({ idx }, k) => {
+      const hit = pool[k];
+      if (hit) {
+        matched[idx] = hit;
+        usedProbe.add(hit.i);
+      }
+    });
+  }
+
+  const maxProbeI = probed.reduce((m, p) => Math.max(m, p.i), -1);
+  const out: AudioTrackItem[] = [];
+  raw.forEach((a, idx) => {
+    const hit = matched[idx];
+    if (hit) {
+      out.push(buildMapped(a, idx, hit));
+    } else {
+      const lang = cleanAudioLang(a.language);
+      const lbl = cleanAudioLabel(a.label);
+      out.push({
+        i: maxProbeI + 1 + idx,
+        nativeIndex: idx,
+        label: lbl || lang || `#${idx + 1}`,
+        lang,
+        source: 'native',
+      });
+    }
+  });
+  for (const p of probed) {
+    if (!usedProbe.has(p.i)) {
+      out.push({ ...p, i: p.i, probeIndex: p.probeIndex ?? p.i, nativeIndex: undefined, source: 'probe' });
+    }
+  }
+  return out.sort((a, b) => (a.probeIndex ?? 10000 + (a.nativeIndex ?? 0)) - (b.probeIndex ?? 10000 + (b.nativeIndex ?? 0)));
+}
+
+/**
+ * Display label for an audio menu item:
+ * - Explicit language -> localized name.
+ * - Unnamed track -> inherit origLang only when it is the sole audio track;
+ *   when multiple tracks exist, label as "Audio N" instead of guessing the original language.
+ */
+export function audioTrackLabel(
+  track: { i?: number; lang?: string; label?: string },
+  opts: { origLang?: string; multipleTracks?: boolean; strings: AudioLabelStrings },
+): string {
+  const explicit = normLang(track.lang, track.label);
+  if (!explicit) {
+    const m = /^#(\d+)$/.exec(track.label || '');
+    if (opts.multipleTracks) {
+      const n = m ? Number(m[1]) : (typeof track.i === 'number' ? track.i + 1 : 0);
+      return n > 0 ? `${opts.strings.audio} ${n}` : opts.strings.audio;
+    }
+    if (m && m[1] !== '1') return `${opts.strings.audio} ${m[1]}`;
+  }
+  const c = explicit || normLang(opts.origLang);
+  if (!c) return opts.strings.audio;
+  if (c === 'ja') return opts.strings.japanese;
+  if (c === 'en') return opts.strings.english;
+  if (c === 'he') return opts.strings.hebrew;
+  const localized = opts.strings.displayLanguage?.(c);
+  if (localized && localized !== c) return localized;
+  return track.label || track.lang || c;
+}
+
+/** True when `item` matches the audio track currently playing. */
+export function isAudioTrackChecked(
+  item: { i: number; lang?: string; label?: string },
+  allTracks: readonly { i: number; lang?: string; label?: string }[],
+  activeTrackIndex: number,
+  menu?: readonly { i: number }[],
+): boolean {
+  // the playing track is itself in the menu: only it is checked (two English tracks never both get a mark)
+  if (!menu || menu.some((x) => x.i === activeTrackIndex)) return item.i === activeTrackIndex;
+  // it was folded into a same-language entry: mark that entry
+  const activeObj = allTracks.find((x) => x.i === activeTrackIndex);
+  const activeCode = activeObj ? normLang(activeObj.lang, activeObj.label) : undefined;
+  const itemCode = normLang(item.lang, item.label);
+  if (activeCode && itemCode) return activeCode === itemCode;
+  return item.i === activeTrackIndex;
+}
+
+/** True when an alt-audio copy option represents the stream currently playing. */
+export function isAltAudioChecked(
+  option: { lang: string; stream: { url?: string } },
+  allOptions: readonly { lang: string; stream: { url?: string } }[],
+  currentUrl: string | undefined,
+  activeAudioLang: string,
+): boolean {
+  if (currentUrl && allOptions.some((o) => o.stream.url === currentUrl)) {
+    return option.stream.url === currentUrl;
+  }
+  return option.lang === activeAudioLang;
+}
+
+/** Keep ONLY the title's original language + English, hiding commentary and all other languages. Unnamed tracks never beat explicit tracks. */
 export function filterAudioMenu<T extends { i: number; lang?: string; label: string; default?: boolean; commentary?: boolean }>(
   tracks: T[],
   activeIndex: number,
@@ -185,46 +397,94 @@ export function filterAudioMenu<T extends { i: number; lang?: string; label: str
   const allowed = new Set<string>(['en']);
   if (effectiveOrig) allowed.add(effectiveOrig);
 
-  const groups = new Map<string, { item: T; explicit: boolean }>();
+  const groups = new Map<string, T>();
+  const unnamed: T[] = [];
   for (const a of nonComm) {
     const explicitKey = normLang(a.lang, a.label);
-    const key = explicitKey || effectiveOrig;
-    if (!key || !allowed.has(key)) continue;
-    const explicit = !!explicitKey;
-    const old = groups.get(key);
-    const beat = !old
-      || a.i === activeIndex
-      || (old.item.i !== activeIndex && ((explicit && !old.explicit) || (explicit === old.explicit && a.default)));
-    if (beat) groups.set(key, { item: a, explicit });
-  }
-
-  if (!groups.size && nonComm.length) {
-    const fallback = nonComm.find((a) => a.i === activeIndex) || nonComm.find((a) => a.default) || nonComm[0];
-    return [fallback];
+    if (!explicitKey) {
+      unnamed.push(a);
+      continue;
+    }
+    if (!allowed.has(explicitKey)) continue;
+    const old = groups.get(explicitKey);
+    const beat = !old || a.i === activeIndex || (old.i !== activeIndex && !!a.default);
+    if (beat) groups.set(explicitKey, a);
   }
 
   const order = effectiveOrig && effectiveOrig !== 'en' ? [effectiveOrig, 'en'] : ['en'];
   const out: T[] = [];
   for (const key of order) {
-    const entry = groups.get(key);
-    if (entry) out.push(entry.item);
+    const item = groups.get(key);
+    if (item) out.push(item);
   }
-  // a file with several voice tracks that don't say their language (common in anime releases): only one
-  // language is known, so the other unnamed tracks are offered too (as 'Track 2') instead of vanishing
+
+  if (!out.length && unnamed.length) {
+    // Keep stream order stable when all tracks are unnamed so switching never reorders the menu.
+    const picked = unnamed.slice(0, 3);
+    const activeUnnamed = unnamed.find((a) => a.i === activeIndex);
+    if (activeUnnamed && !picked.includes(activeUnnamed)) picked[picked.length - 1] = activeUnnamed;
+    return picked;
+  }
+
+  if (!out.length && nonComm.length) {
+    const fallback = nonComm.find((a) => a.i === activeIndex) || nonComm.find((a) => a.default) || nonComm[0];
+    return [fallback];
+  }
+
+  // Fewer than 2 tagged languages: include unnamed tracks (e.g. an untagged second voice track).
   if (out.length < 2) {
-    for (const a of nonComm) {
+    for (const a of unnamed) {
       if (out.length >= 3) break;
-      if (!out.includes(a) && !normLang(a.lang, a.label)) out.push(a);
+      out.push(a);
     }
   }
+  const activeTrack = nonComm.find((a) => a.i === activeIndex);
+  if (activeTrack && !normLang(activeTrack.lang, activeTrack.label) && !out.includes(activeTrack)) {
+    out.push(activeTrack);
+  }
   return out;
+}
+
+/** Combine Stremio subtitle addon fields (filename, release, title/name, HI/SDH/dub flags) into a label. */
+export function addonSubLabel(s: {
+  subtitleFileName?: unknown;
+  movieReleaseName?: unknown;
+  title?: unknown;
+  name?: unknown;
+  id?: unknown;
+  hearing_impaired?: unknown;
+  hi?: unknown;
+  sdh?: unknown;
+  dub?: unknown;
+}, fallback = ''): string {
+  const clean = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const primary = clean(s.subtitleFileName) || clean(s.movieReleaseName) || clean(s.title) || clean(s.name) || clean(s.id) || fallback;
+  const extra = [clean(s.title), clean(s.name)]
+    .find((x) => x && x.toLowerCase() !== primary.toLowerCase() && !primary.toLowerCase().includes(x.toLowerCase()));
+  let label = primary.replace(/^\[(\w+)\]\s*/, (_m: string, src: string) => src.charAt(0) + src.slice(1).toLowerCase() + ' · ');
+  if (extra) label = `${label} · ${extra}`;
+  if ((s.hearing_impaired || s.hi || s.sdh) && !/\b(sdh|cc|hi|hearing[\s._-]?impaired|closed[\s._-]?captions?)\b/i.test(label)) {
+    label = `${label} SDH`.trim();
+  }
+  if (s.dub && !/(?<!un)dub(?:bed|titles?)?(?![a-z])/i.test(label)) {
+    label = `${label} (Dub)`.trim();
+  }
+  return label;
 }
 
 /** Signs/songs-only, forced, or commentary tracks — never dialogue subtitles. */
 export function isSignsSub(s: { label?: string; forced?: boolean; embedded?: boolean }): boolean {
   if (s.forced) return true;
   const label = s.label || '';
-  if (/\b(signs?[\s._-]*(?:&|and|\/|\+|\.)[\s._-]*songs?|songs?[\s._-]*(?:&|and|\/|\+|\.)[\s._-]*signs?|signs?[\s._-]*only|songs?[\s._-]*only|forced|foreign[\s._-]*parts?(?:[\s._-]*only)?|non[\s._-]*english[\s._-]*parts?|op\s*\/?\s*ed|karaoke|typeset(?:ting)?|titles?\s*only|commentary)\b/i.test(label)) {
+  if (/\b(forced|foreign[\s._-]*parts?(?:[\s._-]*only)?|non[\s._-]*english[\s._-]*parts?|op\s*\/?\s*ed|karaoke|typeset(?:ting)?|titles?\s*only|commentary)\b/i.test(label)) {
+    return true;
+  }
+  // Combined full dialogue / dub + signs & songs tracks include full dialogue, not signs-only.
+  const hasFullDialogue = /\b(full(?!\s+(?:signs?|songs?|lyrics?))|dialogue|dubtitles?)\b/i.test(label)
+    || /(?<!un)\bdub(?:bed)?\b[^(\n]*\+\s*(?:signs?|songs?|lyrics?)/i.test(label)
+    || /\b(?:signs?|songs?)\b[^(\n]*\+\s*(?:(?<!un)dub(?:bed|titles?)?|full|dialogue)\b/i.test(label);
+  if (hasFullDialogue) return false;
+  if (/\b(signs?[\s._-]*(?:&|and|\/|\+|\.)[\s._-]*songs?|songs?[\s._-]*(?:&|and|\/|\+|\.)[\s._-]*signs?|signs?[\s._-]*only|songs?[\s._-]*only)\b/i.test(label)) {
     return true;
   }
   if (s.embedded && /\b(signs?|songs?|lyrics?)\b/i.test(label)) return true;
@@ -290,10 +550,12 @@ export function orderSubs(list: SubtitleTrack[], audio: string): SubtitleTrack[]
 
   const tier = (t: SubtitleTrack): number => {
     if (isSignsSub(t)) return 4;
-    if (audio === 'en' && t.lang === 'eng') {
-      if (t.embedded && isDubSub(t)) return 0;
-      if (t.embedded && secondary.has(t.id)) return 1;
-      if (!t.embedded && isDubSub(t)) return 2;
+    if (audio === 'en') {
+      if (t.lang === 'eng') {
+        if (t.embedded && isDubSub(t)) return 0;
+        if (t.embedded && secondary.has(t.id)) return 1;
+        if (!t.embedded && isDubSub(t)) return 2;
+      }
       return 3;
     }
     if (t.lang === 'eng' && isDubSub(t)) return 1;
@@ -411,12 +673,89 @@ export function pickImmediateSub(
   return pickLang(want) || pickLang(other);
 }
 
+/** True when switching between two English tracks fixes a dub-vs-sub mismatch for `audio`. */
+export function isSubDubMismatch(
+  current: SubtitleTrack | null | undefined,
+  candidate: SubtitleTrack | null | undefined,
+  audio: string,
+  allTracks: SubtitleTrack[],
+): boolean {
+  if (!current || !candidate || current.lang !== 'eng' || candidate.lang !== 'eng') return false;
+  const curDub = isDubMatch(current, allTracks);
+  const candDub = isDubMatch(candidate, allTracks);
+  return audio === 'en' ? (!curDub && candDub) : (curDub && !candDub);
+}
+
 /**
- * Decide whether a background-extracted embedded subtitle track should replace the currently active online track:
+ * Decide whether the auto-picker should keep `current` instead of switching to `picked`:
+ * honors hand-picked subtitles on the current stream, avoids mid-playback churn on same-language tracks,
+ * but ALWAYS allows switching when audio changes cause a dub-vs-sub mismatch (embedded <-> embedded or online <-> online).
+ */
+export function shouldKeepCurrentSub(
+  current: SubtitleTrack | null,
+  picked: SubtitleTrack | null,
+  allTracks: SubtitleTrack[],
+  opts: {
+    audio: string;
+    preferredLang: 'heb' | 'eng' | 'off';
+    sameStreamManual: boolean;
+    manualLang?: string;
+    manualTrackId?: string;
+    playbackStarted: boolean;
+    cueLangReady: boolean;
+    curFailedOrSparse: boolean;
+    curLatestScore: number;
+    curLatestSynced: boolean;
+  },
+): boolean {
+  if (opts.sameStreamManual) {
+    if (!current && opts.manualLang === 'off') return true;
+    if (current && !opts.curFailedOrSparse && current.id === opts.manualTrackId) return true;
+  }
+  if (!current || !picked) return false;
+  if (current.id === picked.id && current.url === picked.url) return true;
+
+  const dubMismatch = isSubDubMismatch(current, picked, opts.audio, allTracks);
+  if (!dubMismatch && opts.playbackStarted && current.lang === picked.lang && !opts.curFailedOrSparse) {
+    return true;
+  }
+
+  const pickedMuchBetter = !opts.sameStreamManual
+    && ((picked.synced && !opts.curLatestSynced) || picked.score >= opts.curLatestScore + 20);
+  if (!dubMismatch && !current.embedded && !picked.embedded && current.lang === picked.lang
+    && !pickedMuchBetter && opts.cueLangReady && !opts.curFailedOrSparse) {
+    return true;
+  }
+
+  if (!dubMismatch && current.embedded && current.lang === picked.lang
+    && shouldSwitchToEmbedded(picked, current, opts.audio, allTracks, opts.preferredLang)
+    && opts.cueLangReady && !opts.curFailedOrSparse) {
+    return true;
+  }
+
+  return false;
+}
+
+/** Best track to select when the user clicks a language row in the subtitle menu. */
+export function pickMenuSubTrack(
+  orderedLangList: SubtitleTrack[],
+  lang: 'heb' | 'eng',
+  audio: string,
+  allTracks: SubtitleTrack[],
+): SubtitleTrack | undefined {
+  if (lang === 'eng' && audio === 'en' && orderedLangList[0] && isDubMatch(orderedLangList[0], allTracks)) {
+    return orderedLangList[0];
+  }
+  return orderedLangList.find((s) => !s.embedded && !isSignsSub(s)) || orderedLangList[0];
+}
+
+/**
+ * Decide whether a background-extracted embedded subtitle track should replace the currently active track:
  * - Only switch when the embedded track is genuinely better:
  *   1) nothing is showing yet,
- *   2) embedded has Hebrew while online only had English (and Hebrew is preferred), OR
- *   3) English dub case where the embedded English track matches the dub (dub/CC/SDH or secondary full track).
+ *   2) embedded has Hebrew while online only had English (when Hebrew is preferred and not English dub audio),
+ *   3) English dub case where the embedded English track matches the dub (dub/CC/SDH or secondary full track), OR
+ *   4) embedded <-> embedded switch when audio changed between English dub and Japanese/original.
  */
 export function shouldSwitchToEmbedded(
   current: SubtitleTrack | null,
@@ -428,8 +767,9 @@ export function shouldSwitchToEmbedded(
   if (!candidate || !candidate.embedded || isSignsSub(candidate)) return false;
   if (candidate.lang !== 'heb' && candidate.lang !== 'eng') return false;
   if (!current) return true;
-  if (current.embedded) return false;
-  if (candidate.lang === 'heb' && current.lang !== 'heb' && preferredLang !== 'eng') return true;
+  if (current.id === candidate.id) return false;
+  if (current.embedded) return isSubDubMismatch(current, candidate, audio, allTracks);
+  if (audio !== 'en' && candidate.lang === 'heb' && current.lang !== 'heb' && preferredLang !== 'eng') return true;
   if (audio === 'en' && candidate.lang === 'eng' && current.lang === 'eng' && isDubMatch(candidate, allTracks)) return true;
   return false;
 }

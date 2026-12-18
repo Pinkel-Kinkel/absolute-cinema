@@ -32,3 +32,13 @@ test('in-sync subtitles give a shift near zero, and silence gives no answer', ()
   const quiet = samples.map((s) => ({ t: s.t, e: 0.03 }));
   assert.equal(bestSpeechShift(quiet, cues), null);
 });
+
+test('falls back to global speech peak when candidate timing families miss the audio', () => {
+  const { cues, samples } = scene(11.1);
+  // Two wrong candidate families [0, 4.2] must not hide the real 11.1 s speech peak
+  const globalHit = bestSpeechShift(samples, cues, 25, [0, 4.2]);
+  assert.ok(globalHit && Math.abs(globalHit.offset - 11.1) <= 0.2, `offset ${globalHit?.offset}`);
+  // When a candidate family does match, it is still picked cleanly
+  const candHit = bestSpeechShift(samples, cues, 25, [0, 11.0]);
+  assert.ok(candHit && Math.abs(candHit.offset - 11.1) <= 0.2, `offset ${candHit?.offset}`);
+});

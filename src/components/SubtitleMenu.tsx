@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { useLang, useT } from '../i18n';
 import type { SubtitleTrack } from '../types';
 import { IconBack, IconCheck, IconFwd } from './Icons';
-import { isDubMatch, isSignsSub, orderSubs } from '../lib/subs';
+import { isDubMatch, orderSubs, pickMenuSubTrack } from '../lib/subs';
 
 /** "1080p · BluRay · Wizdom" out of a release file name. */
 export function describeSub(s: SubtitleTrack) {
@@ -135,7 +135,7 @@ export function SubtitleMenu(props: {
                 return renderAutoRow(`${L}-auto`, target);
               }
               const on = !autoActive && selected?.lang === L;
-              const best = list.find((s) => !s.embedded && !isSignsSub(s)) || list[0];
+              const best = pickMenuSubTrack(list, L, props.audio, tracks || []);
               const dubHint = L === 'eng' && on && !!selected && props.audio === 'en' && isDubMatch(selected, tracks || []);
               return (
                 <div key={L} className="sm-group">

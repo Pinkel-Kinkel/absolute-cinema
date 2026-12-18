@@ -157,8 +157,10 @@ export function checkPlayable(p: ProbeLike, opts: PlayableCheckOpts = {}): Playa
       hasEmbeddedEngSub: embEng,
     };
   }
+  // Direct <video> playback starts on stream 0, ignoring MKV default flags on later tracks.
+  const directAudioIndex = raw[0].index;
   const defaultTrack = raw.find((a) => a.default) || raw[0];
-  const defaultAudioIndex = defaultTrack.index;
+  const mkvDefaultIndex = defaultTrack.index;
   const nonComm = raw.filter((a) => !isCommentaryAudio({ commentary: a.commentary, label: a.title }));
   const main = nonComm.length ? nonComm : raw;
   const ok = acceptableAudioLangs(opts);
@@ -166,7 +168,7 @@ export function checkPlayable(p: ProbeLike, opts: PlayableCheckOpts = {}): Playa
   const byLang = (code?: string) => (code ? main.find((a) => audioLangCode(a.lang, a.title) === code) : undefined);
   let target = byLang(opts.wantAudioLang);
   if (!target) {
-    const defInMain = main.find((a) => a.index === defaultAudioIndex);
+    const defInMain = main.find((a) => a.index === mkvDefaultIndex);
     const defLang = defInMain ? audioLangCode(defInMain.lang, defInMain.title) : undefined;
     if (defInMain && (!defLang || ok.has(defLang))) {
       target = defInMain;
@@ -187,13 +189,13 @@ export function checkPlayable(p: ProbeLike, opts: PlayableCheckOpts = {}): Playa
     filename: opts.filename,
   };
   const needAudioRemux = !isBrowserSafeAudio(target.codec, containerHint);
-  const needTrackSwitch = target.index !== defaultAudioIndex;
+  const needTrackSwitch = target.index !== directAudioIndex;
 
   return {
     ok: !reason,
     reason: reason || undefined,
     audioIndex: target.index,
-    defaultAudioIndex,
+    defaultAudioIndex: directAudioIndex,
     needAudioRemux,
     needTrackSwitch,
     hasEmbeddedEngSub: embEng,

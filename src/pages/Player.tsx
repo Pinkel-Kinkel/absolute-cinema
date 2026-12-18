@@ -34,8 +34,10 @@ import {
   setSubPos, updateSettings, useStore, useSubPos,
 } from '../store';
 import {
-  filterAudioMenu, hasCjkOrKana, hasHebrew, isCommentaryAudio, isDubMatch, isDubSub, isSignsSub, isSparseSub,
-  normLang, orderSubs, pickAppTitle, pickImmediateSub, shouldSwitchToEmbedded, titleOriginalLang,
+  addonSubLabel, audioTrackLabel, filterAudioMenu, hasCjkOrKana, hasHebrew, isAltAudioChecked,
+  isAudioTrackChecked, isCommentaryAudio, isDubMatch, isDubSub, isSignsSub, isSparseSub,
+  mergeNativeAudioTracks, normLang, orderSubs, pickAppTitle, pickImmediateSub,
+  shouldKeepCurrentSub, shouldSwitchToEmbedded, titleOriginalLang, type AudioTrackItem,
 } from '../lib/subs';
 import { evaluateFrameDrops, playbackTime, playbackDuration, type FrameDropWindow } from '../lib/playerTime';
 import { useT, useLang } from '../i18n';
@@ -62,16 +64,6 @@ import { isTV, restoreTvFocus, setTvPlayerViewport } from '../lib/tvnav';
 import { cuesToVtt, nativeErrorPositionSec, nativePlayerSupported, playNative, unloadWebVideo } from '../lib/nativePlayer';
 
 type Menu = null | 'subs' | 'audio' | 'quality' | 'speed' | 'party' | 'engine' | 'episodes' | 'more';
-
-interface AudioTrackItem {
-  commentary?: boolean;
-  i: number;
-  label: string;
-  lang?: string;
-  codec?: string;
-  default?: boolean;
-  source: 'hls' | 'native' | 'probe';
-}
 
 interface ProbeAudio {
   commentary?: boolean;
@@ -384,9 +376,10 @@ async function fetchOpenSubtitlesV3(type: Kind, imdbVideoId: string, origLang?: 
         id: `osv3-${s.id || idx}`,
         lang: mapLang(String(s.lang || '')),
         url: String(s.url || ''),
-        label: String(s.subtitleFileName || s.movieReleaseName || s.id || 'OpenSubtitles'),
+        label: addonSubLabel(s, 'OpenSubtitles'),
         synced: s.m === 'h' || s.hashMatch === true,
         score: 20,
+        ...(s.forced ? { forced: true } : {}),
       }))
       .filter((s: SubtitleTrack) => s.url && !!s.lang);
   } catch { return []; }
@@ -1076,7 +1069,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const shared = Number((() => { try { return localStorage.getItem(shareKey); } catch { return null; } })());
     const hasEmbedded = (allSubTracksRef.current || []).some((x) => x.embedded && !isSignsSub(x) && (x.lang === 'eng' || x.lang === 'heb'));
     if (!hasEmbedded && Number.isFinite(shared) && shared !== 0) {
-      if (isLive()) setTimingOptions([0]);
+      if (isLive()) {
+        speechBaseTimingRef.current = [0];
+        setTimingOptions([0]);
+      }
       return Math.abs(shared) < 0.01 ? null : { offset: shared, ratio: 1, matched: 999, confidence: 1 };
     }
     const pool = scoreSubtitlesForRelease(
@@ -1120,6 +1116,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const rel = Math.round((a.offset - applied) * 100) / 100;
       if (!fams.some((f) => Math.abs(f - rel) < 0.6)) fams.push(rel);
     }
+    speechBaseTimingRef.current = fams;
     setTimingOptions(fams);
     return best;
   };
@@ -1170,6 +1167,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [cues, setCues] = useState<Cue[]>([]);
   const cuesRef = useRef<Cue[]>([]);
   cuesRef.current = cues;
+  const speechBaseCuesRef = useRef<{ id: string; cues: Cue[] } | null>(null);
+  const autoTrBaseCuesRef = useRef<{ id: string; cues: Cue[] } | null>(null);
+  const speechBaseTimingRef = useRef<number[]>([0]);
+  const speechBaseSyncNoteRef = useRef<{ offset: number; ratio: number } | null>(null);
   const audioSyncKey = useRef('');
   const audioStopRef = useRef<(() => void) | null>(null);
   const [subSyncPending, setSubSyncPending] = useState(false);
@@ -1209,6 +1210,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const probeContainerRef = useRef<AudioContainerHint | undefined>(undefined);
   const probeDoneRef = useRef(false);
   const [probeDoneGen, setProbeDoneGen] = useState(0);
+  const probeSettledRef = useRef(false);
+  const [probeSettled, setProbeSettled] = useState(false);
+  const manualAudioTrackRef = useRef<number | null>(null);
   const probeHasEmbEngRef = useRef(false);
   const probeAudioCountRef = useRef(-1);
   const [probing, setProbing] = useState(false);
@@ -2025,6 +2029,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (reason === 'error' && startedAt.current > 0 && remuxRef.current.active && remuxRef.current.reason === 'track') {
       const curPos = getRealTime();
       const prevIdx = remuxRef.current.prevAudioIdx;
+      const directIdx = probeTracksRef.current[0]?.i ?? 0;
       const prevTrack = probeTracksRef.current.find((a) => a.i === prevIdx);
       const keepH264 = videoNeedsH264Ref.current || remuxRef.current.videoH264;
       toast(t('audioSwitchFailed'));
@@ -2033,7 +2038,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       } else if (keepH264) {
         startRemux(current.url, prevIdx, curPos, 'video', prevIdx, true);
       } else {
-        stopRemuxToDirect(current.url, curPos, prevIdx);
+        stopRemuxToDirect(current.url, curPos, directIdx);
       }
       return;
     }
@@ -2094,6 +2099,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const keepTime = startAt.current;
     setWaiting(true);
     setHlsLevels([]); setAudioTracks([]); setAudioTrack(0); setHlsLevel(-1);
+    manualAudioTrackRef.current = null;
     setEmbeddedSubs([]);
     setOrigEmbeddedSubs([]);
     hlsRef.current?.destroy();
@@ -2112,6 +2118,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     probeTracksRef.current = [];
     probeContainerRef.current = undefined;
     probeDoneRef.current = false;
+    probeSettledRef.current = false;
+    setProbeSettled(false);
     probeHasEmbEngRef.current = false;
     probeAudioCountRef.current = -1;
     probingRef.current = false;
@@ -2226,6 +2234,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         // Phone/TV (no ffmpeg): attach directly right away; ranking already preferred compatible audio
         // and the >8 s silence detector fails over if audio does not decode.
         if (!ff.ok) {
+          probeSettledRef.current = true;
+          setProbeSettled(true);
           attachDirect(sourceUrl);
           return;
         }
@@ -2256,6 +2266,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           } else {
             attachDirect(sourceUrl);
           }
+          probeSettledRef.current = true;
+          setProbeSettled(true);
         };
 
         const probeTimeoutMs = current.torrentId ? 15000 : 8000;
@@ -2379,8 +2391,6 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           probedTextSubs.filter((s) => !!s.lang && s.lang !== 'heb' && s.lang !== 'eng' && (!wantOrigSub || s.lang === wantOrigSub)),
         );
 
-        probeDoneRef.current = true;
-        setProbeDoneGen((n) => n + 1);
         if (j.duration && isFinite(j.duration) && j.duration > 0) {
           probedDurRef.current = j.duration;
           syncDur();
@@ -2397,15 +2407,21 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         if (probedNeedH264) videoNeedsH264Ref.current = true;
         const wantVideoH264 = probedNeedH264 || videoNeedsH264Ref.current;
 
-        const probed: AudioTrackItem[] = (j.audio || []).map((a) => ({
-          i: a.index,
-          label: a.title || a.lang || `#${a.index + 1}`,
-          lang: a.lang,
-          codec: a.codec,
-          default: a.default,
-          commentary: a.commentary,
-          source: 'probe',
-        }));
+        const probed: AudioTrackItem[] = (j.audio || []).map((a) => {
+          const cleanLang = normLang(a.lang) ? a.lang!.trim() : undefined;
+          const rawTitle = (a.title || '').trim();
+          const cleanTitle = rawTitle && !/^(und|xx|mul|zxx)$/i.test(rawTitle) ? rawTitle : '';
+          return {
+            i: a.index,
+            probeIndex: a.index,
+            label: cleanTitle || cleanLang || `#${a.index + 1}`,
+            lang: cleanLang,
+            codec: a.codec,
+            default: a.default,
+            commentary: a.commentary,
+            source: 'probe',
+          };
+        });
         probeAudioCountRef.current = probed.length;
         probeTracksRef.current = probed;
         probingRef.current = false;
@@ -2414,11 +2430,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         if (!probed.length) {
           if (wantVideoH264) startRemux(absUrl, 0, keepTime, 'video', 0, true, true);
           else attachDirect(sourceUrl);
+          probeDoneRef.current = true;
+          probeSettledRef.current = true;
+          setProbeDoneGen((n) => n + 1);
+          setProbeSettled(true);
           return;
         }
 
         setAudioTracks(probed);
-        const defaultIdx = decision.defaultAudioIndex;
+        const directIdx = decision.defaultAudioIndex;
         const targetIdx = decision.audioIndex;
         const targetUndecodable = decision.needAudioRemux;
         const needTrackSwitch = decision.needTrackSwitch;
@@ -2427,11 +2447,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         if (needRemux) {
           const remuxReason = targetUndecodable ? 'codec' : (wantVideoH264 && !needTrackSwitch ? 'video' : 'track');
           if (targetUndecodable && !needTrackSwitch && !wantVideoH264) toast(t('audioRemuxing'));
-          startRemux(absUrl, targetIdx, keepTime, remuxReason, defaultIdx, wantVideoH264, true);
+          startRemux(absUrl, targetIdx, keepTime, remuxReason, directIdx, wantVideoH264, true);
         } else {
-          setAudioTrack(defaultIdx);
+          setAudioTrack(targetIdx);
           attachDirect(sourceUrl);
         }
+        probeDoneRef.current = true;
+        probeSettledRef.current = true;
+        setProbeDoneGen((n) => n + 1);
+        setProbeSettled(true);
       });
     };
 
@@ -2444,6 +2468,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     }
 
     if (current.isHls && Hls.isSupported()) {
+      probeSettledRef.current = true;
+      setProbeSettled(true);
       const hls = new Hls({
         enableWorker: true,
         startPosition: keepTime || -1,
@@ -2467,9 +2493,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         el.play().catch(() => {});
       });
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
-        const list: AudioTrackItem[] = hls.audioTracks.map((a, i) => ({
-          i, label: a.name || a.lang || `#${i + 1}`, lang: a.lang, source: 'hls',
-        }));
+        const list: AudioTrackItem[] = hls.audioTracks.map((a, i) => {
+          const cleanLang = normLang(a.lang) ? a.lang!.trim() : undefined;
+          const cleanName = (a.name || '').trim();
+          return { i, label: cleanName || cleanLang || `#${i + 1}`, lang: cleanLang, source: 'hls' };
+        });
         setAudioTracks(list);
         const idx = wantSeriesLang ? list.findIndex((a) => !isCommentaryAudio(a) && normLang(a.lang, a.label) === wantSeriesLang) : -1;
         if (idx >= 0) { hls.audioTrack = idx; setAudioTrack(idx); }
@@ -2530,33 +2558,42 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (!el?.audioTracks || hlsRef.current || remuxRef.current.active) return;
     const raw = Array.from(el.audioTracks as ArrayLike<any>);
     if (raw.length <= 1) return;
-    const probed = probeTracksRef.current;
-    const list: AudioTrackItem[] = raw.map((a: any, i) => ({
-      i,
-      label: a.label || probed[i]?.label || a.language || `#${i + 1}`,
-      lang: a.language || probed[i]?.lang,
-      codec: probed[i]?.codec,
-      default: probed[i]?.default,
-      commentary: probed[i]?.commentary,
-      source: 'native',
-    }));
+    const list = mergeNativeAudioTracks(
+      raw,
+      probeTracksRef.current,
+      (codec) => !isUndecodableCodec(codec, probeContainerRef.current),
+    );
     setAudioTracks(list);
+    const prevEnabled = raw.findIndex((a: any) => a.enabled);
+    const currentItem = list.find((a) => a.nativeIndex === prevEnabled)
+      || list.find((a) => a.nativeIndex !== undefined)
+      || list[0];
     const want = anime ? seriesAudio(id) : (type === 'series' ? seriesAudioLang(id) : undefined);
-    const idx = want ? list.findIndex((a) => !isCommentaryAudio(a) && normLang(a.lang, a.label) === want) : -1;
-    const pick = idx >= 0 ? idx : Math.max(0, raw.findIndex((a: any) => a.enabled));
-    if (!isUndecodableCodec(list[pick]?.codec, probeContainerRef.current)) {
-      raw.forEach((a: any, i) => { a.enabled = i === pick; });
-      setAudioTrack(pick);
+    const desired = (manualAudioTrackRef.current !== null
+      ? list.find((a) => a.i === manualAudioTrackRef.current)
+      : undefined)
+      || (want ? list.find((a) => !isCommentaryAudio(a) && normLang(a.lang, a.label) === want) : undefined)
+      || currentItem;
+    if (desired && desired.nativeIndex !== undefined && !isUndecodableCodec(desired.codec, probeContainerRef.current)) {
+      if (desired.nativeIndex !== prevEnabled) {
+        raw.forEach((a: any, i) => { a.enabled = i === desired.nativeIndex; });
+        // Flush Chromium's audio pipeline when switching from the initial enabled track.
+        el.currentTime = (el.currentTime || 0) + 0.001;
+      }
+      setAudioTrack(desired.i);
+    } else if (currentItem) {
+      setAudioTrack(currentItem.i);
     }
   };
 
   // ---------- audio switching ----------
   const selectAudioTrack = useCallback((a: AudioTrackItem) => {
+    manualAudioTrackRef.current = a.i;
+    autoSubKey.current = '';
     const norm = normLang(a.lang, a.label);
     if (type === 'series' && norm) setSeriesAudioLang(id, norm);
     if (anime && (norm === 'ja' || norm === 'en')) {
       setSeriesAudio(id, norm);
-      autoSubKey.current = '';
     }
 
     if (hlsRef.current) {
@@ -2566,11 +2603,13 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     }
 
     const el = video.current as any;
-    const canNative = a.source === 'native' && el?.audioTracks?.length > a.i && !isUndecodableCodec(a.codec, probeContainerRef.current) && !remuxRef.current.active;
+    const nativeIdx = a.nativeIndex ?? (a.source === 'native' ? a.i : undefined);
+    const canNative = a.source === 'native' && nativeIdx !== undefined && el?.audioTracks?.length > nativeIdx
+      && !isUndecodableCodec(a.codec, probeContainerRef.current) && !remuxRef.current.active;
     if (canNative) {
       const at = el.currentTime;
       const resume = !el.paused;
-      Array.from(el.audioTracks as ArrayLike<any>).forEach((x: any, i) => { x.enabled = i === a.i; });
+      Array.from(el.audioTracks as ArrayLike<any>).forEach((x: any, i) => { x.enabled = i === nativeIdx; });
       // Chromium keeps decoded frames from the previous track until its pipeline is flushed by a seek.
       el.currentTime = at + 0.001;
       silentWindowRef.current = null;
@@ -2581,17 +2620,21 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
     if (!current?.url || !ffmpegOkRef.current) return;
     const curPos = getRealTime();
-    const defaultIdx = probeTracksRef.current.find((x) => x.default)?.i ?? 0;
+    const targetProbeIdx = a.probeIndex ?? a.i;
+    const directIdx = probeTracksRef.current[0]?.i ?? 0;
     const badCodec = isUndecodableCodec(a.codec, probeContainerRef.current);
     const needVideo = videoNeedsH264Ref.current || remuxRef.current.videoH264;
-    if (a.i === defaultIdx && !badCodec && !needVideo) {
+    if (targetProbeIdx === directIdx && !badCodec && !needVideo) {
       if (remuxRef.current.active) stopRemuxToDirect(current.url, curPos, a.i);
       else setAudioTrack(a.i);
       return;
     }
-    if (remuxRef.current.active && remuxRef.current.audioIdx === a.i && remuxRef.current.videoH264 === needVideo) return;
-    startRemux(current.url, a.i, curPos, badCodec ? 'codec' : needVideo && a.i === defaultIdx ? 'video' : 'track', audioTrack, needVideo);
-  }, [id, type, anime, current?.url, audioTrack, getRealTime, startRemux, stopRemuxToDirect]);
+    if (remuxRef.current.active && remuxRef.current.audioIdx === targetProbeIdx && remuxRef.current.videoH264 === needVideo) return;
+    const prevProbeIdx = remuxRef.current.active
+      ? remuxRef.current.audioIdx
+      : (audioTracks.find((x) => x.i === audioTrack)?.probeIndex ?? directIdx);
+    startRemux(current.url, targetProbeIdx, curPos, badCodec ? 'codec' : needVideo && targetProbeIdx === directIdx ? 'video' : 'track', prevProbeIdx, needVideo);
+  }, [id, type, anime, current?.url, audioTrack, audioTracks, getRealTime, startRemux, stopRemuxToDirect]);
 
   // ---------- subtitles ----------
   const imdbVideoId = useMemo(() => {
@@ -2791,7 +2834,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   // Actual audio language being heard right now (never lies based on a saved pref that wasn't applied).
   const audioLang = useMemo(() => {
-    const activeTrack = audioTracks.find((a) => a.i === audioTrack) || audioTracks[audioTrack];
+    const activeTrack = audioTracks.find((a) => a.i === audioTrack) || (audioTracks.length === 1 ? audioTracks[0] : undefined);
     if (activeTrack) {
       const n = normLang(activeTrack.lang, activeTrack.label);
       if (n) return n;
@@ -2843,8 +2886,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     autoSubKey.current = key;
     autoFallbackCountRef.current = 0;
     const usable = allSubTracks.filter((s) => !failedSubsRef.current.has(s.id) && !sparseSubsRef.current.has(s.id));
-    const sameStreamManual = manualSub.current && manualSub.current.key === current?.url;
-    const manualLang = sameStreamManual ? manualSub.current!.lang : (sessionSubLangRef.current || undefined);
+    const sameStreamManual = !!(manualSub.current && manualSub.current.key === current?.url);
+    const manualLang = sameStreamManual ? manualSub.current!.lang : (anime ? undefined : (sessionSubLangRef.current || undefined));
     const saved = anime && (audioLang === 'ja' || audioLang === 'en') ? getState().seriesPrefs[id]?.subs?.[audioLang] : undefined;
     const picked = pickImmediateSub(usable, {
       audio: subAudioLang,
@@ -2856,35 +2899,33 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       allowEmbedded: subTracks !== null,
     });
     const cur = subSelRef.current;
-    // Once watching, a "better" file in the same language would mean re-syncing mid-film: keep the one shown.
-    if (cur && picked && startedAt.current && !holdRef.current && onlineSubsDoneUrl === current?.url && cur.lang === picked.lang && !failedSubsRef.current.has(cur.id)) return;
-    // Never abort/refetch the exact same subtitle track when score metadata refreshes.
-    if (cur && picked && cur.id === picked.id && cur.url === picked.url) return;
-    // Keep already-working online subtitles in the same language UNLESS a materially better release-matched or hash-synced track arrived.
     const curLatest = cur ? allSubTracks.find((x) => x.id === cur.id) || cur : null;
-    const pickedMuchBetter = !!picked && !!curLatest && !sameStreamManual
-      && ((picked.synced && !curLatest.synced) || picked.score >= curLatest.score + 20);
-    if (cur && picked && !cur.embedded && !picked.embedded && cur.lang === picked.lang
-      && !pickedMuchBetter
-      && cueLanguage.current === cur.lang && !failedSubsRef.current.has(cur.id) && !sparseSubsRef.current.has(cur.id)) {
-      return;
-    }
-    // Keep already-working embedded dub track when online tracks merge later.
-    if (cur && cur.embedded && picked && cur.lang === picked.lang
-      && shouldSwitchToEmbedded(picked, cur, subAudioLang, usable, settings.preferredSub)
-      && cueLanguage.current === cur.lang && !failedSubsRef.current.has(cur.id) && !sparseSubsRef.current.has(cur.id)) {
+    if (shouldKeepCurrentSub(cur, picked, usable, {
+      audio: subAudioLang,
+      preferredLang: settings.preferredSub,
+      sameStreamManual,
+      manualLang: sameStreamManual ? manualSub.current!.lang : undefined,
+      manualTrackId: sameStreamManual ? manualSub.current!.trackId : undefined,
+      playbackStarted: !!startedAt.current && !holdRef.current && onlineSubsDoneUrl === current?.url,
+      cueLangReady: cueLanguage.current === cur?.lang,
+      curFailedOrSparse: !!cur && (failedSubsRef.current.has(cur.id) || sparseSubsRef.current.has(cur.id)),
+      curLatestScore: curLatest?.score ?? cur?.score ?? 0,
+      curLatestSynced: !!curLatest?.synced,
+    })) {
       return;
     }
     if (picked || subTracks !== null) setSubSel(picked);
   }, [allSubTracks, subTracks, audioLang, subAudioLang, probedVideo?.fps]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Background embedded extraction: ONLY when embedded is a better match (dub case, or embedded Hebrew when online lacked Hebrew).
+  // Background embedded extraction: upgrade to embedded when better (dub match, embedded <-> embedded on audio switch, or embedded Hebrew).
   useEffect(() => {
     if (autoTrEnabledRef.current) return;
-    if (!subSel || subSel.embedded || subSel.id === 'local' || !embeddedSubs.length || !allSubTracks?.length) return;
-    const manualLang = manualSub.current && manualSub.current.key === current?.url ? manualSub.current.lang : undefined;
-    if (manualLang === 'off') return;
-    const wantedLang = manualLang === 'heb' || manualLang === 'eng' ? manualLang : settings.preferredSub;
+    if (!subSel || subSel.id === 'local' || !embeddedSubs.length || !allSubTracks?.length) return;
+    const sameStreamManual = !!(manualSub.current && manualSub.current.key === current?.url);
+    if (sameStreamManual) return;
+    const wantedLang = !anime && (sessionSubLangRef.current === 'heb' || sessionSubLangRef.current === 'eng')
+      ? sessionSubLangRef.current
+      : settings.preferredSub;
     const embCandidates = orderSubs(
       embeddedSubs.filter((x) => !failedSubsRef.current.has(x.id) && !sparseSubsRef.current.has(x.id) && !isSignsSub(x)),
       subAudioLang,
@@ -2928,6 +2969,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     setFamilyReady(false);
     setAutoTrSoundReady(false);
     timingOptionsRef.current = [0];
+    speechBaseTimingRef.current = [0];
+    speechBaseSyncNoteRef.current = null;
     setTimingOptions([0]);
     return () => {
       audioSyncKey.current = '';
@@ -2938,6 +2981,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   useEffect(() => {
     cuesTrackIdRef.current = null;
+    speechBaseCuesRef.current = null;
+    speechBaseSyncNoteRef.current = null;
     setCues([]);
     setSyncNote(null);
     if (!subSel) { setSubErr(null); return; }
@@ -2946,6 +2991,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (subSel.id === 'local') {
       cueLanguage.current = subSel.lang;
       cuesTrackIdRef.current = subSel.id;
+      speechBaseCuesRef.current = { id: subSel.id, cues: localCues.current };
       setCues(localCues.current);
       setFamilyReady(true);
       return () => { live = false; abort.abort(); };
@@ -2956,6 +3002,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       if (cached && cached.length) {
         cueLanguage.current = subSel.lang;
         cuesTrackIdRef.current = subSel.id;
+        speechBaseCuesRef.current = { id: subSel.id, cues: cached };
         setCues(cached);
         setFamilyReady(true);
         return () => { live = false; abort.abort(); };
@@ -3025,6 +3072,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       setSubErr(null);
       cueLanguage.current = subSel.lang;
       cuesTrackIdRef.current = subSel.id;
+      speechBaseCuesRef.current = { id: subSel.id, cues: mine };
+      speechBaseSyncNoteRef.current = null;
       setCues(mine);
       if (subSel.synced || subSel.embedded) return;
       const usable = (x: SubtitleTrack) => !x.embedded && !isSignsSub(x) && x.id !== subSel.id && !failedSubsRef.current.has(x.id) && !sparseSubsRef.current.has(x.id);
@@ -3044,13 +3093,18 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       if (!refCues.length) {
         const fam = await familyAlign(mine, subSel.id, loadOnline, () => live);
         if (!live || !fam) return;
-        setCues(applyAlignment(mine, fam));
+        const aligned = applyAlignment(mine, fam);
+        speechBaseCuesRef.current = { id: subSel.id, cues: aligned };
+        speechBaseSyncNoteRef.current = { offset: fam.offset, ratio: fam.ratio };
+        setCues(aligned);
         setSyncNote({ offset: fam.offset, ratio: fam.ratio });
         return;
       }
       const a = align(mine, refCues);
       if (worthApplying(a, mine, refCues)) {
         const aligned = applyAlignment(mine, a);
+        speechBaseCuesRef.current = { id: subSel.id, cues: aligned };
+        speechBaseSyncNoteRef.current = { offset: a.offset, ratio: a.ratio };
         setCues(aligned);
         setSyncNote({ offset: a.offset, ratio: a.ratio });
       }
@@ -3201,6 +3255,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
               }
             }
           }
+          autoTrBaseCuesRef.current = { id: cand.id, cues: loaded };
           setAutoTrSourceTrack(cand);
           setAutoTrSourceCues(loaded);
           setAutoTrSourceLoading(false);
@@ -3212,6 +3267,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       }
       if (!live || abort.signal.aborted) return;
       if (bestSpare) {
+        autoTrBaseCuesRef.current = { id: bestSpare.track.id, cues: bestSpare.cues };
         setAutoTrSourceTrack(bestSpare.track);
         setAutoTrSourceCues(bestSpare.cues);
         setAutoTrSourceLoading(false);
@@ -3237,6 +3293,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const soundTrack = autoTrEnabled ? autoTrSourceTrack : subSel;
   const soundCues = autoTrEnabled ? autoTrSourceCues : cues;
   const soundReady = autoTrEnabled ? !!autoTrSourceCues?.length : familyReady;
+  const activeAudioObj = audioTracks.find((x) => x.i === audioTrack);
+  const activeProbeAudioIdx = remuxRef.current.active
+    ? remuxRef.current.audioIdx
+    : (activeAudioObj?.probeIndex ?? (activeAudioObj?.source === 'probe' ? activeAudioObj.i : (probeTracksRef.current[0]?.i ?? 0)));
   useEffect(() => {
     const el = video.current;
     if (!el || !soundReady || !soundTrack || !soundCues?.length || (!autoTrEnabled && cuesTrackIdRef.current !== soundTrack.id)) return;
@@ -3246,9 +3306,22 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       if (autoTrEnabled) setAutoTrSoundReady(true);
       return;
     }
-    const key = JSON.stringify([soundTrack.id, current?.url, autoTrEnabled, autoTrTarget, subRetry, autoTrSourceNonce]);
-    if (audioSyncKey.current === key) return;
+    if (runMode === 'server' && ffmpegOk === null) {
+      setSubSyncPending(true);
+      return;
+    }
     const viaServer = runMode === 'server' && ffmpegOkRef.current && !!current?.url && /^https?:\/\//.test(current.url);
+    // Wait until /api/probe has settled the playing audio track so /api/speech samples the real track index.
+    if (viaServer && !probeSettledRef.current) {
+      setSubSyncPending(true);
+      return;
+    }
+    const key = JSON.stringify([soundTrack.id, current?.url, activeProbeAudioIdx, audioTrack, autoTrEnabled, autoTrTarget, subRetry, autoTrSourceNonce]);
+    if (audioSyncKey.current === key) return;
+    if (audioSyncKey.current) {
+      audioStopRef.current?.();
+      audioStopRef.current = null;
+    }
     if (!viaServer && (document.documentElement.classList.contains('tv') || !canHear(el))) {
       setSyncDoneId(soundTrack.id);
       setSubSyncPending(false);
@@ -3260,12 +3333,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (!playing && !viaServer) return;
     audioStopRef.current?.();
     audioSyncKey.current = key;
-    const baseline = soundCues;
+    const baseline = autoTrEnabled
+      ? (autoTrBaseCuesRef.current?.id === soundTrack.id ? autoTrBaseCuesRef.current.cues : soundCues)
+      : (speechBaseCuesRef.current?.id === soundTrack.id ? speechBaseCuesRef.current.cues : soundCues);
     const request = new AbortController();
     let cancelled = false;
     let settled = false;
     const familyCands = (async () => {
-      if (timingOptionsRef.current.length > 1) return [...timingOptionsRef.current];
+      if (speechBaseTimingRef.current.length > 1) return [...speechBaseTimingRef.current];
       const pool = (allSubTracksRef.current || []).filter((x) => !x.embedded && !isSignsSub(x) && x.id !== soundTrack.id && (x.lang === 'eng' || x.lang === 'heb')).slice(0, 5);
       const out = [0];
       // fetched in parallel, merged in pool order
@@ -3294,13 +3369,21 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       clearTimeout(familyTimer);
       if (cancelled || audioSyncKey.current !== key) return;
       const r = samples ? bestSpeechShift(samples, baseline, 25, cands.length > 1 ? cands : []) : null;
-      (window as any).__acSync = { via: viaServer ? 'server' : 'live', samples: samples?.length || 0, cands, r, debug: lastSpeechDebug };
+      (window as any).__acSync = { via: viaServer ? 'server' : 'live', a: activeProbeAudioIdx, samples: samples?.length || 0, cands, r, debug: lastSpeechDebug };
       if (r && Math.abs(r.offset) >= 0.3) {
         const aligned = applyAlignment(baseline, { offset: r.offset, ratio: 1, matched: 0, confidence: 1 });
         if (autoTrEnabled) setAutoTrSourceCues(aligned); else setCues(aligned);
         setTimingOptions(cands.map((o) => Math.round((o - r.offset) * 100) / 100));
         setSyncNote({ offset: r.offset, ratio: 1 });
         // applied quietly: no message over the film
+      } else {
+        if (autoTrEnabled) {
+          if (autoTrSourceCues !== baseline) setAutoTrSourceCues(baseline);
+        } else if (cuesRef.current !== baseline) {
+          setCues(baseline);
+        }
+        setTimingOptions(cands);
+        setSyncNote(speechBaseSyncNoteRef.current);
       }
       setSubSyncPending(false);
       setSyncDoneId(soundTrack.id);
@@ -3327,7 +3410,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     let stopListening: (() => void) | undefined;
     audioStopRef.current = () => { cancelled = true; request.abort(); stopListening?.(); window.clearTimeout(giveUp); window.clearTimeout(softReveal); };
     if (viaServer) {
-      const a = remuxRef.current.active ? remuxRef.current.audioIdx : (audioTrack || 0);
+      const a = activeProbeAudioIdx;
       const dur = getEffDuration() || 0;
       const here = Math.max(30, Math.round(getRealTime()));
       // a torrent downloads in order: read the sound just ahead (far windows would wait for pieces nobody has yet)
@@ -3345,7 +3428,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     } else {
       stopListening = listenForSpeech(el, 120, (samples) => { window.clearTimeout(giveUp); void finish(samples); });
     }
-  }, [soundTrack, soundReady, playing, current?.url, autoTrEnabled, autoTrTarget, subRetry, autoTrSourceNonce, t]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [soundTrack, soundReady, playing, current?.url, autoTrEnabled, autoTrTarget, subRetry, autoTrSourceNonce, audioTrack, activeProbeAudioIdx, remuxGen, probeSettled, ffmpegOk, t]); // eslint-disable-line react-hooks/exhaustive-deps
   // start once every subtitle source answered and the chosen track is synced (or none is chosen)
   useEffect(() => {
     if (!holding || !current?.url || onlineSubsDoneUrl !== current.url) return;
@@ -4557,22 +4640,19 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                 <>
                   <h4>{t('audio')}</h4>
                   {hasRealAudioChoices ? audioMenu.map((a) => {
-                    const activeObj = audioTracks.find((x) => x.i === audioTrack);
-                    const activeCode = (activeObj && normLang(activeObj.lang, activeObj.label)) || normLang(origLang);
-                    const itemCode = normLang(a.lang, a.label) || normLang(origLang);
-                    const checked = activeCode && normLang(a.lang, a.label) && normLang(activeObj?.lang, activeObj?.label) ? activeCode === itemCode : a.i === audioTrack;
+                    const checked = isAudioTrackChecked(a, audioTracks, audioTrack, audioMenu);
                     return (
                       <button key={a.i} className="pl-opt" onClick={() => { selectAudioTrack(a); setMenu(null); }}>
                         <span className="ck">{checked ? <IconCheck /> : null}</span>
-                        <span className="grow">{langName(a.lang, a.label, t, origLang)}</span>
+                        <span className="grow">{langName(a.lang, a.label, t, origLang, audioMenu.length > 1, a.i)}</span>
                       </button>
                     );
                   }) : altAudio.map((a) => {
-                    const on = audioLang === a.lang;
+                    const on = isAltAudioChecked(a, altAudio, current?.url, audioLang);
                     return (
                       <button key={a.lang} className="pl-opt" onClick={() => selectAltAudio(a)}>
                         <span className="ck">{on ? <IconCheck /> : null}</span>
-                        <span className="grow">{langName(a.lang, '', t, origLang)}</span>
+                        <span className="grow">{langName(a.lang, '', t, origLang, false)}</span>
                       </button>
                     );
                   })}
@@ -4582,34 +4662,27 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                 <>
                   {(hasAudioOptions || audioMenu.length > 0) && <h4>{t('audio')}</h4>}
                   {hasRealAudioChoices ? audioMenu.map((a) => {
-                    const activeObj = audioTracks.find((x) => x.i === audioTrack);
-                    const activeCode = (activeObj && normLang(activeObj.lang, activeObj.label)) || normLang(origLang);
-                    const itemCode = normLang(a.lang, a.label) || normLang(origLang);
-                    const checked = activeCode && normLang(a.lang, a.label) && normLang(activeObj?.lang, activeObj?.label) ? activeCode === itemCode : a.i === audioTrack;
+                    const checked = isAudioTrackChecked(a, audioTracks, audioTrack, audioMenu);
                     return (
                       <button key={a.i} className="pl-opt" onClick={() => selectAudioTrack(a)}>
                         <span className="ck">{checked ? <IconCheck /> : null}</span>
-                        <span className="grow">{langName(a.lang, a.label, t, origLang)}</span>
+                        <span className="grow">{langName(a.lang, a.label, t, origLang, audioMenu.length > 1, a.i)}</span>
                       </button>
                     );
                   }) : hasAltAudioChoices ? altAudio.map((a) => {
-                    // Checkmark reflects what is actually playing (dual-audio without internal switching plays JA track 0).
-                    const on = audioLang === a.lang;
+                    const on = isAltAudioChecked(a, altAudio, current?.url, audioLang);
                     return (
                       <button key={a.lang} className="pl-opt" onClick={() => selectAltAudio(a)}>
                         <span className="ck">{on ? <IconCheck /> : null}</span>
-                        <span className="grow">{langName(a.lang, '', t, origLang)}</span>
+                        <span className="grow">{langName(a.lang, '', t, origLang, false)}</span>
                       </button>
                     );
                   }) : audioMenu.map((a) => {
-                    const activeObj = audioTracks.find((x) => x.i === audioTrack);
-                    const activeCode = (activeObj && normLang(activeObj.lang, activeObj.label)) || normLang(origLang);
-                    const itemCode = normLang(a.lang, a.label) || normLang(origLang);
-                    const checked = activeCode && normLang(a.lang, a.label) && normLang(activeObj?.lang, activeObj?.label) ? activeCode === itemCode : a.i === audioTrack;
+                    const checked = isAudioTrackChecked(a, audioTracks, audioTrack, audioMenu);
                     return (
                       <button key={a.i} className="pl-opt" onClick={() => selectAudioTrack(a)}>
                         <span className="ck">{checked ? <IconCheck /> : null}</span>
-                        <span className="grow">{langName(a.lang, a.label, t, origLang)}</span>
+                        <span className="grow">{langName(a.lang, a.label, t, origLang, audioMenu.length > 1, a.i)}</span>
                       </button>
                     );
                   })}
@@ -4782,21 +4855,28 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   );
 }
 
-/** Display only the localized language, never release or codec labels. Unnamed tracks use the title's original language. */
-function langName(code: string | undefined, label: string, t: ReturnType<typeof useT>, origLang?: string) {
-  // an unnamed second/third voice track: say which track, not 'Japanese' twice
-  const num = !normLang(code, label) && /^#(\d+)$/.exec(label || '');
-  if (num && num[1] !== '1') return `${t('audio')} ${num[1]}`;
-  const c = normLang(code, label) || normLang(origLang);
-  if (!c) return t('audio');
-  if (c === 'ja') return t('japanese');
-  if (c === 'en') return t('english');
-  if (c === 'he') return t('hebrew');
-  try {
-    const name = new Intl.DisplayNames([document.documentElement.lang || 'he'], { type: 'language' }).of(c);
-    if (name && name !== c) return name;
-  } catch { /* unknown code */ }
-  return label || code || c;
+/** Display only the localized language, never release or codec labels. Unnamed tracks inherit origLang only when alone. */
+function langName(code: string | undefined, label: string, t: ReturnType<typeof useT>, origLang?: string, multipleTracks = false, trackIndex?: number) {
+  return audioTrackLabel(
+    { i: trackIndex, lang: code, label },
+    {
+      origLang,
+      multipleTracks,
+      strings: {
+        audio: t('audio'),
+        japanese: t('japanese'),
+        english: t('english'),
+        hebrew: t('hebrew'),
+        displayLanguage: (c) => {
+          try {
+            return new Intl.DisplayNames([document.documentElement.lang || 'he'], { type: 'language' }).of(c);
+          } catch {
+            return undefined;
+          }
+        },
+      },
+    },
+  );
 }
 
 /** The subtitle files inside a torrent, as tracks (language from the file name: .he. / .heb. / .en. …). */

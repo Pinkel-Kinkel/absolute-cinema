@@ -147,3 +147,142 @@ test('anime audio: unnamed extra voice tracks stay in the menu; dual file prefer
   const onlyDual = pickAltAudioStreams([dual, ja], dual, { anime: true, hasFfmpeg: false });
   assert.deepEqual(onlyDual.map((o) => [o.lang, o.stream.url]), [['ja', 'http://x/ja.mkv'], ['en', 'http://x/dual.mkv']]);
 });
+
+test('FMAB dual-audio: direct playback plays stream 0 so default on track 1 requires track switch', async () => {
+  const { checkPlayable } = await import('../src/lib/failover.ts');
+  const probe = {
+    container: 'mkv',
+    duration: 1440,
+    video: { width: 1920, height: 1080, codec: 'h264' },
+    audio: [
+      { index: 0, lang: 'eng', title: 'English', codec: 'aac' },
+      { index: 1, lang: 'jpn', title: 'Japanese', codec: 'aac', default: true },
+    ],
+    subtitles: [{ index: 0, lang: 'eng', codec: 'ass', title: 'Full Subtitles' }],
+  };
+  const opts = { originalLang: 'ja', anime: true, expectedRuntimeSec: 1440 };
+
+  // Default preference: wants MKV default (Japanese, index 1), which differs from direct stream 0 -> must switch/remux.
+  const defRes = checkPlayable(probe, opts);
+  assert.equal(defRes.ok, true);
+  assert.equal(defRes.defaultAudioIndex, 0);
+  assert.equal(defRes.audioIndex, 1);
+  assert.equal(defRes.needTrackSwitch, true);
+  assert.equal(defRes.needAudioRemux, false);
+
+  // Saved English preference: wants stream 0 -> direct play matches stream 0 (no track switch).
+  const enRes = checkPlayable(probe, { ...opts, wantAudioLang: 'en' });
+  assert.equal(enRes.audioIndex, 0);
+  assert.equal(enRes.defaultAudioIndex, 0);
+  assert.equal(enRes.needTrackSwitch, false);
+});
+
+test('mergeNativeAudioTracks maps browser audioTracks to ffprobe indices despite und, skipped codecs, or reordering', async () => {
+  const { mergeNativeAudioTracks } = await import('../src/lib/subs.ts');
+  const isDecodable = (codec?: string) => !codec || codec === 'aac' || codec === 'mp3';
+
+  // 1) Browser reports 'und' language -> falls back to ffprobe lang/label instead of keeping 'und'
+  const probed2 = [
+    { i: 0, probeIndex: 0, lang: 'eng', label: 'English', codec: 'aac', source: 'probe' as const },
+    { i: 1, probeIndex: 1, lang: 'jpn', label: 'Japanese', codec: 'aac', default: true, source: 'probe' as const },
+  ];
+  const undMerged = mergeNativeAudioTracks(
+    [{ language: 'und', label: '', enabled: true }, { language: 'und', label: '', enabled: false }],
+    probed2,
+    isDecodable,
+  );
+  assert.deepEqual(
+    undMerged.map((t) => ({ i: t.i, probeIndex: t.probeIndex, nativeIndex: t.nativeIndex, lang: t.lang })),
+    [
+      { i: 0, probeIndex: 0, nativeIndex: 0, lang: 'eng' },
+      { i: 1, probeIndex: 1, nativeIndex: 1, lang: 'jpn' },
+    ],
+  );
+
+  // 2) Chromium skips undecodable FLAC track 0 -> maps native [0, 1] to probe [1, 2] and keeps FLAC track 0 as probe
+  const probed3 = [
+    { i: 0, probeIndex: 0, lang: 'eng', label: 'English FLAC', codec: 'flac', source: 'probe' as const },
+    { i: 1, probeIndex: 1, lang: 'jpn', label: 'Japanese', codec: 'aac', default: true, source: 'probe' as const },
+    { i: 2, probeIndex: 2, lang: 'eng', label: 'English AAC', codec: 'aac', source: 'probe' as const },
+  ];
+  const skippedMerged = mergeNativeAudioTracks(
+    [{ language: 'und', label: '', enabled: true }, { language: 'und', label: '', enabled: false }],
+    probed3,
+    isDecodable,
+  );
+  assert.deepEqual(
+    skippedMerged.map((t) => ({ i: t.i, probeIndex: t.probeIndex, nativeIndex: t.nativeIndex, lang: t.lang, source: t.source })),
+    [
+      { i: 0, probeIndex: 0, nativeIndex: undefined, lang: 'eng', source: 'probe' },
+      { i: 1, probeIndex: 1, nativeIndex: 0, lang: 'jpn', source: 'native' },
+      { i: 2, probeIndex: 2, nativeIndex: 1, lang: 'eng', source: 'native' },
+    ],
+  );
+
+  // 3) Chromium orders default track first (reordered vs ffprobe) -> matches by language without swapping labels
+  const reorderedMerged = mergeNativeAudioTracks(
+    [{ language: 'jpn', label: '', enabled: true }, { language: 'eng', label: '', enabled: false }],
+    probed2,
+    isDecodable,
+  );
+  assert.deepEqual(
+    reorderedMerged.map((t) => ({ i: t.i, probeIndex: t.probeIndex, nativeIndex: t.nativeIndex, lang: t.lang })),
+    [
+      { i: 0, probeIndex: 0, nativeIndex: 1, lang: 'eng' },
+      { i: 1, probeIndex: 1, nativeIndex: 0, lang: 'jpn' },
+    ],
+  );
+});
+
+test('audio menu labels, unnamed track stability, and checkmarks (internal tracks and alt-audio)', async () => {
+  const { audioTrackLabel, filterAudioMenu, isAltAudioChecked, isAudioTrackChecked } = await import('../src/lib/subs.ts');
+  const strings = { audio: 'Audio', japanese: 'Japanese', english: 'English', hebrew: 'Hebrew' };
+
+  // Active unnamed track 0 must NOT drop explicit Japanese track 1 or be mislabelled as Japanese
+  const untaggedAndJa = [
+    { i: 0, lang: 'und', label: 'Stereo' },
+    { i: 1, lang: 'jpn', label: 'Japanese', default: true },
+  ];
+  const menuAt0 = filterAudioMenu(untaggedAndJa, 0, 'ja');
+  const menuAt1 = filterAudioMenu(untaggedAndJa, 1, 'ja');
+  assert.deepEqual(menuAt0.map((a) => a.i), [1, 0]);
+  assert.deepEqual(menuAt1.map((a) => a.i), [1, 0]);
+  assert.equal(audioTrackLabel(menuAt0[0], { origLang: 'ja', multipleTracks: true, strings }), 'Japanese');
+  assert.equal(audioTrackLabel(menuAt0[1], { origLang: 'ja', multipleTracks: true, strings }), 'Audio 1');
+  assert.equal(isAudioTrackChecked(menuAt0[0], untaggedAndJa, 0), false);
+  assert.equal(isAudioTrackChecked(menuAt0[1], untaggedAndJa, 0), true);
+  assert.equal(isAudioTrackChecked(menuAt1[0], untaggedAndJa, 1), true);
+  assert.equal(isAudioTrackChecked(menuAt1[1], untaggedAndJa, 1), false);
+
+  // Two unnamed tracks keep stable order across switches and label as Audio 1 / Audio 2
+  const twoUnnamed = [{ i: 0, label: '#1', default: true }, { i: 1, label: '#2' }];
+  assert.deepEqual(filterAudioMenu(twoUnnamed, 0, 'ja').map((a) => a.i), [0, 1]);
+  assert.deepEqual(filterAudioMenu(twoUnnamed, 1, 'ja').map((a) => a.i), [0, 1]);
+  assert.equal(audioTrackLabel(twoUnnamed[0], { origLang: 'ja', multipleTracks: true, strings }), 'Audio 1');
+  assert.equal(audioTrackLabel(twoUnnamed[1], { origLang: 'ja', multipleTracks: true, strings }), 'Audio 2');
+  // Sole unnamed track still inherits origLang
+  assert.equal(audioTrackLabel(twoUnnamed[0], { origLang: 'ja', multipleTracks: false, strings }), 'Japanese');
+
+  // Alt-audio checkmark follows the currently playing stream URL, not hardcoded 'ja' for dual
+  const dual = mkAnime('Show S01E01 1080p Dual Audio x264 AAC', 'http://x/dual.mkv');
+  const ja = mkAnime('[SubsPlease] Show - 01 (1080p) AAC', 'http://x/ja.mkv');
+  const alts = pickAltAudioStreams([dual, ja], dual, { anime: true, hasFfmpeg: false });
+  assert.equal(isAltAudioChecked(alts[0], alts, dual.url, 'ja'), false); // ja copy is NOT playing
+  assert.equal(isAltAudioChecked(alts[1], alts, dual.url, 'ja'), true);  // dual copy IS playing
+  // When neither alt matches current URL, falls back to activeAudioLang
+  const enOnly = mkAnime('Show S01E01 1080p ENG AAC', 'http://x/en.mkv');
+  const bothSingle = pickAltAudioStreams([dual, ja, enOnly], dual, { anime: true, hasFfmpeg: false });
+  assert.equal(isAltAudioChecked(bothSingle[0], bothSingle, dual.url, 'ja'), true);
+  assert.equal(isAltAudioChecked(bothSingle[1], bothSingle, dual.url, 'ja'), false);
+});
+
+test('two tracks in the same language: only the one playing gets the checkmark', async () => {
+  const { isAudioTrackChecked } = await import('../src/lib/subs.ts');
+  const tracks = [{ i: 0, lang: 'eng', label: 'English AAC' }, { i: 1, lang: 'eng', label: 'English FLAC' }, { i: 2, lang: 'jpn', label: 'Japanese' }];
+  assert.equal(isAudioTrackChecked(tracks[0], tracks, 1, tracks), false);
+  assert.equal(isAudioTrackChecked(tracks[1], tracks, 1, tracks), true);
+  // the playing track was folded away: its language entry is checked
+  const menu = [tracks[0], tracks[2]];
+  assert.equal(isAudioTrackChecked(tracks[0], tracks, 1, menu), true);
+  assert.equal(isAudioTrackChecked(tracks[2], tracks, 1, menu), false);
+});
