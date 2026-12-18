@@ -1,5 +1,5 @@
 import type { StreamInfo } from '../types';
-import { isCamRip, isExtra, isForeignHardSub, isHardCodedSub } from './streams.ts';
+import { hasProperSource, isCamRip, isExtra, isForeignHardSub, isHardCodedSub } from './streams.ts';
 
 export type QualityGateReason = 'cam' | 'extra' | 'hardsub';
 type Source = Pick<StreamInfo, 'name' | 'title' | 'filename'> & Partial<Pick<StreamInfo, 'sizeBytes' | 'infoHash' | 'fileIdx'>>;
@@ -61,9 +61,30 @@ export function qualityGateDecision<T extends Source>(sources: T[], title = '', 
     // every copy is suspect this early: the gate shows 'still looking for a real copy'
     return { blocked: true, selected: sources[0], reason: (qualityGateReason(sources[0], title, siblings) || 'cam') as QualityGateReason, early: true };
   }
-  const proper = sources.find((s) => !qualityGateReason(s, title, siblings));
+  // still in its cinema run: a copy whose name does not say where it came from (WEB-DL, Blu-ray, a streaming
+  // service) is almost always a recording with the tags dropped ('Ebenezer.2026 mp4 1080p', 'Clean-NoADS')
+  const recent = inCinemaRun(releaseDate, new Date(), digitalDate);
+  const own = title.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  // add-ons sometimes slip in a different film; only checked for Latin titles (a Hebrew name never appears in file names)
+  const sameFilm = (text: string) => own.length < 3 || /[^\x00-\x7f]/.test(title) || text.toLowerCase().replace(/[^a-z0-9]+/g, '').includes(own);
+  const named = (s: Source) => {
+    if (!recent) return true;
+    const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
+    return hasProperSource(text) && sameFilm(text);
+  };
+  const proper = sources.find((s) => !qualityGateReason(s, title, siblings) && named(s));
   const selected = proper || sources[0];
-  return { blocked: !!selected && !proper, selected, reason: selected ? qualityGateReason(selected, title, siblings) : null };
+  const reason = selected ? qualityGateReason(selected, title, siblings) || (proper ? null : 'cam') : null;
+  return { blocked: !!selected && !proper, selected, reason };
+}
+
+/** Days after the cinema release during which an untagged copy is taken for a recording. */
+export const CINEMA_RUN_DAYS = 90;
+export function inCinemaRun(releaseDate?: string, now = new Date(), digitalDate?: string): boolean {
+  if (digitalDate && /^\d{4}-\d{2}-\d{2}/.test(digitalDate) && Date.parse(digitalDate.slice(0, 10) + 'T00:00:00Z') <= now.getTime()) return false;
+  if (!releaseDate || !/^\d{4}-\d{2}-\d{2}/.test(releaseDate)) return false;
+  const days = (now.getTime() - Date.parse(releaseDate.slice(0, 10) + 'T00:00:00Z')) / 864e5;
+  return days >= 0 && days < CINEMA_RUN_DAYS;
 }
 
 export interface QualityGateCache { blocked: boolean; reason: QualityGateReason | null; checkedAt: number }
