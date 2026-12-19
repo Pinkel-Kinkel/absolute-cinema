@@ -1,7 +1,7 @@
 // Everything the app needs from outside, written once. It runs in three places:
 // the computer's server (Node), inside the Android app (native HTTP, no CORS), and for iPhone
 // behind a small online proxy. Only the `fetch` and the storage differ.
-import { subtitleCues, osHashFromBuffers, fixHebrewPunctuation } from './subtitles.ts';
+import { subtitleCues, osHashFromBuffers, fixHebrewPunctuation, isValidUtf8, stripStremioSubEncoding, unpack } from './subtitles.ts';
 import { gunzipSync } from 'fflate';
 
 export interface Resp {
@@ -264,6 +264,21 @@ export function createBackend(ctx: Ctx) {
     const h = hit(key);
     if (h) return h;
     try {
+      const rawUrl = stripStremioSubEncoding(url);
+      if (rawUrl) {
+        try {
+          const rawResp = await ctx.fetch(rawUrl, {}, 15000);
+          if (rawResp.ok) {
+            const rawBytes = await rawResp.bytes();
+            const unpacked = unpack(rawBytes);
+            const cjk = /^(ja|jpn|zh|zho|chi|ko|kor)\b/i.test(lang);
+            if (unpacked && (!cjk || isValidUtf8(unpacked))) {
+              const rawCues = subtitleCues(rawBytes, lang);
+              if (rawCues.length) return put(key, json({ cues: rawCues }), 12 * 3600 * 1000);
+            }
+          }
+        } catch { /* fall back to the proxy URL below (still mojibake-repaired) */ }
+      }
       const r = await ctx.fetch(url, {}, 30000);
       if (!r.ok) return json({ error: 'upstream ' + r.status }, 502);
       const cues = subtitleCues(await r.bytes(), lang);

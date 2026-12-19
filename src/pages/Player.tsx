@@ -26,7 +26,7 @@ import {
   type ProbeLike, type ProbedCandidate, type RemuxClock, type SilenceWindow,
 } from '../lib/failover';
 import { engineStreamFor } from '../api/addons';
-import { chaptersToSkips, episodeEndPlan, fetchAniSkip, mergeSkips, type Chapter, type SkipTimes } from '../lib/skipTimes';
+import { chaptersToSkips, episodeEndPlan, fetchSkipTimes, type Chapter, type SkipTimes } from '../lib/skipTimes';
 import { align, alignTimingCandidate, applyAlignment, worthApplying, pickTimingShift, type Alignment } from '../lib/subsync';
 import {
   getState, toggleMyList, mergePlayedRanges, parseRuntimeSeconds, recordProgress,
@@ -1741,13 +1741,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     let live = true;
     const fromFile = chaptersToSkips(chaptersRef.current, fileDur);
     setSkips(fromFile);
-    if (anime && type === 'series' && episode && meta?.episodes && /^tt\d+$/.test(id)) {
+    // the file's chapters first, then AniSkip (anime), then TheIntroDB (any series or film); skipping stays the viewer's tap
+    if (imdbId || meta?.tmdbId) {
       setSkipsSettled(false);
-      fetchAniSkip(id, meta.episodes, episode, fileDur).then((a) => { if (live) setSkips(mergeSkips(fromFile, a)); }).catch(() => {})
+      fetchSkipTimes({ type, imdbId, tmdbId: meta?.tmdbId, season: seasonNum, episode: epNum, duration: fileDur, chapters: chaptersRef.current, anime, allEpisodes: meta?.episodes, currentEpisode: episode })
+        .then((all) => { if (live) setSkips(all); }).catch(() => {})
         .finally(() => { if (live) setSkipsSettled(true); });
     } else setSkipsSettled(true);
     return () => { live = false; };
-  }, [videoId, dur, probeDoneGen, firstFrame, anime, type, episode, meta?.episodes, id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [videoId, dur, probeDoneGen, firstFrame, anime, type, episode, meta?.episodes, meta?.tmdbId, imdbId, seasonNum, epNum]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const syncDur = useCallback(() => {
     const d = getEffDuration();

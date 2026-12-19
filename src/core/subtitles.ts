@@ -23,6 +23,109 @@ const CP1252_HIGH: Record<string, number> = {
   '˜': 0x98, '™': 0x99, 'š': 0x9a, '›': 0x9b, 'œ': 0x9c, 'ž': 0x9e, 'Ÿ': 0x9f,
 };
 
+// Reverse map covering both Latin-1 (0x00-0xFF, including C1 pass-throughs like 0x90/0x9D)
+// and the 27 Windows-1252 characters mapped from 0x80-0x9F.
+const CP1252_CHAR_TO_BYTE: ReadonlyMap<number, number> = (() => {
+  const map = new Map<number, number>();
+  for (let b = 0x00; b <= 0xff; b++) map.set(b, b);
+  for (const [ch, b] of Object.entries(CP1252_HIGH)) map.set(ch.charCodeAt(0), b);
+  return map;
+})();
+
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+const C0_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f]/;
+const C1_CONTROL_RE = /[\x7f-\x9f]/;
+const NON_LATIN_SCRIPT_RE = /[\u0370-\u1fff\u3040-\u9fff\uac00-\ud7af]/;
+const SUBS_STREMIO_HOST_RE = /^subs\d*\.strem\.io$/i;
+const SUBENCODING_SEGMENT = '/subencoding-stremio-utf8/';
+
+/** True when `bytes` is strictly valid UTF-8 (ignoring an optional UTF-8 BOM). */
+export function isValidUtf8(bytes: Uint8Array): boolean {
+  try {
+    utf8FatalDecoder.decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Strips Stremio's `/subencoding-stremio-utf8/` re-encoding proxy segment from `subs*.strem.io` URLs
+ * so callers can fetch the untouched original bytes instead of double-encoded text; null for other URLs.
+ */
+export function stripStremioSubEncoding(rawUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (!SUBS_STREMIO_HOST_RE.test(parsed.hostname)) return null;
+  if (!parsed.pathname.includes(SUBENCODING_SEGMENT)) return null;
+  parsed.pathname = parsed.pathname.replace(SUBENCODING_SEGMENT, '/');
+  return parsed.toString();
+}
+
+function decodeOnceCp1252Utf8(text: string): string | null {
+  if (!text || !NON_ASCII_RE.test(text)) return null;
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) {
+    const b = CP1252_CHAR_TO_BYTE.get(text.charCodeAt(i));
+    if (b === undefined) return null;
+    bytes[i] = b;
+  }
+  try {
+    const decoded = utf8FatalDecoder.decode(bytes);
+    return decoded !== text ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+function isCleanRepair(original: string, repaired: string): boolean {
+  if (repaired === original) return false;
+  if (C1_CONTROL_RE.test(repaired)) return false;
+  if (C0_CONTROL_RE.test(repaired) && !C0_CONTROL_RE.test(original)) return false;
+  return true;
+}
+
+function repairWholeCp1252Utf8(text: string): string | null {
+  const pass1 = decodeOnceCp1252Utf8(text);
+  if (!pass1) return null;
+  // Allow a second pass for double-double encoding (whose intermediate form may contain C1 bytes like 0x90/0x9D).
+  const pass2 = decodeOnceCp1252Utf8(pass1);
+  if (pass2 && isCleanRepair(text, pass2)) return pass2;
+  return isCleanRepair(text, pass1) ? pass1 : null;
+}
+
+/**
+ * Reverses UTF-8-decoded-as-CP1252/Latin-1 double-encoding (e.g. '×©×œ×•×' -> 'שלום',
+ * 'CafÃ©' -> 'Café'). Already-valid Hebrew, French, English, etc. are left completely untouched.
+ */
+export function repairUtf8Mojibake(text: string): string {
+  if (!text || !NON_ASCII_RE.test(text)) return text;
+  const whole = repairWholeCp1252Utf8(text);
+  if (whole !== null) return whole;
+
+  // Mixed-file fallback (e.g. a real '♪' alongside mangled lines): only when no Hebrew is already present
+  // and at least one line cleanly decodes to a non-Latin script (Hebrew, Arabic, Cyrillic, Greek, CJK).
+  if (!text.includes('\n') || /[֐-׿]/.test(text)) return text;
+  let repairedLines = 0;
+  let hasScriptHit = false;
+  const out = text.split('\n').map((line) => {
+    const fixed = repairWholeCp1252Utf8(line);
+    if (fixed !== null) {
+      repairedLines++;
+      if (NON_LATIN_SCRIPT_RE.test(fixed)) hasScriptHit = true;
+      return fixed;
+    }
+    return line;
+  });
+  return repairedLines > 0 && hasScriptHit ? out.join('\n') : text;
+}
+
 /**
  * A Windows-1255 Hebrew file that someone along the way (often a subtitle proxy) read as Windows-1252
  * arrives as valid text like 'ìà éëåì'. Hebrew letters are bytes 0xE0-0xFA there, so when most letters
@@ -45,7 +148,7 @@ export function repairHebrewMojibake(text: string): string {
 }
 
 export function decodeSubtitleBytes(buf: Uint8Array, lang = ''): string {
-  return repairHebrewMojibake(decodeSubtitleBytesRaw(buf, lang));
+  return repairHebrewMojibake(repairUtf8Mojibake(decodeSubtitleBytesRaw(buf, lang)));
 }
 
 function decodeSubtitleBytesRaw(buf: Uint8Array, lang: string): string {
@@ -53,10 +156,10 @@ function decodeSubtitleBytesRaw(buf: Uint8Array, lang: string): string {
   if (buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf.subarray(2));
   if (buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf.subarray(2));
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    return utf8FatalDecoder.decode(buf);
   } catch {
     const l = lang.toLowerCase();
-    const enc = l.startsWith('he') ? 'windows-1255'
+    const enc = l.startsWith('he') || l === 'iw' ? 'windows-1255'
       : l.startsWith('ar') ? 'windows-1256'
       : l.startsWith('ru') || l.startsWith('bg') || l.startsWith('uk') ? 'windows-1251'
       : l.startsWith('el') || l.startsWith('gr') ? 'windows-1253'
@@ -223,8 +326,9 @@ export function createProgressiveVttParser(lang = ''): ProgressiveVttParser {
   let hebrew = lang.toLowerCase().startsWith('he');
   const parseBlock = (text: string): RawCue[] => {
     if (!text.trim()) return [];
-    if (!hebrew && /[֐-׿]/.test(text)) hebrew = true;
-    const cues = parseSrtVtt(text);
+    const fixed = repairHebrewMojibake(repairUtf8Mojibake(text));
+    if (!hebrew && /[֐-׿]/.test(fixed)) hebrew = true;
+    const cues = parseSrtVtt(fixed);
     return hebrew && cues.length ? fixHebrewPunctuation(cues) : cues;
   };
   return {
