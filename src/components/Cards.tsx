@@ -191,7 +191,10 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
   const h = useStore((s) => s.history[item.id]);
   const match = showMatch ? matchPercent(profile, item) : null;
   const tid = cardTmdbId(item);
-  const progress = h && !h.finished && h.duration && !watchedFakeCopy(h, !!(tid && peekDigitalOut(tid))) ? h.position / h.duration : 0;
+  const noStream = useNoStreamLabel(item);
+  // progress from a fake copy watched while the film was only in cinemas is not shown (the history entry may lack the date)
+  const hDated = h && !h.item.released && item.released ? { ...h, item: { ...h.item, released: item.released } } : h;
+  const progress = h && !h.finished && h.duration && !noStream && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid))) ? h.position / h.duration : 0;
   const t = useT();
   const lang = useLang();
   const baseName = useNameInLang(item, near);
@@ -220,7 +223,6 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
     cancelPendingHover(instanceId);
   };
 
-  const noStream = useNoStreamLabel(item);
   return (
     <>
       <a
