@@ -151,6 +151,8 @@ export interface HistoryEntry {
   videos: Record<string, EpisodeProgress>;
   /** Hidden from Continue Watching (X); cleared by the next real playback. Not 'watched'. */
   hiddenAt?: number;
+  /** Series: every released episode was watched (worked out on the title page; a new episode clears it). */
+  allWatched?: boolean;
 }
 
 export interface WatchLogEntry {

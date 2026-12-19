@@ -7,7 +7,7 @@ import { getMeta, getRatings, searchTitles, seasonEpisodes } from '../api/meta';
 import { cinemetaMeta } from '../api/cinemeta';
 import { getJson } from '../api/http';
 import { cleanCjkText, hasCjk, isHebrewPosterUrl, resolveDetailTitles, sanitizePeopleNames, selectDisplayLogo } from '../api/tmdb';
-import { markManyWatched, markWatched, rate, rememberItem, setSeriesAudio, toggleMyList, useStore } from '../store';
+import { markManyWatched, markWatched, rate, rememberItem, setSeriesAllWatched, setSeriesAudio, toggleMyList, useStore } from '../store';
 import { formatRuntime, genreLabel, useLang, useT, type TKey } from '../i18n';
 import { inCinemaLabel, lockedPlayText, noDigitalYet, releaseLabel } from '../lib/release';
 import { useLocalDescription } from '../api/translate';
@@ -323,6 +323,16 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     const allEps = (meta.episodes || []).filter((e) => e.season > 0);
     return pickSeasonTarget(allEps, history, id, lang, t);
   }, [meta, spin, activeSeason, specialsSplit.realSpecials, history, spinHistory, type, id, lang, t]);
+
+  // the whole series watched: its poster gets the same check mark as a watched film
+  const seriesAllDone = useMemo(() => {
+    if (type !== 'series' || !meta?.episodes?.length || !history) return undefined;
+    const allEps = meta.episodes.filter((e) => e.season > 0);
+    return allEps.length ? pickSeasonTarget(allEps, history, id, lang, t)?.label === t('watchAgain') : undefined;
+  }, [type, meta, history, id, lang, t]);
+  useEffect(() => {
+    if (seriesAllDone !== undefined) setSeriesAllWatched(id, seriesAllDone);
+  }, [id, seriesAllDone]);
 
   useEffect(() => {
     // a film that is not out or only in cinemas has no real copy: stay on the title page

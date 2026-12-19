@@ -555,7 +555,7 @@ function HoverPreviewCard({
           {lockedPlay ? (
             // not out, or only in cinemas: no real copy to play
             <button type="button" className="hp-btn hp-btn-play hp-btn-locked" disabled title={lockedPlay}>
-              <span>{lockedPlay}</span>
+              <span>{/^(Not out yet|עוד לא יצא)/.test(lockedPlay) ? lockedPlay.split(' · ').pop() : lockedPlay.split(' · ')[0]}</span>
             </button>
           ) : (
             <button type="button" className="hp-btn hp-btn-play" onClick={openPlay}>

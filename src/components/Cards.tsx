@@ -194,7 +194,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
   const noStream = useNoStreamLabel(item);
   // progress from a fake copy watched while the film was only in cinemas is not shown (the history entry may lack the date)
   const hDated = h && !h.item.released && item.released ? { ...h, item: { ...h.item, released: item.released } } : h;
-  const progress = h && !h.finished && h.duration && !noStream && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid))) ? h.position / h.duration : 0;
+  const progress = h && !h.finished && !h.hiddenAt && h.duration && !noStream && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid))) ? h.position / h.duration : 0;
   const t = useT();
   const lang = useLang();
   const baseName = useNameInLang(item, near);
@@ -249,7 +249,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
           ) : null}
           {noStream ? <span className="card-nostream">{t(noStream)}</span> : null}
           {progress > 0.02 ? <div className="card-progress"><span style={{ width: `${progress * 100}%` }} /></div> : null}
-          {h?.finished && item.type === 'movie' ? <span className="card-check"><IconCheck /></span> : null}
+          {(h?.finished && item.type === 'movie') || (h?.allWatched && item.type !== 'movie') ? <span className="card-check"><IconCheck /></span> : null}
         </div>
         <div className="card-label" dir="auto">{shownName}</div>
         {item.year ? <div className="card-year">{item.year}</div> : null}

@@ -226,6 +226,15 @@ export function rememberItem(item: Item) {
 }
 
 /** A saved title the user has really watched (a film played to the end; series stay until marked). */
+/** Series: remember whether every released episode was watched (for the check mark on its poster). */
+export function setSeriesAllWatched(id: string, done: boolean) {
+  setState((s) => {
+    const h = s.history[id];
+    if (!h || !!h.allWatched === done) return s;
+    return { ...s, history: { ...s.history, [id]: { ...h, allWatched: done } } };
+  });
+}
+
 export function isItemWatched(s: Pick<AppState, 'history'>, id: string): boolean {
   return !!s.history[id]?.finished;
 }
