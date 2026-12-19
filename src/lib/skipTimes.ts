@@ -1,7 +1,8 @@
-// Skip intro / jump to the next episode, done carefully: times come only from sources that match this
-// very copy (the file's own chapters, or AniSkip when its episode length equals the file's length), and
-// skipping is always the viewer's tap — never automatic — so no part of the show is ever skipped by guesswork.
+// Skip intro / jump to the next episode, done carefully: times come from sources validated against
+// this copy (file chapters > AniSkip > TheIntroDB), and skipping is always the viewer's tap — never
+// automatic — so no part of the show is ever skipped by guesswork.
 import type { Episode } from '../types';
+import { fetchIntroDb } from '../api/introdb.ts';
 
 export interface SkipTimes {
   /** opening to offer skipping (seconds, file time) */
@@ -12,7 +13,7 @@ export interface SkipTimes {
   credits?: number;
   /** when the end credits end; anything after them (a closing scene, a preview) is still the episode */
   creditsEnd?: number;
-  source?: 'chapters' | 'aniskip';
+  source?: 'chapters' | 'aniskip' | 'introdb';
 }
 
 export interface Chapter { start: number; end: number; title: string }
@@ -83,15 +84,21 @@ export function aniskipToSkips(results: AniSkipResult[] | undefined, duration: n
   return out;
 }
 
-/** The file's chapters win; AniSkip fills only what the chapters do not have. */
-export function mergeSkips(primary: SkipTimes, secondary: SkipTimes): SkipTimes {
-  return {
-    intro: primary.intro || secondary.intro,
-    recap: primary.recap || secondary.recap,
-    credits: primary.credits ?? secondary.credits,
-    creditsEnd: primary.credits !== undefined ? primary.creditsEnd : secondary.creditsEnd,
-    source: primary.source || secondary.source,
-  };
+/** Priority merge (chapters > AniSkip > TheIntroDB): earlier sources win; later ones fill missing fields. */
+export function mergeSkips(...layers: Array<SkipTimes | null | undefined>): SkipTimes {
+  const out: SkipTimes = {};
+  for (const layer of layers) {
+    if (!layer) continue;
+    const hasAny = Boolean(layer.intro || layer.recap || layer.credits !== undefined);
+    if (!out.intro && layer.intro) out.intro = layer.intro;
+    if (!out.recap && layer.recap) out.recap = layer.recap;
+    if (out.credits === undefined && layer.credits !== undefined) {
+      out.credits = layer.credits;
+      if (layer.creditsEnd !== undefined) out.creditsEnd = layer.creditsEnd;
+    }
+    if (!out.source && hasAny && layer.source) out.source = layer.source;
+  }
+  return out;
 }
 
 // ---------- AniSkip lookup: IMDb series + episode -> MyAnimeList entry + its episode number ----------
@@ -181,6 +188,67 @@ export async function fetchAniSkip(imdb: string, all: Episode[], ep: Episode, du
     cacheSet(key, results);
   }
   return aniskipToSkips(results, duration);
+}
+
+export interface SkipLookupInput {
+  type: 'movie' | 'series';
+  imdbId?: string;
+  tmdbId?: number;
+  season?: number;
+  episode?: number;
+  duration: number;
+  chapters?: Chapter[];
+  anime?: boolean;
+  allEpisodes?: Episode[];
+  currentEpisode?: Episode;
+}
+
+export interface SkipFetchDeps {
+  fetchAniSkip?: typeof fetchAniSkip;
+  fetchIntroDb?: typeof fetchIntroDb;
+}
+
+/**
+ * Resolves skip times for any movie or series with strict priority:
+ * file chapters > AniSkip (anime series) > TheIntroDB (live-action & fallback).
+ */
+export async function fetchSkipTimes(input: SkipLookupInput, deps: SkipFetchDeps = {}): Promise<SkipTimes> {
+  const fromChapters = chaptersToSkips(input.chapters, input.duration);
+  if (!(input.duration > 0)) return fromChapters;
+  if (fromChapters.intro && fromChapters.recap && fromChapters.credits !== undefined) return fromChapters;
+
+  const aniFn = deps.fetchAniSkip ?? fetchAniSkip;
+  const introFn = deps.fetchIntroDb ?? fetchIntroDb;
+
+  const imdbId = typeof input.imdbId === 'string' && /^tt\d+$/.test(input.imdbId.trim()) ? input.imdbId.trim() : undefined;
+  const season = input.season ?? input.currentEpisode?.season;
+  const episode = input.episode ?? input.currentEpisode?.episode;
+
+  const canAniSkip = Boolean(
+    input.anime && input.type === 'series' && imdbId && input.allEpisodes?.length && input.currentEpisode,
+  );
+  const canIntroDb = Boolean(
+    (imdbId || (typeof input.tmdbId === 'number' && Number.isInteger(input.tmdbId) && input.tmdbId > 0))
+    && (input.type === 'movie' || (season !== undefined && episode !== undefined)),
+  );
+
+  const [fromAniSkip, fromIntroDb] = await Promise.all([
+    canAniSkip
+      ? aniFn(imdbId!, input.allEpisodes!, input.currentEpisode!, input.duration).catch(() => ({} as SkipTimes))
+      : Promise.resolve({} as SkipTimes),
+    canIntroDb
+      ? introFn({
+          type: input.type,
+          imdbId,
+          tmdbId: input.tmdbId,
+          season,
+          episode,
+          duration: input.duration,
+        }).catch(() => ({} as SkipTimes))
+      : Promise.resolve({} as SkipTimes),
+  ]);
+
+  return mergeSkips(fromChapters, fromAniSkip, fromIntroDb);
 }
 
 /**

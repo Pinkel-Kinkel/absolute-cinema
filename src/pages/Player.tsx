@@ -632,9 +632,134 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
   );
 });
 
+const IconRestart = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+    <path d="M3 3v5h5" />
+  </svg>
+);
+
+const START_OVER_CHIP_MS = 8000;
+
+/** Normalizes probed chapters and returns them only when the file has at least 2 real chapters. */
+export function normalizeChapters(chapters: readonly Chapter[] | undefined, duration: number): Chapter[] {
+  if (!chapters?.length || !Number.isFinite(duration) || duration <= 0) return [];
+  const valid: Chapter[] = [];
+  for (const c of chapters) {
+    if (!c || !Number.isFinite(c.start) || c.start < 0 || c.start >= duration - 1) continue;
+    const rawEnd = Number.isFinite(c.end) && c.end > c.start ? c.end : duration;
+    const end = Math.min(duration, rawEnd);
+    if (end - c.start < 1) continue;
+    valid.push({ start: c.start, end, title: typeof c.title === 'string' ? c.title.trim() : '' });
+  }
+  valid.sort((a, b) => a.start - b.start);
+  const dedup: Chapter[] = [];
+  for (const c of valid) {
+    const prev = dedup[dedup.length - 1];
+    if (prev && c.start - prev.start < 1) {
+      if (!prev.title && c.title) prev.title = c.title;
+      if (c.end > prev.end) prev.end = c.end;
+    } else {
+      dedup.push({ ...c });
+    }
+  }
+  return dedup.length >= 2 ? dedup : [];
+}
+
+/** Chapter boundary tick ratios inside (0, 1) for the seek bar; empty when < 2 real chapters. */
+export function computeChapterTicks(
+  chapters: readonly Chapter[] | undefined,
+  duration: number,
+): Array<{ time: number; ratio: number; title: string }> {
+  const list = normalizeChapters(chapters, duration);
+  if (list.length < 2) return [];
+  const out: Array<{ time: number; ratio: number; title: string }> = [];
+  for (const c of list) {
+    if (c.start <= 1 || c.start >= duration - 1) continue;
+    const ratio = c.start / duration;
+    if (ratio > 0 && ratio < 1) out.push({ time: c.start, ratio, title: c.title });
+  }
+  return out;
+}
+
+/** Active chapter at `time` (for hover / seek preview); null when < 2 real chapters or outside chapters. */
+export function chapterAtTime(
+  chapters: readonly Chapter[] | undefined,
+  time: number,
+  duration: number,
+): { chapter: Chapter; index: number } | null {
+  const list = normalizeChapters(chapters, duration);
+  if (list.length < 2 || !Number.isFinite(time)) return null;
+  const t = Math.max(0, Math.min(duration, time));
+  let idx = -1;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].start <= t + 0.05) idx = i;
+    else break;
+  }
+  if (idx < 0) return null;
+  const cur = list[idx];
+  if (t > cur.end + 0.5) return null;
+  return { chapter: cur, index: idx };
+}
+
+/** Previous (-1) or next (+1) chapter jump target; prev restarts current chapter if > restartThresholdSec in. */
+export function chapterJumpTarget(
+  chapters: readonly Chapter[] | undefined,
+  currentTime: number,
+  duration: number,
+  dir: -1 | 1,
+  restartThresholdSec = 3,
+): { chapter: Chapter; index: number } | null {
+  const list = normalizeChapters(chapters, duration);
+  if (list.length < 2 || !Number.isFinite(currentTime)) return null;
+  const now = Math.max(0, Math.min(duration, currentTime));
+  if (dir === 1) {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].start > now + 0.5) return { chapter: list[i], index: i };
+    }
+    return null;
+  }
+  let idx = -1;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].start <= now + 0.5) idx = i;
+    else break;
+  }
+  if (idx < 0) return null;
+  if (now - list[idx].start > restartThresholdSec) return { chapter: list[idx], index: idx };
+  if (idx > 0) return { chapter: list[idx - 1], index: idx - 1 };
+  return now > list[0].start + 0.5 ? { chapter: list[0], index: 0 } : null;
+}
+
+/** True when the watch hash explicitly asked to start from 0:00 (?start=0). */
+export function parseStartOverParam(hash: string): boolean {
+  const q = hash.indexOf('?');
+  if (q < 0) return false;
+  return new URLSearchParams(hash.slice(q + 1)).get('start') === '0';
+}
+
+/** Computes automatic resume position in seconds, honoring explicit Start over (?start=0). */
+export function resolveResumeStartSec(opts: {
+  savedPos?: number;
+  finished?: boolean;
+  duration?: number;
+  forceStartOver?: boolean;
+  isDirect?: boolean;
+}): number {
+  if (opts.forceStartOver || opts.finished) return 0;
+  const pos = opts.savedPos ?? 0;
+  if (!Number.isFinite(pos) || pos <= 30) return 0;
+  if (opts.isDirect && opts.duration && opts.duration > 0 && pos / opts.duration >= 0.95) return 0;
+  return Math.max(0, pos - 3);
+}
+
+/** True when the player should show the brief 'Start over' chip after an automatic resume. */
+export function shouldOfferPlayerStartOver(opts: { autoResumedSec: number; forceStartOver?: boolean }): boolean {
+  return !opts.forceStartOver && Number.isFinite(opts.autoResumedSec) && opts.autoResumedSec > 0;
+}
+
 /** Isolated progress bar driven by DOM refs + GPU transforms (zero Player re-renders on timeupdate). */
 const ProgressBar = memo(function ProgressBar({
-  videoRef, dur, idle, remuxStartRef, remuxGen, getTime, onSeek, onDragPreview,
+  videoRef, dur, idle, remuxStartRef, remuxGen, getTime, onSeek, onDragPreview, chapters,
 }: {
   videoRef: RefObject<HTMLVideoElement>;
   dur: number;
@@ -644,6 +769,7 @@ const ProgressBar = memo(function ProgressBar({
   getTime: () => number;
   onSeek: (t: number) => void;
   onDragPreview: (t: number | null) => void;
+  chapters?: Chapter[];
 }) {
   const bar = useRef<HTMLDivElement>(null);
   const bufEl = useRef<HTMLDivElement>(null);
@@ -655,7 +781,8 @@ const ProgressBar = memo(function ProgressBar({
   idleRef.current = idle;
   const durRef = useRef(dur);
   durRef.current = dur;
-  const [hover, setHover] = useState<{ x: number; t: number } | null>(null);
+  const [hover, setHover] = useState<{ x: number; w: number; t: number } | null>(null);
+  const ticks = useMemo(() => computeChapterTicks(chapters, dur), [chapters, dur]);
 
   const paintRatio = useCallback((playR: number, bufR?: number) => {
     const p = Math.max(0, Math.min(1, playR));
@@ -701,8 +828,9 @@ const ProgressBar = memo(function ProgressBar({
 
   const posFromEvent = (clientX: number) => {
     const r = bar.current!.getBoundingClientRect();
-    const x = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
-    return { x: x * r.width, r: x, t: x * (durRef.current || 0) };
+    const w = Math.max(1, r.width);
+    const x = Math.max(0, Math.min(1, (clientX - r.left) / w));
+    return { x: x * w, w, r: x, t: x * (durRef.current || 0) };
   };
 
   const onBarDown = (e: React.PointerEvent) => {
@@ -710,12 +838,13 @@ const ProgressBar = memo(function ProgressBar({
     draggingRef.current = true;
     setDragging(true);
     const p = posFromEvent(e.clientX);
+    setHover({ x: p.x, w: p.w, t: p.t });
     paintRatio(p.r);
     onDragPreview(p.t);
   };
   const onBarMove = (e: React.PointerEvent) => {
     const p = posFromEvent(e.clientX);
-    setHover({ x: p.x, t: p.t });
+    setHover({ x: p.x, w: p.w, t: p.t });
     if (draggingRef.current) {
       paintRatio(p.r);
       onDragPreview(p.t);
@@ -725,13 +854,25 @@ const ProgressBar = memo(function ProgressBar({
     if (!draggingRef.current) return;
     draggingRef.current = false;
     setDragging(false);
+    if (e.pointerType === 'touch') setHover(null);
     onDragPreview(null);
     const p = posFromEvent(e.clientX);
     paintRatio(p.r);
     onSeek(p.t);
   };
+  const onBarCancel = () => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    setDragging(false);
+    setHover(null);
+    onDragPreview(null);
+  };
 
   const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
+  const hoverHit = hover && dur ? chapterAtTime(chapters, hover.t, dur) : null;
+  const hoverTitle = hoverHit?.chapter.title || '';
+  const hoverPad = hover ? Math.min(hover.w / 2, hoverTitle ? 110 : 36) : 0;
+  const hoverLeft = hover ? Math.max(hoverPad, Math.min(hover.w - hoverPad, hover.x)) : 0;
   return (
     <div
       className={`pl-progress ${dragging ? 'drag' : ''}`}
@@ -742,14 +883,23 @@ const ProgressBar = memo(function ProgressBar({
       onPointerDown={onBarDown}
       onPointerMove={onBarMove}
       onPointerUp={onBarUp}
-      onPointerLeave={() => setHover(null)}
+      onPointerCancel={onBarCancel}
+      onPointerLeave={() => { if (!draggingRef.current) setHover(null); }}
     >
       <div className="pl-rail">
         <div className="pl-buf" ref={bufEl} />
         <div className="pl-played" ref={playedEl} />
+        {ticks.map((tk) => (
+          <span key={tk.time} className="pl-ch-tick" style={{ left: `${tk.ratio * 100}%` }} aria-hidden="true" />
+        ))}
         <div className="pl-knob-track" ref={knobEl}><div className="pl-knob" /></div>
       </div>
-      {hover && dur ? <div className="pl-hover-time" style={{ left: hover.x }}>{fmt(hover.t)}</div> : null}
+      {hover && dur ? (
+        <div className="pl-hover-time" style={{ left: hoverLeft }}>
+          {hoverTitle ? <span className="pl-hover-ch" dir="auto">{hoverTitle}</span> : null}
+          <span>{fmt(hover.t)}</span>
+        </div>
+      ) : null}
     </div>
   );
 });
@@ -1538,6 +1688,21 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   // ---- skip intro / next episode at the credits (see lib/skipTimes: only times that match this copy) ----
   const chaptersRef = useRef<Chapter[] | undefined>(undefined);
+  const [chapters, setChapters] = useState<Chapter[]>([]);
+  const startOverVideoRef = useRef<string | null>(null);
+  const autoResumedRef = useRef(0);
+  const startOverShownRef = useRef(false);
+  const startOverFocusedRef = useRef(false);
+  const startOverOpenedAtRef = useRef(0);
+  const startOverTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const [startOverOpen, setStartOverOpen] = useState(false);
+  const armStartOverTimer = useCallback((ms = START_OVER_CHIP_MS) => {
+    clearTimeout(startOverTimerRef.current);
+    startOverTimerRef.current = setTimeout(() => {
+      if (!startOverFocusedRef.current) setStartOverOpen(false);
+    }, ms);
+  }, []);
+  useEffect(() => () => clearTimeout(startOverTimerRef.current), []);
   const [skips, setSkips] = useState<SkipTimes>({});
   // the TV player gets skip-intro / credits times only once they are known
   const [skipsSettled, setSkipsSettled] = useState(false);
@@ -1546,7 +1711,28 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   skipsRef.current = skips;
   (window as any).__acSkips = skips; // diagnostics: the skip times in use
   const nextDismissedRef = useRef(false);
-  useEffect(() => { setSkips({}); setSkipPrompt(null); nextDismissedRef.current = false; chaptersRef.current = undefined; }, [videoId]);
+  useEffect(() => {
+    setSkips({});
+    setSkipPrompt(null);
+    nextDismissedRef.current = false;
+    chaptersRef.current = undefined;
+    setChapters([]);
+    clearTimeout(startOverTimerRef.current);
+    autoResumedRef.current = 0;
+    startOverShownRef.current = false;
+    startOverFocusedRef.current = false;
+    startOverOpenedAtRef.current = 0;
+    setStartOverOpen(false);
+  }, [videoId]);
+  useEffect(() => {
+    if (!firstFrame || holding || qualityGate || fatal || nativeMode !== 'off') return;
+    if (startOverShownRef.current) return;
+    if (!shouldOfferPlayerStartOver({ autoResumedSec: autoResumedRef.current, forceStartOver: startOverVideoRef.current === videoId })) return;
+    startOverShownRef.current = true;
+    startOverOpenedAtRef.current = Date.now();
+    setStartOverOpen(true);
+    armStartOverTimer(START_OVER_CHIP_MS);
+  }, [firstFrame, holding, qualityGate, fatal, nativeMode, videoId, armStartOverTimer]);
   useEffect(() => {
     // the real length of this file (not the catalogue runtime): AniSkip times are trusted only on a match
     const el = video.current;
@@ -1664,11 +1850,16 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     setSourcesOpen(false);
     approvedQualityCopy.current = null;
     setStreams(null); setCurrent(null); setFatal(false);
+    const urlStartOver = parseStartOverParam(typeof location !== 'undefined' ? location.hash : '');
+    if (urlStartOver) startOverVideoRef.current = videoId;
+    const forceStartOver = urlStartOver || startOverVideoRef.current === videoId;
     if (direct) {
       const s = { ...parseStream({ name: 'BitTorrent', title: direct.name, url: direct.url, behaviorHints: { filename: direct.name } }, 'BitTorrent', 'en', false), torrentId: direct.torrentId };
       const fileIdx = Number(new URL(direct.url).searchParams.get('f') || 0);
       const p = direct.torrentId ? getProgress(direct.torrentId, fileIdx) : undefined;
-      startAt.current = p && p.duration && p.position / p.duration < 0.95 && p.position > 30 ? p.position - 3 : 0;
+      const resumeSec = resolveResumeStartSec({ savedPos: p?.position, duration: p?.duration, forceStartOver, isDirect: true });
+      startAt.current = resumeSec;
+      if (!startOverShownRef.current) autoResumedRef.current = resumeSec;
       (async () => {
         const src = direct.torrentId ? sourceOf(direct.torrentId) : undefined;
         if (src) await openTorrent(src).catch(() => {});
@@ -1853,7 +2044,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     // resume point
     const h = getState().history[id];
     const v = h?.videos[videoId];
-    startAt.current = v && !v.finished && v.position > 30 ? v.position - 3 : 0;
+    const resumeSec = resolveResumeStartSec({ savedPos: v?.position, finished: v?.finished, duration: v?.duration, forceStartOver });
+    startAt.current = resumeSec;
+    if (!startOverShownRef.current) autoResumedRef.current = resumeSec;
     return () => { live = false; pickCtrl.abort(); };
   }, [meta, videoId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -2121,6 +2314,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     knownDurRef.current = 0;
     probeTracksRef.current = [];
     probeContainerRef.current = undefined;
+    chaptersRef.current = undefined;
+    setChapters([]);
     probeDoneRef.current = false;
     probeSettledRef.current = false;
     setProbeSettled(false);
@@ -2297,7 +2492,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
               const d = again.data;
               if (d?.duration && isFinite(d.duration) && d.duration > 0) {
                 probedDurRef.current = d.duration;
-                chaptersRef.current = Array.isArray(d.chapters) ? d.chapters : undefined;
+                const ch = Array.isArray(d.chapters) ? d.chapters : [];
+                chaptersRef.current = ch.length ? ch : undefined;
+                setChapters(ch);
                 probeDoneRef.current = true;
                 setProbeDoneGen((n) => n + 1);
                 syncDur();
@@ -2363,7 +2560,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         }
 
         setProbedVideo(j.video || null);
-        chaptersRef.current = Array.isArray(j.chapters) ? j.chapters : undefined;
+        const ch = Array.isArray(j.chapters) ? j.chapters : [];
+        chaptersRef.current = ch.length ? ch : undefined;
+        setChapters(ch);
         probeContainerRef.current = {
           container: j.container,
           format: j.format,
@@ -3629,6 +3828,20 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     poke();
   }, [getRealTime, seekTo, poke]);
 
+  const handleStartOver = useCallback(() => {
+    clearTimeout(startOverTimerRef.current);
+    startOverFocusedRef.current = false;
+    autoResumedRef.current = 0;
+    startAt.current = 0;
+    playedRangesRef.current = [];
+    setStartOverOpen(false);
+    const active = document.activeElement as HTMLElement | null;
+    if (active?.classList.contains('pl-startover')) active.blur();
+    seekTo(0, true);
+    flashOsd(t('startOver'));
+    poke();
+  }, [seekTo, flashOsd, t, poke]);
+
   const toggleFs = useCallback(() => {
     const isFs = !!(document.fullscreenElement || (document as any).webkitFullscreenElement);
     if (isFs) {
@@ -3829,13 +4042,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const progressEl = root?.querySelector<HTMLElement>('.pl-progress') || null;
       const topBtn = root?.querySelector<HTMLElement>('.pl-top button') || null;
       const skipBtn = root?.querySelector<HTMLElement>('.pl-skip') || null;
+      const startOverBtn = root?.querySelector<HTMLElement>('.pl-startover') || null;
+      const promptBtns = [startOverBtn, skipBtn].filter((b): b is HTMLElement => !!b);
       const nextBtns = root ? [...root.querySelectorAll<HTMLElement>('.pl-next button:not([disabled])')] : [];
       const barBtns = bar ? [...bar.querySelectorAll<HTMLElement>('button:not(.tv-hide):not([disabled])')].filter((b) => b.offsetParent !== null) : [];
       const inBar = !!bar && !!active && bar.contains(active);
       const onProgress = !!progressEl && active === progressEl;
       const inTop = !!active && !!active.closest('.pl-top');
       const inNext = !!active && !!active.closest('.pl-next');
-      const onPrompt = (!!skipBtn && active === skipBtn) || inNext;
+      const onPrompt = (!!active && promptBtns.includes(active)) || inNext;
 
       if (k === 'mediaplaypause' || k === 'mediaplay' || k === 'mediapause') {
         e.preventDefault();
@@ -3898,6 +4113,13 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           poke();
           return;
         }
+        if (active && promptBtns.includes(active) && promptBtns.length > 1) {
+          const idx = promptBtns.indexOf(active);
+          const step = k === 'arrowright' ? 1 : -1;
+          promptBtns[Math.max(0, Math.min(promptBtns.length - 1, idx + step))]?.focus({ preventScroll: true });
+          poke();
+          return;
+        }
         const delta = k === 'arrowright' ? 10 : -10;
         seekBy(delta);
         flashOsd(delta > 0 ? '+10s' : '-10s');
@@ -3910,7 +4132,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           barBtns[0]?.focus({ preventScroll: true });
           return;
         }
-        if (inTop || onPrompt) {
+        if (inTop) {
+          (promptBtns[0] || progressEl || barBtns[0])?.focus({ preventScroll: true });
+        } else if (onPrompt) {
           (progressEl || barBtns[0])?.focus({ preventScroll: true });
         } else if (onProgress || !inBar) {
           barBtns[0]?.focus({ preventScroll: true });
@@ -3922,15 +4146,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         poke();
         if (controlsHidden) {
           const tracksBtn = bar?.querySelector<HTMLElement>('[data-tv-tracks]') || null;
-          (skipBtn || nextBtns[0] || tracksBtn || progressEl || barBtns[0])?.focus({ preventScroll: true });
+          (promptBtns[0] || nextBtns[0] || tracksBtn || progressEl || barBtns[0])?.focus({ preventScroll: true });
           return;
         }
         if (inBar) {
-          (progressEl || skipBtn || topBtn)?.focus({ preventScroll: true });
+          (progressEl || promptBtns[0] || topBtn)?.focus({ preventScroll: true });
         } else if (onProgress) {
-          (skipBtn || nextBtns[0] || topBtn)?.focus({ preventScroll: true });
+          (promptBtns[0] || nextBtns[0] || topBtn)?.focus({ preventScroll: true });
         } else if (onPrompt) {
-          // Skip / Next prompt sits above the progress bar: Up goes on to the top bar, never back down
+          // Skip / Start over / Next prompt sits above the progress bar: Up goes on to the top bar, never back down
           topBtn?.focus({ preventScroll: true });
         } else if (!inTop) {
           (progressEl || topBtn)?.focus({ preventScroll: true });
@@ -3942,6 +4166,18 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
     if (k === ' ' || k === 'k' || (k === 'enter' && !menu && !(e.target as HTMLElement)?.closest?.('button'))) { e.preventDefault(); togglePlay(); }
     else if (k === 'mediaplaypause') togglePlay();
+    else if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && (k === 'arrowright' || k === 'arrowleft')) {
+      const chs = normalizeChapters(chaptersRef.current, getEffDuration());
+      if (chs.length >= 2) {
+        e.preventDefault();
+        const hit = chapterJumpTarget(chs, pendingSeekRef.current ?? getRealTime(), getEffDuration(), k === 'arrowright' ? 1 : -1);
+        if (hit) {
+          seekTo(hit.chapter.start, true);
+          const lbl = hit.chapter.title || `${t('chapter')} ${hit.index + 1}`;
+          flashOsd(`${lbl} · ${fmt(hit.chapter.start)}`);
+        }
+      }
+    }
     else if (k === 'arrowright') seekBy(10);
     else if (k === 'arrowleft') seekBy(-10);
     else if (k === 'arrowup') { e.preventDefault(); setVolume((v) => Math.min(1, v + 0.1)); setMuted(false); }
@@ -4409,6 +4645,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             goodMarkedRef.current = current.url;
             markGood(id, current);
           }
+          if (startOverOpen && Date.now() - startOverOpenedAtRef.current > 1000 && getRealTime() < 10) {
+            clearTimeout(startOverTimerRef.current);
+            setStartOverOpen(false);
+          }
           if (Date.now() - savedAt.current > 10000) save();
         }}
         onEnded={() => {
@@ -4580,7 +4820,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             <>
               <div className="pl-seek-row">
                 <TimeDisplay mode="current" videoRef={video} dur={dur} idle={idle && playing} getTime={getShownTime} remuxGen={remuxGen} previewSetterRef={previewSetterRef} />
-                <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getShownTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} />
+                <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getShownTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} chapters={chapters} />
                 <span className="pl-time pl-time-dur">{fmt(dur)}</span>
               </div>
               <div className="pl-phone-row">
@@ -4616,7 +4856,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             </>
           ) : (
             <>
-              <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getShownTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} />
+              <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getShownTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} chapters={chapters} />
               <div className="pl-controls">
                 <button className="icon-btn" onClick={togglePlay} aria-label={t('play')}>{playing ? <IconPause /> : <IconPlay />}</button>
                 <button className="icon-btn pl-seek" onClick={() => seekBy(-10)} aria-label="-10"><IconRewind /></button>
@@ -4850,6 +5090,22 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             </div>
           </motion.div>
         )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {startOverOpen && !menu && !qualityGate && !fatal && !sourcesOpen ? (
+          <motion.button
+            key="start-over"
+            type="button"
+            className="pl-startover"
+            initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+            onFocus={() => { startOverFocusedRef.current = true; clearTimeout(startOverTimerRef.current); }}
+            onBlur={() => { startOverFocusedRef.current = false; armStartOverTimer(4000); }}
+            onClick={(e) => { e.stopPropagation(); handleStartOver(); }}
+          >
+            <IconRestart />
+            <span>{t('startOver')}</span>
+          </motion.button>
+        ) : null}
       </AnimatePresence>
       <AnimatePresence>
         {skipPrompt && skips[skipPrompt] ? (

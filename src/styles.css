@@ -571,9 +571,11 @@ html.player-open, html.player-open body, html.player-open #root {
 .pl-buf { position: absolute; inset: 0; width: 100%; background: rgba(255, 255, 255, 0.35); border-radius: 4px; transform-origin: left center; transform: scaleX(0); will-change: transform; }
 .pl-played { position: absolute; inset: 0; width: 100%; background: var(--accent); border-radius: 4px; transform-origin: left center; transform: scaleX(0); will-change: transform; }
 .pl-knob { position: absolute; top: 50%; left: 0; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: #fff; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5); transform: scale(0); transition: transform 0.15s; }
-.pl-knob-track { position: absolute; inset: 0; pointer-events: none; will-change: transform; }
+.pl-knob-track { position: absolute; inset: 0; pointer-events: none; will-change: transform; z-index: 2; }
+.pl-ch-tick { position: absolute; top: -1px; bottom: -1px; width: 2px; margin-left: -1px; border-radius: 1px; background: rgba(255, 255, 255, 0.78); box-shadow: 0 0 2px rgba(0, 0, 0, 0.9); pointer-events: none; z-index: 1; }
 .pl-progress:hover .pl-knob, .pl-progress.drag .pl-knob { transform: scale(1); }
-.pl-hover-time { position: absolute; bottom: 26px; padding: 3px 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.88); font-size: 12.5px; font-weight: 700; transform: translateX(-50%); pointer-events: none; }
+.pl-hover-time { position: absolute; bottom: 26px; padding: 4px 9px; border-radius: 7px; background: rgba(0, 0, 0, 0.9); font-size: 12.5px; font-weight: 700; transform: translateX(-50%); pointer-events: none; display: flex; flex-direction: column; align-items: center; gap: 1px; white-space: nowrap; max-width: min(280px, 72vw); }
+.pl-hover-ch { font-size: 12px; font-weight: 600; color: #e6e6f0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .pl-controls { display: flex; align-items: center; gap: 6px; margin-top: 6px; direction: ltr; }
 .pl-controls .icon-btn { width: 44px; height: 44px; }
 .pl-controls .icon-btn svg { width: 26px; height: 26px; }
@@ -960,6 +962,17 @@ html.player-open, html.player-open body, html.player-open #root {
   bottom: calc(104px + var(--safe-bottom));
 }
 :root:not(.tv) .player.pl-phone.idle .pl-skip { bottom: calc(24px + var(--safe-bottom)); }
+:root:not(.tv) .player.pl-phone .pl-startover {
+  left: auto;
+  right: auto;
+  inset-inline-start: max(16px, var(--safe-left), var(--safe-right));
+  inset-inline-end: auto;
+  bottom: calc(104px + var(--safe-bottom));
+  font-size: 13.5px;
+  padding: 8px 14px;
+}
+:root:not(.tv) .player.pl-phone.idle .pl-startover { bottom: calc(24px + var(--safe-bottom)); }
+:root:not(.tv) .player.pl-phone .pl-hover-time { bottom: 34px; }
 :root:not(.tv) .player.pl-phone .pl-next {
   inset-inline-end: max(14px, var(--safe-left), var(--safe-right));
   inset-inline-start: auto;
@@ -2028,6 +2041,15 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   background: rgba(20, 20, 26, .72); border: 1.5px solid rgba(255, 255, 255, .6);
 }
 .pl-skip:hover, .pl-skip:focus-visible { background: #fff; color: #000; }
+/* Start over chip: opposite corner from Skip, shown briefly after auto-resume */
+.pl-startover {
+  position: absolute; z-index: 30; left: calc(var(--safe-left, 0px) + 28px); right: auto; bottom: calc(var(--safe-bottom, 0px) + 104px);
+  display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border-radius: 999px; font-weight: 700; font-size: 14px; color: #fff; white-space: nowrap;
+  background: rgba(20, 20, 26, .76); border: 1.5px solid rgba(255, 255, 255, .45);
+  transition: background 0.18s, color 0.18s, border-color 0.18s;
+}
+.pl-startover svg { width: 16px; height: 16px; flex: none; }
+.pl-startover:hover, .pl-startover:focus-visible { background: #fff; color: #000; border-color: #fff; }
 
 /* ratings at the top of the poster (match % on one side, ratings on the other); 'watched' check moves down */
 .card-ratings, .card-ratings.up { inset: auto; inset-block-start: 8px; inset-inline-end: 8px; justify-content: flex-end; max-width: calc(100% - 58px); }
@@ -2174,6 +2196,7 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .player .pl-bottom { padding: 48px 5vw 5vh; }
 :root.tv .player .pl-progress { height: 38px; border-radius: 12px; padding: 0 8px; }
 :root.tv .player .pl-rail { height: 10px; border-radius: 6px; }
+:root.tv .player .pl-ch-tick { width: 3px; margin-left: -1.5px; box-shadow: none; background: rgba(255, 255, 255, 0.82); }
 :root.tv .player .pl-knob { width: 22px; height: 22px; margin: -11px 0 0 -11px; }
 :root.tv .player .pl-progress:focus { outline: 3px solid #fff; outline-offset: 4px; background: rgba(255, 255, 255, 0.14); }
 :root.tv .player .pl-progress:focus .pl-rail { height: 12px; }
@@ -2197,6 +2220,9 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 }
 :root.tv .player .pl-skip { font-size: 22px; padding: 14px 28px; border-radius: 14px; background: rgba(16, 16, 22, 0.92); }
 :root.tv .player .pl-skip:focus { background: #fff; color: #000; outline: 3px solid #fff; outline-offset: 4px; }
+:root.tv .player .pl-startover { left: 5vw !important; right: auto !important; bottom: 18vh !important; font-size: 21px; padding: 13px 24px; border-radius: 999px; background: rgba(16, 16, 22, 0.92); }
+:root.tv .player .pl-startover svg { width: 22px; height: 22px; }
+:root.tv .player .pl-startover:focus { background: #fff; color: #000; border-color: #fff; outline: 3px solid #fff; outline-offset: 4px; }
 :root.tv .player .pl-next button:focus { outline: 3px solid #fff; outline-offset: 3px; }
 :root.tv .player .pl-menu {
   bottom: 16vh;

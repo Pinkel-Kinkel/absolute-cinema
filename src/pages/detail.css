@@ -582,6 +582,15 @@
     font-weight: 800;
     padding: 0 16px;
   }
+  :root:not(.tv) .detail-phone .dp-startover {
+    width: 100%;
+    height: 42px;
+    border-radius: 10px;
+    justify-content: center;
+    font-size: 14.5px;
+    font-weight: 700;
+    padding: 0 16px;
+  }
   :root:not(.tv) .detail-phone .dp-progress {
     display: flex;
     align-items: center;

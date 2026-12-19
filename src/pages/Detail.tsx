@@ -67,6 +67,12 @@ const IconShare = () => (
     <path d="M12 2v13" />
   </svg>
 );
+const IconRestart = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+    <path d="M3 3v5h5" />
+  </svg>
+);
 
 export function getResumeProgress(
   type: Kind,
@@ -88,6 +94,30 @@ export function getResumeProgress(
   const ratio = Math.min(0.98, Math.max(0.02, ep.position / ep.duration));
   const remainingMin = Math.max(1, Math.round((ep.duration - ep.position) / 60));
   return { ratio, remainingMin };
+}
+
+/** True only when the primary button resumes this exact movie or episode from mid-playback (not fresh or next unwatched). */
+export function shouldOfferDetailStartOver(opts: {
+  type: Kind;
+  target: { showId: string; videoId: string } | null;
+  history: HistoryEntry | undefined;
+  spinHistory?: HistoryEntry | undefined;
+  isSpin?: boolean;
+  locked?: boolean;
+  gateBlocked?: boolean;
+}): boolean {
+  if (opts.locked || opts.gateBlocked || !opts.target) return false;
+  if (opts.type === 'movie') {
+    const h = opts.history;
+    if (!h || h.finished) return false;
+    const v = h.videos?.[opts.target.videoId];
+    if (v?.finished) return false;
+    const pos = v ? v.position : h.position;
+    return Number.isFinite(pos) && pos > 60;
+  }
+  const h = opts.isSpin ? opts.spinHistory : opts.history;
+  const ep = h?.videos?.[opts.target.videoId];
+  return Boolean(ep && !ep.finished && Number.isFinite(ep.position) && ep.position > 30);
 }
 
 export function buildPhoneDetailTabs(opts: {
@@ -528,6 +558,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   });
   const activePhoneTab = phoneTabIds.includes(phoneTab) ? phoneTab : phoneTabIds[0];
   const resumeProgress = getResumeProgress(type, target, history, spinHistory, !!spin);
+  const canStartOver = shouldOfferDetailStartOver({ type, target, history, spinHistory, isSpin: !!spin, locked, gateBlocked });
   const primaryTrailerKey = resolvedTrailers[0];
   const trailerStill = primaryTrailerKey ? `https://i.ytimg.com/vi/${primaryTrailerKey}/hqdefault.jpg` : undefined;
   const phoneMediaSrc = (!bgFromPoster && backdrop) ? backdrop : (trailerStill || backdrop || poster);
@@ -724,6 +755,16 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 </div>
                 <span className="dp-progress-label">{resumeProgress.remainingMin} {t('minutesLeft')}</span>
               </div>
+            ) : null}
+            {canStartOver && target ? (
+              <button
+                type="button"
+                className="btn btn-glass dp-startover"
+                onClick={() => navigate(watchHref(type, target.showId, target.videoId, '?start=0'))}
+              >
+                <IconRestart />
+                <span>{t('startOver')}</span>
+              </button>
             ) : null}
           </div>
 
@@ -1026,6 +1067,11 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   <IconPlay />{gateBlocked ? t('qualityGateLooking') : target?.label || t('play')}{target?.sub ? <span className="detail-play-sub">{target.sub}</span> : null}
                 </button>
               )}
+              {canStartOver && target ? (
+                <button type="button" className="btn btn-glass detail-startover" onClick={() => navigate(watchHref(type, target.showId, target.videoId, '?start=0'))}>
+                  <IconRestart />{t('startOver')}
+                </button>
+              ) : null}
               {hasTrailer ? <button type="button" className="btn btn-glass" onClick={openTrailer}><IconFilm />{t('trailer')}</button> : null}
               {isTv ? (
                 <button type="button" className={`btn btn-glass btn-round ${inList ? 'on' : ''}`} onClick={() => toggleMyList(meta)} aria-pressed={inList} title={inList ? t('inList') : t('addList')} aria-label={inList ? t('inList') : t('addList')}>
