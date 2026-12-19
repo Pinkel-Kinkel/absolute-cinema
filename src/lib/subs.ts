@@ -85,7 +85,7 @@ export function normLang(code?: string, label?: string): string | undefined {
   }
   if (label) {
     const l = label.toLowerCase();
-    if (/\b(english|eng|dub|dubbed|dubtitles?)\b/.test(l)) return 'en';
+    if (/\b(english|eng)\b/.test(l)) return 'en';
     if (/\b(japanese|jpn|jap)\b/.test(l)) return 'ja';
     if (/\b(hebrew|heb)\b|[֐-׿]/.test(l)) return 'he';
     if (/\b(spanish|spa|latino|castellano)\b/.test(l)) return 'es';
@@ -100,6 +100,7 @@ export function normLang(code?: string, label?: string): string | undefined {
     if (/\b(hindi|hin)\b/.test(l)) return 'hi';
     if (/\b(polish|pol)\b/.test(l)) return 'pl';
     if (/\b(turkish|tur)\b/.test(l)) return 'tr';
+    if (/\b(dub|dubbed|dubtitles?)\b/.test(l)) return 'en';
   }
   return undefined;
 }
@@ -230,11 +231,16 @@ export function mergeNativeAudioTracks(
     });
   }
 
+  const rawCodes = raw.map((a) => normLang(a.language, a.label));
+  const probedCodes = probed.map((p) => normLang(p.lang, p.label));
   const sameLen = raw.length === probed.length;
-  const positionalOk = sameLen && raw.every((a, idx) => {
-    const nCode = normLang(a.language, a.label);
-    const pCode = normLang(probed[idx].lang, probed[idx].label);
-    return !nCode || !pCode || nCode === pCode;
+  const positionalOk = sameLen && raw.every((_a, idx) => {
+    const nCode = rawCodes[idx];
+    const pCode = probedCodes[idx];
+    if (nCode && pCode) return nCode === pCode;
+    if (nCode && !pCode && probedCodes.some((pc, j) => j !== idx && pc === nCode && rawCodes[j] !== nCode)) return false;
+    if (!nCode && pCode && rawCodes.some((rc, j) => j !== idx && rc === pCode && probedCodes[j] !== pCode)) return false;
+    return true;
   });
 
   const buildMapped = (a: NativeAudioTrackLike, nativeIdx: number, p: AudioTrackItem): AudioTrackItem => {
@@ -290,13 +296,20 @@ export function mergeNativeAudioTracks(
     const decodable = probed.filter(canDecode);
     const order = raw.length === probed.length ? probed : raw.length === decodable.length ? decodable : null;
     if (order) {
-      unmatchedNative.forEach(({ idx }) => {
-        const hit = order[idx];
-        if (hit && !usedProbe.has(hit.i)) {
-          matched[idx] = hit;
-          usedProbe.add(hit.i);
-        }
-      });
+      const remainingOrder = order.filter((p) => !usedProbe.has(p.i));
+      if (unmatchedNative.length === 1 && remainingOrder.length === 1) {
+        const hit = remainingOrder[0];
+        matched[unmatchedNative[0].idx] = hit;
+        usedProbe.add(hit.i);
+      } else {
+        unmatchedNative.forEach(({ idx }) => {
+          const hit = order[idx];
+          if (hit && !usedProbe.has(hit.i)) {
+            matched[idx] = hit;
+            usedProbe.add(hit.i);
+          }
+        });
+      }
     }
   }
 
@@ -385,7 +398,7 @@ export function isAltAudioChecked(
   return option.lang === activeAudioLang;
 }
 
-/** Keep ONLY the title's original language + English, hiding commentary and all other languages. Unnamed tracks never beat explicit tracks. */
+/** Keep ONLY the title's original language + English + Hebrew, hiding commentary and all other languages. Unnamed tracks never beat explicit tracks. */
 export function filterAudioMenu<T extends { i: number; lang?: string; label: string; default?: boolean; commentary?: boolean }>(
   tracks: T[],
   activeIndex: number,
@@ -397,7 +410,7 @@ export function filterAudioMenu<T extends { i: number; lang?: string; label: str
     const def = nonComm.find((a) => a.default && normLang(a.lang, a.label)) || nonComm.find((a) => normLang(a.lang, a.label));
     return def ? normLang(def.lang, def.label) : undefined;
   })();
-  const allowed = new Set<string>(['en']);
+  const allowed = new Set<string>(['en', 'he']);
   if (effectiveOrig) allowed.add(effectiveOrig);
 
   const groups = new Map<string, T>();
@@ -414,7 +427,7 @@ export function filterAudioMenu<T extends { i: number; lang?: string; label: str
     if (beat) groups.set(explicitKey, a);
   }
 
-  const order = effectiveOrig && effectiveOrig !== 'en' ? [effectiveOrig, 'en'] : ['en'];
+  const order = [...new Set([...(effectiveOrig ? [effectiveOrig] : []), 'en', 'he'])];
   const out: T[] = [];
   for (const key of order) {
     const item = groups.get(key);
@@ -473,6 +486,41 @@ export function addonSubLabel(s: {
     label = `${label} (Dub)`.trim();
   }
   return label;
+}
+
+const ADDON_SUB_LANGS: Record<string, string> = { he: 'heb', en: 'eng', ja: 'jpn' };
+
+function subReleaseTokens(name: string) {
+  return new Set(name.toLowerCase().replace(/\.[a-z0-9]{2,4}$/, '').split(/[^a-z0-9]+/).filter((x) => x.length > 1 && !/^(19|20)\d\d$/.test(x)));
+}
+
+function subTokenJaccard(a: Set<string>, b: Set<string>) {
+  if (!a.size || !b.size) return 0;
+  let inter = 0;
+  a.forEach((x) => { if (b.has(x)) inter++; });
+  return inter / (a.size + b.size - inter);
+}
+
+/** Normalise Stremio subtitle addon entries (he-IL/en-US/iw -> heb/eng/jpn), drop missing URLs, and rank synced-first. */
+export function parseAddonSubtitles(rawSubs: readonly any[], filename = ''): SubtitleTrack[] {
+  const release = subReleaseTokens(filename);
+  const out: SubtitleTrack[] = [];
+  for (const s of rawSubs) {
+    if (!s || typeof s !== 'object') continue;
+    const url = typeof s.url === 'string' ? s.url.trim() : '';
+    if (!url) continue;
+    const rawLang = typeof s.lang === 'string' ? s.lang.trim() : '';
+    const lang = (rawLang && (ADDON_SUB_LANGS[normLang(rawLang) || ''] || ADDON_SUB_LANGS[normLang(undefined, rawLang) || ''])) || undefined;
+    if (!lang) continue;
+    const synced = s.m === 'h' || s.hashMatch === true;
+    const sname = String(s.subtitleFileName || s.movieReleaseName || s.title || s.name || s.id || '').replace(/^\[\w+\]\s*/, '');
+    const overlap = release.size ? subTokenJaccard(release, subReleaseTokens(sname)) : 0;
+    const score = (synced ? 100 : 0) + overlap * 60 + (Number(s.g) ? Math.min(10, Number(s.g) / 10) : 0)
+      - (/\b(cam|hdcam|telesync|ts)\b/i.test(sname) ? 20 : 0);
+    const label = addonSubLabel(s, lang);
+    out.push({ id: String(s.id || url), lang, url, label, synced, score, ...(s.forced ? { forced: true } : {}) });
+  }
+  return out.sort((a, b) => Number(b.synced) - Number(a.synced) || b.score - a.score);
 }
 
 /** Signs/songs-only, forced, or commentary tracks — never dialogue subtitles. */
@@ -584,6 +632,8 @@ export function orderSubs(list: SubtitleTrack[], audio: string): SubtitleTrack[]
       const idxDiff = (orderMap.get(a.id) ?? 0) - (orderMap.get(b.id) ?? 0);
       if (idxDiff) return idxDiff;
     }
+    const syncDiff = Number(!!b.synced) - Number(!!a.synced);
+    if (syncDiff) return syncDiff;
     return b.score - a.score;
   });
 }
@@ -649,10 +699,13 @@ export function pickImmediateSub(
     const online = ofLang.filter((t) => !t.embedded);
     const onlineFull = online.filter((t) => !isSignsSub(t));
     if (onlineFull.length) return orderSubs(onlineFull, opts.audio)[0];
+    if (allowEmb) {
+      const embFull = ofLang.filter((t) => t.embedded && !isSignsSub(t));
+      if (embFull.length) return orderSubs(embFull, opts.audio)[0];
+    }
     if (online.length) return orderSubs(online, opts.audio)[0];
     if (!allowEmb) return null;
-    const embFull = ofLang.filter((t) => !isSignsSub(t));
-    return orderSubs(embFull.length ? embFull : ofLang, opts.audio)[0] || null;
+    return orderSubs(ofLang, opts.audio)[0] || null;
   };
 
   if (opts.manualLang === 'off') return null;
@@ -731,7 +784,8 @@ export function shouldKeepCurrentSub(
   }
 
   if (!dubMismatch && current.embedded && current.lang === picked.lang
-    && shouldSwitchToEmbedded(picked, current, opts.audio, allTracks, opts.preferredLang)
+    && ((!picked.embedded && !picked.synced && !isSignsSub(current))
+      || shouldSwitchToEmbedded(picked, current, opts.audio, allTracks, opts.preferredLang))
     && opts.cueLangReady && !opts.curFailedOrSparse) {
     return true;
   }

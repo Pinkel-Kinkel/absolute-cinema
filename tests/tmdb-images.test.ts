@@ -32,11 +32,11 @@ test('pickLogo: official TMDB logos only (Hebrew in he, English in en, else plai
   ];
   assert.equal(
     pickLogo(theBodyLogos, 'he'),
-    'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/zU1dbNF4fZTDWDvFlAnokTz1vva.png',
+    'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/zU1dbNF4fZTDWDvFlAnokTz1vva.png&output=webp',
   );
   assert.equal(
     pickLogo(theBodyLogos, 'en'),
-    'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/c7PCh5wDlXODksBXElQHiotV9M5.png',
+    'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/c7PCh5wDlXODksBXElQHiotV9M5.png&output=webp',
   );
 
   // No Hebrew logo -> undefined in Hebrew mode (render clean plain-text Hebrew title, never English/textless/CJK)
@@ -46,7 +46,7 @@ test('pickLogo: official TMDB logos only (Hebrew in he, English in en, else plai
   ];
   assert.equal(pickLogo(enOnly, 'he'), undefined);
   assert.equal(pickLogo([{ iso_639_1: 'ja', file_path: '/ja.png' }], 'he'), undefined);
-  assert.equal(pickLogo(enOnly, 'en'), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/eng.png');
+  assert.equal(pickLogo(enOnly, 'en'), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/eng.png&output=webp');
   // In English mode only official 'en' logos are used (no untagged/foreign logos)
   assert.equal(pickLogo([{ iso_639_1: null, file_path: '/nolang.png' }], 'en'), undefined);
   assert.equal(pickLogo([{ iso_639_1: 'ja', file_path: '/ja.png' }], 'en'), undefined);
@@ -57,7 +57,7 @@ test('pickLogo: official TMDB logos only (Hebrew in he, English in en, else plai
       { iso_639_1: 'he', file_path: '/vec.svg' },
       { iso_639_1: 'iw', file_path: '/raster.png' },
     ], 'he'),
-    'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/raster.png',
+    'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/raster.png&output=webp',
   );
   assert.equal(
     pickLogo([{ iso_639_1: 'he', file_path: '/only.svg' }], 'he'),
@@ -72,11 +72,11 @@ test('pickPoster & isHebrewPosterUrl: prefers he poster and tags only genuine He
     { iso_639_1: 'he', file_path: '/r6pOom5lqbqsa0EByRDoelOXSes.jpg' },
   ];
   const heUrl = pickPoster(posters, 'he', 'w500');
-  assert.equal(heUrl, 'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/r6pOom5lqbqsa0EByRDoelOXSes.jpg');
+  assert.equal(heUrl, 'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/r6pOom5lqbqsa0EByRDoelOXSes.jpg&output=webp');
   assert.equal(isHebrewPosterUrl(heUrl), true);
 
   const enFallback = pickPoster([{ iso_639_1: 'en', file_path: '/dlpA3iKKT0AfhQf91kgsJbD04AC.jpg' }], 'he', 'w780');
-  assert.equal(enFallback, 'https://wsrv.nl/?url=image.tmdb.org/t/p/w780/dlpA3iKKT0AfhQf91kgsJbD04AC.jpg');
+  assert.equal(enFallback, 'https://wsrv.nl/?url=image.tmdb.org/t/p/w780/dlpA3iKKT0AfhQf91kgsJbD04AC.jpg&output=webp');
   assert.equal(isHebrewPosterUrl(enFallback), false);
 });
 

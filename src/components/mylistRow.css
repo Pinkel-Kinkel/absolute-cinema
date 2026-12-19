@@ -281,8 +281,9 @@
   box-shadow: none;
 }
 
-.tv .mlcard-frame:has(.mlcard-link:focus),
-.tv .mlcard-frame:has(.mlcard-link:focus-visible) {
+/* :focus-within, not :has(): older Android TV WebViews (Chrome < 105) drop :has() rules, and the link's own
+   outline is clipped by the frame's overflow: hidden */
+.tv .mlcard:focus-within .mlcard-frame {
   outline: 3px solid #fff;
   outline-offset: 4px;
   transform: scale(1.04);

@@ -2046,10 +2046,15 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .spinner, :root.tv .pl-spinner {
   animation: spin 0.9s linear infinite !important;
 }
+:root.tv .pl-next .bar {
+  animation: pl-next-count var(--pl-next-dur, 10s) linear both !important;
+  animation-play-state: var(--pl-next-state, running) !important;
+}
 :root.tv .skel::after { display: none !important; }
 :root.tv .hero-bg img, :root.tv .hero-bg video { transform: none !important; }
-:root.tv .hero-logo, :root.tv .detail-logo, :root.tv .row-arrow svg, :root.tv .reaction span { filter: none !important; }
-:root.tv .detail-backdrop { position: absolute; top: 0; inset-inline-start: -132px; inset-inline-end: 0; height: 100vh; }
+:root.tv .hero-logo, :root.tv .detail-logo, :root.tv .row-arrow svg, :root.tv .reaction span, :root.tv .load-logo.lit, :root.tv .load-logo.base { filter: none !important; }
+:root.tv .load-bg { filter: none !important; opacity: 0.38; }
+:root.tv .detail-backdrop { position: absolute; top: 0; inset-inline-start: -148px; inset-inline-end: 0; height: 100vh; }
 :root.tv .detail-backdrop::after {
   background:
     linear-gradient(to top, var(--bg) 0%, rgba(7, 7, 11, 0.85) 24%, rgba(7, 7, 11, 0.16) 58%, rgba(7, 7, 11, 0.32) 100%),
@@ -2059,8 +2064,13 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .hero-title, :root.tv .hero-desc { text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85); }
 :root.tv .card .card-inner, :root.tv .wcard .wcard-inner, :root.tv .detail-poster,
 :root.tv .toast, :root.tv .sheet, :root.tv .pl-menu, :root.tv .pl-next, :root.tv .modal-frame,
-:root.tv .acct-prompt-card, :root.tv .discover-menu, :root.tv .discover-filter-panel, :root.tv .profile-dropdown {
+:root.tv .acct-prompt-card, :root.tv .discover-menu, :root.tv .discover-filter-panel, :root.tv .profile-dropdown, :root.tv .fs-pop, :root.tv .profile-editor {
   box-shadow: none !important;
+  will-change: auto !important;
+}
+:root.tv .player.idle .pl-buf,
+:root.tv .player.idle .pl-played,
+:root.tv .player.idle .pl-knob-track {
   will-change: auto !important;
 }
 /* Opaque surfaces when backdrop-filter is disabled on TV */
@@ -2086,9 +2096,10 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 @media (max-width: 560px) { .set-family-row { grid-template-columns: auto 1fr auto; } .set-family-row .input { grid-column: 1 / -1; order: 3; } }
 
 /* ---------- TV layout (like Stremio): icon rail on the side, content beside it ---------- */
+:root.tv { --gutter: clamp(48px, 4vw, 64px); }
 :root.tv body { padding-inline-start: 0 !important; }
-:root.tv .app { padding-inline-start: 132px; }
-.tv-rail { position: fixed; inset-block: 0; inset-inline-start: 0; z-index: 80; width: 132px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 36px 0 28px; padding-inline-start: 28px; background: linear-gradient(to left, #07070b 70%, rgba(7, 7, 11, 0)); border: 0; }
+:root.tv .app { padding-inline-start: 148px; }
+.tv-rail { position: fixed; inset-block: 0; inset-inline-start: 0; z-index: 80; width: 148px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 44px 0 44px; padding-inline-start: 44px; background: linear-gradient(to left, #07070b 70%, rgba(7, 7, 11, 0)); border: 0; }
 [dir='ltr'] .tv-rail { background: linear-gradient(to right, #07070b 70%, rgba(7, 7, 11, 0)); }
 .tv-rail-logo { width: 40px; height: 40px; margin-bottom: 26px; }
 .tv-rail a { position: relative; width: 68px; height: 68px; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; border-radius: 20px; color: rgba(255, 255, 255, .5); font-size: 12px; font-weight: 600; text-align: center; }
@@ -2104,7 +2115,7 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .tv-rail-profile .profile-menu-btn { width: 56px; height: 56px; border-radius: 16px; }
 :root.tv .tv-rail-profile .profile-menu-btn:focus { outline: 3px solid #fff; outline-offset: 4px; }
 :root.tv .tv-rail-profile .profile-dropdown { top: auto; bottom: 64px; inset-inline-start: 76px; inset-inline-end: auto; }
-.tv-search-bar { position: sticky; top: 0; z-index: 50; padding: 18px 32px; background: #0a0a0f; }
+.tv-search-bar { position: sticky; top: 0; z-index: 50; padding: 40px var(--gutter) 18px; background: #0a0a0f; }
 .tv-search-bar .nav-search-wrap { max-width: 760px; }
 :root.tv .tv-search-bar .nav-search:focus-within { border-color: #fff; outline: 3px solid #fff; outline-offset: 3px; }
 /* TV: flat and quiet like Stremio — no pills, glows or glass; one clear white focus everywhere */
@@ -2212,6 +2223,12 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   color: #000;
   outline: 3px solid #fff;
   outline-offset: 2px;
+}
+:root.tv .player .pl-episodes select:focus {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+  border-color: #fff;
+  background: #2c2c38;
 }
 :root.tv .player .pl-opt:focus small,
 :root.tv .player .sm-row:focus small,
@@ -2394,6 +2411,7 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
    the rows move up under it, one row at a time ---------- */
 :root.tv .tv-pinned-hero > .hero { position: sticky; top: 0; z-index: 4; height: 54vh; min-height: 0; background: var(--bg); }
 :root.tv .tv-pinned-hero > .hero .hero-content { bottom: 28px; }
+:root.tv .tv-pinned-hero > .hero .hero-logo { max-height: 136px; }
 :root.tv .tv-pinned-hero .rows { margin-top: 0; padding-top: 12px; }
 :root.tv .tv-pinned-hero { --row-card-w: 176px; --card-w: 176px; --mlcard-w: 300px; }
 :root.tv .tv-pinned-hero .hero-desc { -webkit-line-clamp: 2; }
@@ -2459,3 +2477,11 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 .ep:has(> .dl-icon-btn) { grid-template-columns: 28px 210px 1fr auto auto; }
 @media (max-width: 1100px) { .ep:has(> .dl-icon-btn) { grid-template-columns: 24px 180px 1fr auto auto; gap: 14px; } }
 @media (max-width: 760px) { .ep:has(> .dl-icon-btn) { grid-template-columns: 132px 1fr; gap: 12px; } }
+
+/* TV banner: the picture keeps its own 16:9 shape (nothing cut off, no zoomed-in look), sits at the
+   end side like Netflix on TV and fades into the page on the side where the title and buttons are */
+:root.tv .hero .hero-bg { inset-inline-start: auto; inset-inline-end: 0; width: auto; aspect-ratio: 16 / 9; height: 100%; max-width: 100%; }
+:root.tv .hero .hero-bg img, :root.tv .hero .hero-bg video { width: 100%; height: 100%; object-fit: cover; object-position: center; }
+:root.tv .hero .hero-bg::after { content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(to right, var(--bg) 0%, rgba(7, 7, 11, .55) 18%, rgba(7, 7, 11, 0) 42%); }
+:root.tv[dir='rtl'] .hero .hero-bg::after { background: linear-gradient(to left, var(--bg) 0%, rgba(7, 7, 11, .55) 18%, rgba(7, 7, 11, 0) 42%); }

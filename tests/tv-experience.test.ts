@@ -69,16 +69,16 @@ test('ACTIVE_OVERLAY_SELECTORS covers every modal, sheet, dropdown and player me
 });
 
 test('tmdb img() caps poster and backdrop sizes in TV mode without affecting phone/desktop', () => {
-  assert.equal(img('/abc.jpg', 'original'), 'https://wsrv.nl/?url=image.tmdb.org/t/p/original/abc.jpg');
-  assert.equal(img('/abc.jpg', 'w500'), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/abc.jpg');
+  assert.equal(img('/abc.jpg', 'original'), 'https://wsrv.nl/?url=image.tmdb.org/t/p/original/abc.jpg&output=webp');
+  assert.equal(img('/abc.jpg', 'w500'), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w500/abc.jpg&output=webp');
 
   const prevDoc = (globalThis as any).document;
   try {
     (globalThis as any).document = {
       documentElement: { classList: { contains: (c: string) => c === 'tv' } },
     };
-    assert.equal(img('/abc.jpg', 'original'), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w1280/abc.jpg');
-    assert.equal(img('/abc.jpg', 'w500'), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w342/abc.jpg');
+    assert.equal(img('/abc.jpg', 'original'), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w1280/abc.jpg&output=webp');
+    assert.equal(img('/abc.jpg', 'w500'), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w342/abc.jpg&output=webp');
   } finally {
     if (prevDoc === undefined) delete (globalThis as any).document;
     else (globalThis as any).document = prevDoc;

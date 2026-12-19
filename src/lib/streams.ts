@@ -50,18 +50,18 @@ function stripOwnTitlePrefix(text: string, title: string): string {
   if (!tokens.length) return text;
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pat = tokens.map(esc).join('[\\s._:\'"-]+');
-  const lineRe = new RegExp(`^((?:\\[[^\\]]*\\]\\s*|⚡\\s*)*)${pat}(?=$|[\\s._:-]+(?:\\d{4}|s\\d{1,2}|\\d{3,4}p|[hx]\\.?26[45]|web|blu|hd|dvd|cam|ts|tc|scr|$))`, 'i');
+  const lineRe = new RegExp(`^((?:\\[[^\\]]*\\]\\s*|⚡\\s*)*)${pat}(?=$|[\\s._:(\\[-]+(?:\\d{4}|s\\d{1,2}|\\d{3,4}p|[hx]\\.?26[45]|web|blu|hd|dvd|cam|ts|tc|scr|mkv|mp4|avi|mov|m4v|$))`, 'i');
   return text.split(/\r?\n/).map((line) => line.replace(lineRe, '$1 ')).join('\n');
 }
 
-const HARDSUB_RE = /\bhc(?:[\s._-]?rip)?\b|hard[\s._-]?sub(?:bed|s|titles?)?|hard[\s._-]?coded|kor[\s._-]?sub(?:bed|s)?/i;
+const HARDSUB_RE = /(?<![a-z0-9])hc(?:[\s._-]?rip)?(?![a-z0-9])|hard[\s._-]?sub(?:bed|s|titles?)?|hard[\s._-]?coded|kor[\s._-]?sub(?:bed|s)?/i;
 
 /** Hardcoded/burnt-in subtitles (HC, HardSub, Hardcoded, KorSub). */
 export function isHardCodedSub(text: string): boolean {
   return HARDSUB_RE.test(text);
 }
 
-const CAM_TAG_RE = /\b(hd|hq)?[\s._-]?cam([\s._-]?rip)?\b|\btele[\s._-]?(sync|cine)\b|\b(hd|hq)?[\s._-]?ts([\s._-]?rip)?\b|\b(hd|hq)?[\s._-]?tc([\s._-]?rip)?\b|\b(dvd|bd|web|hd)?scr(eener|rip)?\b|\bp(re)?[\s._-]?dvd([\s._-]?rip)?\b|\bnew[\s._-]?source\b|\bs[\s._-]+print\b|\bwork[\s._-]?print\b|\b(?:line|mic)[\s._-]+(?:audio|dub(?:bed)?|rip|in|hd|ts|tc|cam)\b|\b(?:hq|clean|hd)[\s._-]+(?:line|mic)\b|\b(?:hd)?(?:cam|ts|tc)[\s._-]+(?:line|mic)\b|cinema[\s._-]?city/i;
+const CAM_TAG_RE = /(?<![a-z0-9])(hd|hq|web)?[\s._-]?cam([\s._-]?rip)?(?:v\d+)?(?![a-z0-9])|(?<![a-z0-9])(hd|hq)?[\s._-]?tele[\s._-]?(sync|cine)(?:v\d+)?(?![a-z0-9])|(?<![a-z0-9])(hd|hq)?[\s._-]?ts([\s._-]?rip)?(?:v\d+)?(?![a-z0-9])|(?<![a-z0-9])(hd|hq)?[\s._-]?tc([\s._-]?rip)?(?:v\d+)?(?![a-z0-9])|(?<![a-z0-9])(dvd|bd|web|hd)?scr(eener|rip)?(?:v\d+)?(?![a-z0-9])|(?<![a-z0-9])p(re)?[\s._-]?dvd([\s._-]?rip)?(?:v\d+)?(?![a-z0-9])|(?<![a-z0-9])new[\s._-]?source(?![a-z0-9])|(?<![a-z0-9])s[\s._-]+print(?![a-z0-9])|(?<![a-z0-9])work[\s._-]?print(?![a-z0-9])|(?<![a-z0-9])(?:line|mic)[\s._-]+(?:audio|dub(?:bed)?|rip|in|hd|ts|tc|cam)(?![a-z0-9])|(?<![a-z0-9])(?:hq|clean|hd)[\s._-]+(?:line|mic)(?![a-z0-9])|(?<![a-z0-9])(?:hd)?(?:cam|ts|tc)[\s._-]+(?:line|mic)(?![a-z0-9])|(?<![a-z0-9])r5([\s._-]?(line|rip))?(?:v\d+)?(?![a-z0-9])|cinema[\s._-]?city/i;
 
 /**
  * A copy filmed in a cinema, or taken from a pre-release screener, or with subtitles burnt into the picture:
@@ -71,8 +71,8 @@ export function isCamRip(text: string, title = ''): boolean {
   let clean = title ? stripOwnTitlePrefix(text, title) : text;
   // Mask MPEG-TS container references (H.264.TS.MP4, MPEG-TS, trailing .ts file extension) so they don't trigger Telesync 'TS'.
   clean = clean
-    .replace(/\bmpeg[\s._-]?ts\b|\bm2ts\b/gi, ' ')
-    .replace(/\b(h\.?26[45]|avc|hevc)[\s._-]+ts(?=(?:[\s._-]+(?:mp4|mkv|avi|mov|m4v))?(?:$|[\s._\-\r\n]))/gi, '$1 ')
+    .replace(/(?<![a-z0-9])mpeg[\s._-]?ts(?![a-z0-9])|(?<![a-z0-9])m2ts(?![a-z0-9])/gi, ' ')
+    .replace(/(?<![a-z0-9])(h\.?26[45]|avc|hevc)[\s._-]+ts(?=(?:[\s._-]+(?:mp4|mkv|avi|mov|m4v))?(?:$|[\s._\-\r\n]))/gi, '$1 ')
     .replace(/\.(?:ts)(?=$|[?#\r\n])/gim, (m, off, str) => {
       const before = str.slice(Math.max(0, off - 40), off);
       return /(?:x264|h\.?26[45]|x265|hevc|avc|xvid|aac|ac3|dts|1080i)$/i.test(before) || hasProperSource(str) ? ' ' : m;
@@ -532,14 +532,15 @@ export function streamScore(s: StreamInfo, prefer: Prefer = {}) {
   if (!s.url) return -1e9;
   let score = qualityFit(s.quality, prefer.quality || 1080);
   const label = `${s.name} ${s.title} ${s.filename || ''}`;
+  const lines = `${s.name}\n${s.title}\n${s.filename || ''}`;
   // a cinema-camera / screener / hard-subbed copy only plays when nothing proper exists
-  const cam = prefer.title ? isCamRip(label, prefer.title) : (s.qualityLabel === 'CAM' || isCamRip(label));
+  const cam = prefer.title ? isCamRip(lines, prefer.title) : (s.qualityLabel === 'CAM' || isCamRip(lines));
   if (cam) score -= 5000;
   // Arabic / Chinese subtitles burnt into the picture, or a dub into a language that is neither original nor English
   if (isForeignHardSub(label)) score -= 5000;
   if (hasUnwantedAudio(s)) score -= 5000;
   // a trailer / sample / stage greeting is not the film
-  if (isExtra(label, prefer.title)) score -= 6000;
+  if (isExtra(lines, prefer.title)) score -= 6000;
   // still in cinemas: an untagged copy is most likely a CAM that doesn't say so
   if (!cam && inCinemaWindow(prefer.releaseDate, prefer.now) && !hasProperSource(label)) score -= 3000;
   // already cached on Real-Debrid: starts at once, where an uncached torrent may take minutes to fetch first

@@ -5,7 +5,7 @@ import type { Item } from '../types';
 import { navigate, titleHref } from '../router';
 import { IconCheck, IconFilm, IconInfo, IconPlay, IconPlus, TomatoIcon } from './Icons';
 import { TrailerModal } from './TrailerModal';
-import { toast } from './ui';
+import { toast, viaProxy } from './ui';
 import { getMeta } from '../api/meta';
 import { selectDisplayLogo } from '../api/tmdb';
 import { useLocalDescription } from '../api/translate';
@@ -24,15 +24,7 @@ import './hero.css';
 const SLIDE_MS = 9000;
 const MAX_FEATURED = 4;
 const HAS_HEBREW = /[\u0590-\u05FF]/;
-
-const viaProxy = (src?: string) => {
-  if (!src) return src;
-  let u = src.startsWith('https://image.tmdb.org/') ? 'https://wsrv.nl/?url=' + src.slice(8) : src;
-  if (typeof document !== 'undefined' && document.documentElement.classList.contains('tv') && u.includes('image.tmdb.org/t/p/original/')) {
-    u = u.replace('/t/p/original/', '/t/p/w1280/');
-  }
-  return u;
-};
+const TV_HERO_FOCUS_DEBOUNCE_MS = 300;
 
 interface HeroMeta {
   name?: string;
@@ -89,7 +81,7 @@ export function Hero({
       const item = (e as CustomEvent<Item>).detail;
       window.clearTimeout(t);
       // settle first: running along a row does not repaint the banner on every press
-      t = window.setTimeout(() => setTvItem((cur) => (cur && cur.id === item.id ? cur : item)), 220);
+      t = window.setTimeout(() => setTvItem((cur) => (cur && cur.id === item.id ? cur : item)), TV_HERO_FOCUS_DEBOUNCE_MS);
     };
     window.addEventListener('tv-focus-item', onFocusItem);
     return () => { window.removeEventListener('tv-focus-item', onFocusItem); window.clearTimeout(t); };
@@ -503,7 +495,7 @@ export function Hero({
             transition={{ duration: 0.35, ease: 'easeInOut' }}
           >
             <img
-              src={it.background}
+              src={viaProxy(it.background)}
               alt=""
             />
           </motion.div>

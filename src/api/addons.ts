@@ -2,7 +2,7 @@
 import { getJson, withTimeout } from './http';
 import { getState } from '../store';
 import { parseStream } from '../lib/streams';
-import { addonSubLabel } from '../lib/subs';
+import { parseAddonSubtitles } from '../lib/subs';
 import { freeFilmStreams } from './freeFilms';
 import { runMode } from './backendClient';
 import { buildEngineStream } from '../lib/engineStream';
@@ -202,8 +202,6 @@ export async function getStreams(
   return { streams, streamAddons: targets.length + (free.length ? 1 : 0) + (hasOwnSearch ? 1 : 0), failed };
 }
 
-const LANGS: Record<string, string> = { heb: 'heb', he: 'heb', eng: 'eng', en: 'eng', jpn: 'jpn', ja: 'jpn' };
-
 export async function getSubtitles(type: Kind, videoId: string, file: { hash?: string | null; size?: number | null; filename?: string }): Promise<SubtitleTrack[]> {
   const all = await installed();
   const targets = all.filter((a) => supports(a.m, 'subtitles', type, videoId));
@@ -218,32 +216,8 @@ export async function getSubtitles(type: Kind, videoId: string, file: { hash?: s
       return (j.subtitles || []) as any[];
     } catch { return []; }
   }));
-  const release = releaseTokens(file.filename || '');
-  const out: SubtitleTrack[] = [];
-
   // Hebrew subtitles come from the installed addons (Personal Cinema), so the built-in Wizdom lookup is off.
-  for (const s of lists.flat()) {
-    const lang = LANGS[String(s.lang || '').toLowerCase()];
-    if (!lang) continue;
-    const synced = s.m === 'h' || s.hashMatch === true;
-    const sname = String(s.subtitleFileName || s.movieReleaseName || s.title || s.name || s.id || '').replace(/^\[\w+\]\s*/, '');
-    const overlap = release.size ? jaccard(release, releaseTokens(sname)) : 0;
-    const score = (synced ? 100 : 0) + overlap * 60 + (Number(s.g) ? Math.min(10, Number(s.g) / 10) : 0)
-      - (/\b(cam|hdcam|telesync|ts)\b/i.test(sname) ? 20 : 0);
-    const label = addonSubLabel(s, lang);
-    out.push({ id: String(s.id || s.url), lang, url: s.url, label, synced, score, ...(s.forced ? { forced: true } : {}) });
-  }
-  return out.sort((a, b) => b.score - a.score);
-}
-
-function releaseTokens(name: string) {
-  return new Set(name.toLowerCase().replace(/\.[a-z0-9]{2,4}$/, '').split(/[^a-z0-9]+/).filter((x) => x.length > 1 && !/^(19|20)\d\d$/.test(x)));
-}
-function jaccard(a: Set<string>, b: Set<string>) {
-  if (!a.size || !b.size) return 0;
-  let inter = 0;
-  a.forEach((x) => { if (b.has(x)) inter++; });
-  return inter / (a.size + b.size - inter);
+  return parseAddonSubtitles(lists.flat(), file.filename || '');
 }
 
 export { isDubSub } from '../lib/subs';

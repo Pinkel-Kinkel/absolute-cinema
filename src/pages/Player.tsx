@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { fixHebrewLine } from '../core/subtitles';
 import { cacheQualityGate, isProbedClip, qualityGateDecision, qualityGateReason, type QualityGateReason } from '../lib/qualityGate';
 import '../components/qualityGate.css';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type RefObject } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Hls from 'hls.js';
 import { getMetaCore, hebrewNames, seasonEpisodes } from '../api/meta';
@@ -896,9 +896,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [qualityGate, setQualityGate] = useState<{ stream: StreamInfo; reason: QualityGateReason } | null>(null);
   const approvedQualityCopy = useRef<string | null>(null);
   const gateSiblings = useRef<StreamInfo[]>([]);
+  // the film-level check (too early for a digital copy, untagged or other-film copies in the cinema run)
+  const gateOk = useRef<((s: StreamInfo) => boolean) | null>(null);
   // Every transition, including failover and manual picks, crosses this boundary.
   const setCurrent = (stream: StreamInfo | null) => {
-    const reason = stream && qualityGateReason(stream, meta?.name, gateSiblings.current);
+    const reason = stream && (qualityGateReason(stream, meta?.name, gateSiblings.current)
+      || (gateOk.current && !gateOk.current(stream) ? 'cam' : null));
     if (stream && reason && approvedQualityCopy.current !== stream.url) {
       video.current?.pause();
       hlsRef.current?.destroy();
@@ -1689,9 +1692,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const ranked = preferGood(demoteBad(rankStreams(r.streams.filter((s) => s.url), rankOpts(hasFfmpeg)), badStreams(id)), id);
       gateSiblings.current = r.streams;
       const gate = qualityGateDecision(ranked, meta.name, r.streams, type === 'movie' ? meta.releaseDate : undefined, type === 'movie' ? meta.digitalDate : undefined);
+      gateOk.current = gate.ok;
       cacheQualityGate(type, videoId, gate);
       setStreams(ranked);
-      const playable = gate.blocked ? ranked : ranked.filter((s) => !qualityGateReason(s, meta.name, r.streams));
+      const playable = gate.blocked ? ranked : ranked.filter(gate.ok);
       const picked = takePick(videoId);
       if (picked && picked.url) {
         const first = playable.find((s) => s.url === picked.url) || picked;
@@ -3761,12 +3765,20 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
 
   // Android TV / phone Back button (ac-back): close sources/menu -> hide visible controls -> exit player
   const backHandlerRef = useRef<(e: Event) => void>(() => {});
+  // TV Back inside a submenu steps up one level (subtitle Timing/Size/Position, More -> Quality/Party/Stats)
+  const menuStepBack = () => {
+    const sub = wrap.current?.querySelector<HTMLElement>('.pl-menu .sm-back');
+    if (sub) { sub.click(); return true; }
+    if (menu === 'quality' || menu === 'party' || menu === 'engine') { setMenu('more'); return true; }
+    return false;
+  };
   backHandlerRef.current = (e: Event) => {
     e.preventDefault();
     if (sourcesOpen) { setSourcesOpen(false); return; }
+    const tv = document.documentElement.classList.contains('tv');
+    if (menu && tv && menuStepBack()) return;
     if (menu) { setMenu(null); return; }
     if (qualityGate) { leave(); return; }
-    const tv = document.documentElement.classList.contains('tv');
     if (tv && !idle && playing && firstFrame && !fatal && nativeModeRef.current === 'off') {
       clearTimeout(idleTimer.current);
       setIdle(true);
@@ -3785,14 +3797,17 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   // Single persistent keydown listener delegating to latest handler ref (no listener churn).
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (e: KeyboardEvent) => {
-    if (['INPUT', 'SELECT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
-    if (qualityGate || sourcesOpen) return;
     const tv = document.documentElement.classList.contains('tv');
     const k = e.key.toLowerCase();
+    const backKey = k === 'escape' || k === 'goback' || k === 'browserback';
+    // TV: Back still works while a form control (the Episodes season <select>) has focus
+    if (['INPUT', 'SELECT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName) && !(tv && backKey)) return;
+    if (qualityGate || sourcesOpen) return;
 
     // TV remote Back / Escape: close menu -> hide visible controls -> exit player
-    if (k === 'escape' || k === 'goback' || k === 'browserback') {
+    if (backKey) {
       e.preventDefault();
+      if (menu && tv && menuStepBack()) return;
       if (menu) { setMenu(null); return; }
       if (tv && !idle && playing && firstFrame && !fatal && nativeModeRef.current === 'off') {
         clearTimeout(idleTimer.current);
@@ -3875,7 +3890,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           poke();
           return;
         }
-        if (!controlsHidden && inNext && nextBtns.length) {
+        // the Next card keeps its own Left/Right even after the controls auto-hide
+        if (inNext && nextBtns.length) {
           const idx = nextBtns.indexOf(active!);
           const step = k === 'arrowright' ? 1 : -1;
           nextBtns[Math.max(0, Math.min(nextBtns.length - 1, idx + step))]?.focus({ preventScroll: true });
@@ -3913,6 +3929,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           (progressEl || skipBtn || topBtn)?.focus({ preventScroll: true });
         } else if (onProgress) {
           (skipBtn || nextBtns[0] || topBtn)?.focus({ preventScroll: true });
+        } else if (onPrompt) {
+          // Skip / Next prompt sits above the progress bar: Up goes on to the top bar, never back down
+          topBtn?.focus({ preventScroll: true });
         } else if (!inTop) {
           (progressEl || topBtn)?.focus({ preventScroll: true });
         }
@@ -4623,17 +4642,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           )}
         </div>
 
-        <AnimatePresence>
-          {menu && (
-            <motion.div
-              className={`pl-menu ${menu === 'episodes' ? 'pl-episodes' : ''}`}
-              dir={lang === 'he' ? 'rtl' : 'ltr'}
-              onClick={(e) => e.stopPropagation()}
-              initial={{ opacity: 0, y: 16, scale: 0.97 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 10, scale: 0.98 }}
-              transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-            >
+        {(() => {
+          if (!menu && document.documentElement.classList.contains('tv')) return null;
+          const menuBody = (
+            <>
               {menu === 'episodes' && meta && <EpisodePanel meta={meta} videoId={videoId} season={seasonNum ?? 1} onClose={() => setMenu(null)} onChoose={(ep) => {
                 save(); setMenu(null);
                 if (ep.id !== videoId) navigate(watchHref(type, id, ep.id), true);
@@ -4791,9 +4803,37 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                   ) : null}
                 </>
               )}
-            </motion.div>
-          )}
-        </AnimatePresence>
+            </>
+          );
+          if (document.documentElement.classList.contains('tv')) {
+            return (
+              <div
+                className={`pl-menu ${menu === 'episodes' ? 'pl-episodes' : ''}`}
+                dir={lang === 'he' ? 'rtl' : 'ltr'}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {menuBody}
+              </div>
+            );
+          }
+          return (
+            <AnimatePresence>
+              {menu && (
+                <motion.div
+                  className={`pl-menu ${menu === 'episodes' ? 'pl-episodes' : ''}`}
+                  dir={lang === 'he' ? 'rtl' : 'ltr'}
+                  onClick={(e) => e.stopPropagation()}
+                  initial={{ opacity: 0, y: 16, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 10, scale: 0.98 }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                >
+                  {menuBody}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          );
+        })()}
       </div>
 
       <AnimatePresence>
@@ -4841,7 +4881,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         {nextOpen && nextEp && (
           <motion.div className="pl-next" initial={{ opacity: 0, x: 40 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 40 }} transition={{ type: 'spring', stiffness: 300, damping: 30 }}>
             {nextEp.thumbnail ? <img src={nextEp.thumbnail} alt="" /> : null}
-            <div className="bar" style={{ animationDuration: `${nextCountdown}s`, animationPlayState: playing ? 'running' : 'paused' }} />
+            <div className="bar" style={{ animationDuration: `${nextCountdown}s`, animationPlayState: playing ? 'running' : 'paused', '--pl-next-dur': `${nextCountdown}s`, '--pl-next-state': playing ? 'running' : 'paused' } as CSSProperties} />
             <div className="in">
               <div className="muted" style={{ fontSize: 12.5 }}>{t('nextEpisode')}</div>
               <div style={{ fontWeight: 700, marginBottom: 10 }}>{t('season')} {nextEp.season} · {t('episode')} {nextEp.episode}{nextEp.title ? ' · ' + nextEp.title : ''}</div>

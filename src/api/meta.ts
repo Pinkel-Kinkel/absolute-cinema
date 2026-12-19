@@ -387,7 +387,8 @@ export async function localizeSaved(items: Item[], lang: Lang): Promise<Item[]> 
       try {
         const found = it.tmdbId ? it : await tmdbFindImdb(tmdbKey, lang, imdb!, it.type);
         if (found?.tmdbId) {
-          locCache.set(k, await tmdbLocalize(tmdbKey, lang, found.type, found.tmdbId));
+          // keep the TMDB id: the same title saved once by IMDb id and once by TMDB id is then recognised
+          locCache.set(k, { ...(await tmdbLocalize(tmdbKey, lang, found.type, found.tmdbId)), tmdbId: found.tmdbId });
           return;
         }
       } catch { /* retry next time; use Cinemeta/Wikidata below */ }

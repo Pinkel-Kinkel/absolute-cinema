@@ -11,7 +11,7 @@ import {
 import { isCommentaryAudio, isSignsSub } from './subs.ts';
 
 const ISO3: Record<string, string> = {
-  jpn: 'ja', eng: 'en', heb: 'he', iw: 'he', ara: 'ar', hin: 'hi', tam: 'hi', tel: 'hi', rus: 'ru', ukr: 'uk', spa: 'es', ita: 'it',
+  jpn: 'ja', eng: 'en', heb: 'he', iw: 'he', ara: 'ar', hin: 'hi', tam: 'ta', tel: 'te', rus: 'ru', ukr: 'uk', spa: 'es', ita: 'it',
   fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', por: 'pt', tur: 'tr', per: 'fa', fas: 'fa', chi: 'zh', zho: 'zh', kor: 'ko',
   tha: 'th', vie: 'vi', ind: 'id', pol: 'pl', dut: 'nl', nld: 'nl', urd: 'ur', may: 'ms', msa: 'ms', fil: 'tl', tgl: 'tl',
   swe: 'sv', dan: 'da', nor: 'no', nob: 'no', nno: 'no', fin: 'fi', hun: 'hu', ces: 'cs', cze: 'cs',
@@ -104,7 +104,8 @@ export function hasEmbeddedEngSub(subtitles?: ProbeSubLike[]): boolean {
 }
 
 function acceptableAudioLangs(opts: { originalLang?: string; anime?: boolean }): Set<string> {
-  return new Set(['en', 'he', ...(opts.anime ? ['ja'] : []), ...(opts.originalLang ? [opts.originalLang] : [])]);
+  const orig = opts.originalLang ? (audioLangCode(opts.originalLang) || opts.originalLang.toLowerCase()) : undefined;
+  return new Set(['en', 'he', ...(opts.anime ? ['ja'] : []), ...(orig ? [orig] : [])]);
 }
 
 /**
@@ -168,13 +169,16 @@ export function checkPlayable(p: ProbeLike, opts: PlayableCheckOpts = {}): Playa
   const byLang = (code?: string) => (code ? main.find((a) => audioLangCode(a.lang, a.title) === code) : undefined);
   let target = byLang(opts.wantAudioLang);
   if (!target) {
+    const orig = (opts.originalLang ? (audioLangCode(opts.originalLang) || opts.originalLang.toLowerCase()) : undefined)
+      || (opts.anime ? 'ja' : undefined);
     const defInMain = main.find((a) => a.index === mkvDefaultIndex);
     const defLang = defInMain ? audioLangCode(defInMain.lang, defInMain.title) : undefined;
-    if (defInMain && (!defLang || ok.has(defLang))) {
+    if (defInMain && orig && defLang === orig) {
       target = defInMain;
     } else {
-      target = byLang(opts.originalLang || (opts.anime ? 'ja' : undefined))
+      target = byLang(orig)
         || (opts.anime ? byLang('ja') : undefined)
+        || (defInMain && (!defLang || ok.has(defLang)) ? defInMain : undefined)
         || byLang('en')
         || byLang('he')
         || defInMain

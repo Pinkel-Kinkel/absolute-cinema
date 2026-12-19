@@ -5,7 +5,7 @@ import { addonBase, loadManifest, resourcesOf, supports, type Manifest } from '.
 import { cinemetaCatalog, isAnimeLike, unescapeHtml } from '../../api/cinemeta';
 import { getJson, withTimeout } from '../../api/http';
 import { hebrewNames, knownItems, localizeSaved, searchTitles } from '../../api/meta';
-import { fromTmdb, genreToTmdb, img as tmdbImg } from '../../api/tmdb';
+import { fromTmdb, genreToTmdb, img as tmdbImg, proxyTmdbImg } from '../../api/tmdb';
 import { tFor } from '../../i18n';
 import { affinity, buildProfile, recommend, topGenres, wellKnownEnough, withRecommendationVotes } from '../../lib/recommend';
 import { imdbVotes } from '../../api/ratings';
@@ -242,13 +242,9 @@ function addonCatalogLabel(rawName: string | undefined, rawId: string, lang: Lan
   return name;
 }
 
-/** Route direct TMDB image URLs through wsrv.nl like src/api/tmdb.ts does. */
-function fixTmdbImg(url?: string): string | undefined {
-  if (!url) return undefined;
-  if (/^https?:\/\/image\.tmdb\.org\//i.test(url)) {
-    return 'https://wsrv.nl/?url=' + url.replace(/^https?:\/\//i, '');
-  }
-  return url;
+/** Route direct TMDB image URLs through wsrv.nl with WebP output like src/api/tmdb.ts does. */
+export function fixTmdbImg(url?: string): string | undefined {
+  return url ? proxyTmdbImg(url, { tv: false }) : undefined;
 }
 
 function upgradeMetahub(url?: string, kind: 'poster' | 'background' = 'poster'): string | undefined {

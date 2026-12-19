@@ -1035,6 +1035,7 @@
 
 :root.tv .set-choice-sheet {
   width: min(520px, 90vw);
+  box-shadow: none;
 }
 
 :root.tv .set-choice-head h4 {

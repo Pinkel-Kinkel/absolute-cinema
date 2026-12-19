@@ -139,6 +139,40 @@ test('mergeStreams dedupes by infoHash+fileIdx and filename+size while preservin
   assert.equal(mergedCam.length, 1);
   assert.equal(mergedCam[0].qualityLabel, 'CAM');
   assert.equal(qualityGateReason(mergedCam[0], 'NewFilm'), 'cam');
+
+  // Dedupe must preserve CAM tag in secondary.name and hardsub tag on line 2 of secondary.title
+  const cleanPrimary = parseStream({
+    name: '[RD+] Addon 1080p',
+    title: 'AnotherFilm 2026 1080p\n💾 3.1 GB',
+    url: 'https://addon.example/stream/cam2',
+    infoHash: H4,
+    fileIdx: 0,
+    behaviorHints: { filename: 'AnotherFilm.2026.1080p.mkv' },
+  }, 'Addon', 'en', false);
+  const nameOnlyCam = parseTorrentioStreams([{
+    name: 'Torrentio\nTeleSync',
+    title: 'AnotherFilm 2026 1080p\n👤 50 💾 3.1 GB ⚙️ TPB',
+    infoHash: H4,
+    fileIdx: 0,
+    behaviorHints: { filename: 'AnotherFilm.2026.1080p.mkv' },
+  }])[0];
+  const mergedNameCam = mergeStreams([cleanPrimary], [nameOnlyCam]);
+  assert.equal(mergedNameCam.length, 1);
+  assert.equal(mergedNameCam[0].qualityLabel, 'CAM');
+  assert.match(mergedNameCam[0].title, /TeleSync/i);
+  assert.equal(qualityGateReason(mergedNameCam[0], 'AnotherFilm'), 'cam');
+
+  const line2Hardsub = parseTorrentioStreams([{
+    name: 'Torrentio\n1080p',
+    title: 'AnotherFilm 2026 1080p\n👤 50 💾 3.1 GB ⚙️ EgyBest',
+    infoHash: H5,
+    fileIdx: 0,
+    behaviorHints: { filename: 'AnotherFilm.2026.1080p.mkv' },
+  }])[0];
+  const cleanPrimary2 = { ...cleanPrimary, infoHash: H5, url: 'https://addon.example/stream/hs' };
+  const mergedHs = mergeStreams([cleanPrimary2], [line2Hardsub]);
+  assert.equal(mergedHs.length, 1);
+  assert.equal(qualityGateReason(mergedHs[0], 'AnotherFilm'), 'hardsub');
 });
 
 test('JJK Execution (tt38121182): real-looking Torrentio + addon merge blocks all extras/TELESYNC/TS/CAM and catches untagged CAM sibling', () => {

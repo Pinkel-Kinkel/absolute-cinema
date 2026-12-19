@@ -195,6 +195,10 @@
 }
 
 /* TV D-pad clarity */
+:root.tv .search-suggest-menu {
+  background: #14141d;
+  box-shadow: none;
+}
 :root.tv .search-suggest-item {
   min-height: 62px;
   padding: 9px 12px;

@@ -5,6 +5,7 @@
 // available), and syncs alerts across devices via the account's Firestore state collection.
 import type { HistoryEntry, Item, Kind, Lang, StreamInfo } from '../types.ts';
 import {
+  hasProperSource,
   hasUnwantedAudio,
   isDebridPlaceholderUrl,
   isKnownNotCachedRd,
@@ -90,6 +91,7 @@ export interface WatchedReleaseEntry {
   title: string;
   poster?: string;
   releaseDate?: string;
+  digitalDate?: string;
   reason: WatchReason;
   /** True once we confirmed the title was unreleased or had no reliable copy (prevents false alerts on already-out movies). */
   confirmedUnavailable?: boolean;
@@ -124,16 +126,14 @@ export interface ReliableCopyResult {
 
 // ---------- reliable source detection (pure) ----------
 
-const MOVIE_PROPER_SOURCE_RE =
-  /\b(web[\s._-]?(dl|rip)|web|blu-?ray|bd-?rip|br-?rip|bd-?remux|remux|bdmv|amzn|nf|dsnp|hmax|atvp|hulu|pcok|itunes|ma|criterion)\b/i;
-
-const SERIES_PROPER_SOURCE_RE =
-  /\b(web[\s._-]?(dl|rip)|web|blu-?ray|bd-?rip|br-?rip|bd-?remux|remux|bdmv|hdtv|amzn|nf|dsnp|hmax|atvp|hulu|pcok|itunes|cr|crunchyroll|subsplease|erai[\s._-]?raws|judas|ember|asw|dkb|yameii|toonshub|varyg|golumpa|horriblesubs|kawaiika)\b/i;
+const ANIME_SERIES_GROUPS_RE =
+  /\b(subsplease|erai[\s._-]?raws|judas|ember|asw|dkb|yameii|toonshub|varyg|golumpa|horriblesubs|kawaiika)\b/i;
 
 /** True when a stream's name/title/filename indicates a legitimate digital/disc rip (not a cinema leak). */
 export function hasReliableSourceTag(text: string, type: Kind, anime = false): boolean {
-  if (type === 'series' || anime) return SERIES_PROPER_SOURCE_RE.test(text);
-  return MOVIE_PROPER_SOURCE_RE.test(text);
+  if (hasProperSource(text)) return true;
+  if (type === 'series' || anime) return ANIME_SERIES_GROUPS_RE.test(text);
+  return false;
 }
 
 /**
@@ -683,7 +683,7 @@ export interface ReleaseCheckDeps {
   getTmdbKey: () => string;
   fetchStreams: (type: Kind, videoId: string, ctx: { originalLang?: string; anime?: boolean; imdbId?: string }) => Promise<StreamInfo[]>;
   fetchSeriesInfo: (item: Item, lang: Lang, tmdbKey: string) => Promise<{ imdbId?: string; airInfo?: SeriesAirInfo; name?: string; background?: string } | null>;
-  fetchMovieMeta?: (item: Item) => Promise<{ imdbId?: string; releaseDate?: string; originalLanguage?: string; anime?: boolean; background?: string; name?: string } | null>;
+  fetchMovieMeta?: (item: Item) => Promise<{ imdbId?: string; releaseDate?: string; digitalDate?: string; originalLanguage?: string; anime?: boolean; background?: string; name?: string } | null>;
   readGate?: (type: Kind, videoId: string) => QualityGateCache | null;
   writeGate?: (type: Kind, videoId: string, decision: Pick<QualityGateCache, 'blocked' | 'reason'>) => void;
   now?: () => number;
@@ -757,18 +757,21 @@ export async function runReleaseCheckSweep(
     if (item.type === 'movie') {
       let imdbId = watch.imdbId || extractImdbId(item);
       let releaseDate = watch.releaseDate || normalizeAirDate(item.released);
+      let digitalDate = watch.digitalDate;
       let originalLang = item.originalLanguage;
       let anime = item.anime;
       let background = item.background;
       let displayTitle = item.name || watch.title;
 
-      // Resolve IMDb id / release date if missing (e.g. saved from TMDB-only catalog)
-      if ((!imdbId || !releaseDate) && deps.fetchMovieMeta) {
+      // Resolve IMDb id / release date / digital date if missing (e.g. saved from TMDB-only catalog or day-1 streaming release)
+      const needDigital = !digitalDate && !!releaseDate && tooEarlyForDigital(releaseDate, nowDate);
+      if ((!imdbId || !releaseDate || needDigital) && deps.fetchMovieMeta) {
         try {
           const meta = await deps.fetchMovieMeta(item);
           if (meta) {
             if (!imdbId && meta.imdbId) imdbId = meta.imdbId;
             if (!releaseDate && meta.releaseDate) releaseDate = normalizeAirDate(meta.releaseDate);
+            if (!digitalDate && meta.digitalDate) digitalDate = normalizeAirDate(meta.digitalDate);
             if (!originalLang && meta.originalLanguage) originalLang = meta.originalLanguage;
             if (anime === undefined && meta.anime !== undefined) anime = meta.anime;
             if (!background && meta.background) background = meta.background;
@@ -806,19 +809,21 @@ export async function runReleaseCheckSweep(
       }
 
       const videoId = imdbId || item.id;
+      const early = tooEarlyForDigital(releaseDate, nowDate, digitalDate);
       // an 'out now' alert sent before the rule existed (a fake copy days after the cinema release) is taken back
-      if (tooEarlyForDigital(releaseDate, new Date(nowMs)) && nextAlerts[movieAlertId(item.id)]) {
+      if (early && nextAlerts[movieAlertId(item.id)]) {
         delete nextAlerts[movieAlertId(item.id)];
         changed = true;
       }
       const streams = await deps.fetchStreams('movie', videoId, { originalLang, anime, imdbId }).catch(() => [] as StreamInfo[]);
       // a 'copy' within three weeks of the cinema release is fake or a relabelled recording: never 'out now'
-      const reliable = tooEarlyForDigital(releaseDate, new Date(nowMs)) ? null : pickReliableCopy(streams, { type: 'movie', title: displayTitle, anime });
+      const reliable = early ? null : pickReliableCopy(streams, { type: 'movie', title: displayTitle, anime });
 
       const updatedWatch: WatchedReleaseEntry = {
         ...watch,
         imdbId: imdbId || watch.imdbId,
         releaseDate: releaseDate || watch.releaseDate,
+        digitalDate: digitalDate || watch.digitalDate,
         reason: nextReason,
         confirmedUnavailable,
         title: displayTitle,
@@ -1450,6 +1455,7 @@ async function buildBrowserDeps(): Promise<ReleaseCheckDeps> {
       return {
         imdbId: m.imdbId,
         releaseDate: m.releaseDate || m.released,
+        digitalDate: m.digitalDate,
         originalLanguage: m.originalLanguage,
         anime: m.anime,
         background: m.background,

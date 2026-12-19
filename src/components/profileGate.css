@@ -356,6 +356,12 @@
 }
 
 :root.tv .pg-pic .avatar,
+:root.tv .pg-pic-add,
+:root.tv .pg-dialog-card {
+  box-shadow: none;
+}
+
+:root.tv .pg-pic .avatar,
 :root.tv .pg-edit-badge {
   border-radius: 26px !important;
 }

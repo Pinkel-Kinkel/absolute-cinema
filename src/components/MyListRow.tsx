@@ -12,6 +12,7 @@ import { observeCard, useNameInLang } from './Cards';
 import { closeHoverPreview } from './HoverPreview';
 import { checkNewEpisode, episodeVideoId, findHistoryForItem } from '../lib/newEpisode';
 import { fetchMyListCardData, peekMyListCardData, type MyListCardData } from '../lib/newEpisodeFetch';
+import { dedupeSaved } from '../lib/savedDedupe';
 import './mylistRow.css';
 
 const MAX_ROW_ITEMS = 30;
@@ -178,10 +179,12 @@ export function MyListRow() {
   const track = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ start: true, end: false });
   const [names, setNames] = useState<Record<string, string>>({});
+  // the same title saved under two ids (IMDb and TMDB) is known only once the ids are looked up
+  const [dupes, setDupes] = useState<Set<string>>(new Set());
 
   // Store keeps newest-added items at the front of myList.
   // watched titles leave the list (they live under 'נצפו' on the My List page)
-  const list = useMemo(() => rawList.filter((x) => !isItemWatched({ history }, x.id)).slice(0, MAX_ROW_ITEMS), [rawList, history]);
+  const list = useMemo(() => dedupeSaved(rawList.filter((x) => !isItemWatched({ history }, x.id) && !dupes.has(x.id))).slice(0, MAX_ROW_ITEMS), [rawList, history, dupes]);
   const listKey = useMemo(() => list.map((x) => x.id).join('|'), [list]);
 
   useEffect(() => {
@@ -192,6 +195,9 @@ export function MyListRow() {
       const m: Record<string, string> = {};
       for (const x of items) m[x.id] = x.name;
       setNames(m);
+      const keep = new Set(dedupeSaved(items).map((x) => x.id));
+      const gone = items.filter((x) => !keep.has(x.id)).map((x) => x.id);
+      if (gone.length) setDupes((prev) => (gone.every((id) => prev.has(id)) ? prev : new Set([...prev, ...gone])));
     }).catch(() => {});
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps

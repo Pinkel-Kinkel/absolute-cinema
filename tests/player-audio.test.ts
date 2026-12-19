@@ -299,3 +299,40 @@ test('untagged browser tracks keep their place when the browser skips an undecod
   const odd = mergeNativeAudioTracks([{ language: '', label: '' }, { language: '', label: '' }], [{ i: 0, label: '#1', codec: 'aac' }, { i: 1, label: '#2', codec: 'truehd' }, { i: 2, label: '#3', codec: 'truehd' }] as any, (c) => c !== 'truehd');
   assert.equal(odd.filter((a) => a.nativeIndex !== undefined && a.probeIndex !== undefined).length, 0);
 });
+
+test('mergeNativeAudioTracks does not swap probeIndex or duplicate lang when reordered tracks include und', async () => {
+  const { mergeNativeAudioTracks } = await import('../src/lib/subs.ts');
+  const probed = [
+    { i: 0, probeIndex: 0, label: '#1', codec: 'aac', source: 'probe' as const },
+    { i: 1, probeIndex: 1, lang: 'jpn', label: 'Japanese', codec: 'aac', default: true, source: 'probe' as const },
+  ];
+  const raw = [
+    { language: 'jpn', label: '', enabled: true },
+    { language: 'und', label: '', enabled: false },
+  ];
+  const merged = mergeNativeAudioTracks(raw, probed);
+  assert.deepEqual(
+    merged.map((t) => ({ i: t.i, probeIndex: t.probeIndex, nativeIndex: t.nativeIndex, lang: t.lang })),
+    [
+      { i: 0, probeIndex: 0, nativeIndex: 1, lang: undefined },
+      { i: 1, probeIndex: 1, nativeIndex: 0, lang: 'jpn' },
+    ],
+  );
+
+  // Symmetric case: [und, jpn] vs [jpn, #2]
+  const probedRev = [
+    { i: 0, probeIndex: 0, lang: 'jpn', label: 'Japanese', codec: 'aac', source: 'probe' as const },
+    { i: 1, probeIndex: 1, label: '#2', codec: 'aac', source: 'probe' as const },
+  ];
+  const mergedRev = mergeNativeAudioTracks(
+    [{ language: 'und', label: '' }, { language: 'jpn', label: '' }],
+    probedRev,
+  );
+  assert.deepEqual(
+    mergedRev.map((t) => ({ i: t.i, probeIndex: t.probeIndex, nativeIndex: t.nativeIndex, lang: t.lang })),
+    [
+      { i: 0, probeIndex: 0, nativeIndex: 1, lang: 'jpn' },
+      { i: 1, probeIndex: 1, nativeIndex: 0, lang: undefined },
+    ],
+  );
+});

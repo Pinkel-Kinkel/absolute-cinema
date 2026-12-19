@@ -167,22 +167,22 @@ export function App({ introActive = false }: { introActive?: boolean }) {
     const name = query.get('name') || 'Torrent';
     const url = new URL(`./api/torrent/stream/${parts[1]}?f=${parts[2]}`, location.href).href;
     return (
-      <>
+      <MotionConfig reducedMotion={reduce ? 'always' : 'user'}>
         <Suspense fallback={<div className="player-loading-shell" />}>
           <Player key={parts[1] + parts[2]} type="movie" id={'torrent:' + parts[1]} videoId={'torrent:' + parts[1] + ':' + parts[2]} direct={{ url, name, torrentId: parts[1] }} />
         </Suspense>
         <Toasts />
-      </>
+      </MotionConfig>
     );
   }
   if (head === 'watch') {
     return (
-      <>
+      <MotionConfig reducedMotion={reduce ? 'always' : 'user'}>
         <Suspense fallback={<div className="player-loading-shell" />}>
           <Player key={parts[3]} type={parts[1] as Kind} id={parts[2]} videoId={parts[3]} />
         </Suspense>
         <Toasts />
-      </>
+      </MotionConfig>
     );
   }
 

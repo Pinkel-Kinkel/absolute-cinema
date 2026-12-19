@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
-  addonSubLabel, pickAnimeSub, pickImmediateSub, pickMenuSubTrack, shouldKeepCurrentSub, shouldSwitchToEmbedded,
+  addonSubLabel, normLang, parseAddonSubtitles, pickAnimeSub, pickImmediateSub, pickMenuSubTrack, shouldKeepCurrentSub, shouldSwitchToEmbedded,
   isDubSub, isDubMatch, isSignsSub, isSparseSub, orderSubs, titleOriginalLang, filterAudioMenu, pickAppTitle,
 } from '../src/lib/subs.ts';
 
@@ -357,4 +358,105 @@ test('anime subtitles re-pick on audio change (online <-> online and embedded <-
   assert.equal(pickMenuSubTrack(engForDub, 'eng', 'en', mixed)?.id, embDub.id);
   const engForJa = orderSubs([embSub, embDub, onSub], 'ja');
   assert.equal(pickMenuSubTrack(engForJa, 'eng', 'ja', mixed)?.id, onSub.id);
+});
+
+test('orderSubs ranks synced hash matches above higher-scoring unsynced tracks', () => {
+  const hashMatch = { id: 'os-hash', lang: 'heb', url: 'https://x/h.srt', label: 'OpenSubtitles', synced: true, score: 120 };
+  const unsyncedHigh = { id: 'os-meta', lang: 'heb', url: 'https://x/m.srt', label: 'Movie.2025.1080p.WEB-DL-FLUX', synced: false, score: 185 };
+  assert.equal(orderSubs([unsyncedHigh, hashMatch], 'orig')[0].id, 'os-hash');
+  assert.equal(orderSubs([unsyncedHigh, hashMatch], 'en')[0].id, 'os-hash');
+});
+
+test('pickImmediateSub chooses embedded full dialogue before online signs-only', () => {
+  const onlineSigns = tr('on-signs', 'eng', 'Show.S01E01.Signs.and.Songs.srt', 90);
+  const embFull = emb(1, 'eng', 'Full Subtitles');
+  const picked = pickImmediateSub([onlineSigns, embFull], {
+    audio: 'ja', anime: true, preferred: 'eng', uiLang: 'en', allowEmbedded: true,
+  });
+  assert.equal(picked?.id, 'embedded-1');
+  // When embedded is not allowed yet, still falls back to online signs
+  const onlineOnly = pickImmediateSub([onlineSigns, embFull], {
+    audio: 'ja', anime: true, preferred: 'eng', uiLang: 'en', allowEmbedded: false,
+  });
+  assert.equal(onlineOnly?.id, 'on-signs');
+});
+
+test('parseAddonSubtitles normalizes regional/legacy lang codes, skips empty URLs, and wires into addons.ts', () => {
+  const parsed = parseAddonSubtitles([
+    { id: '1', lang: 'he-IL', url: 'https://s/1.srt', subtitleFileName: 'Film.2025.1080p.WEB-DL.srt' },
+    { id: '2', lang: 'iw', url: 'https://s/2.srt', m: 'h', title: 'OpenSubtitles' },
+    { id: '3', lang: 'en-US', url: 'https://s/3.srt', title: 'English US' },
+    { id: '4', lang: 'en_GB', url: 'https://s/4.srt', title: 'English UK' },
+    { id: '5', lang: 'ja-JP', url: 'https://s/5.srt', title: 'Japanese' },
+    { id: 'empty-url', lang: 'heb', url: '   ', title: 'Broken' },
+    { id: 'missing-url', lang: 'eng', title: 'Missing' },
+    { id: 'unsupported', lang: 'fr-FR', url: 'https://s/fr.srt', title: 'French' },
+  ], 'Film.2025.1080p.WEB-DL.mkv');
+  assert.deepEqual(parsed.map((x) => [x.id, x.lang]), [
+    ['2', 'heb'],
+    ['1', 'heb'],
+    ['3', 'eng'],
+    ['4', 'eng'],
+    ['5', 'jpn'],
+  ]);
+  const addonsSrc = readFileSync(new URL('../src/api/addons.ts', import.meta.url), 'utf8');
+  assert.ok(addonsSrc.includes('parseAddonSubtitles('));
+});
+
+test('shouldKeepCurrentSub keeps ready embedded subtitles over late unsynced same-lang online tracks', () => {
+  const embEn = emb(1, 'eng', 'English');
+  const embHe = emb(2, 'heb', 'Hebrew');
+  const embSigns = emb(3, 'eng', 'Signs & Songs');
+  const onEnUnsynced = tr('on-en', 'eng', 'Show.S01E01.srt', 80);
+  const onHeUnsynced = tr('on-he', 'heb', 'Show.S01E01.Heb.srt', 80);
+  const onDub = tr('on-dub', 'eng', 'Show.S01E01.Dubtitles.srt', 70);
+  const preStartOpts = {
+    audio: 'ja',
+    preferredLang: 'heb' as const,
+    sameStreamManual: false,
+    playbackStarted: false,
+    cueLangReady: true,
+    curFailedOrSparse: false,
+    curLatestScore: 100,
+    curLatestSynced: true,
+  };
+  // Ready embedded English / Hebrew is kept when unsynced same-lang online arrives before playback starts
+  assert.equal(shouldKeepCurrentSub(embEn, onEnUnsynced, [embEn, onEnUnsynced], preStartOpts), true);
+  assert.equal(shouldKeepCurrentSub(embHe, onHeUnsynced, [embHe, onHeUnsynced], preStartOpts), true);
+  // Different-language Hebrew still replaces embedded English
+  assert.equal(shouldKeepCurrentSub(embEn, onHeUnsynced, [embEn, onHeUnsynced], preStartOpts), false);
+  // Dub mismatch on English audio still allows switching from regular embedded English to online dub
+  assert.equal(shouldKeepCurrentSub(embEn, onDub, [embEn, onDub], { ...preStartOpts, audio: 'en' }), false);
+  // Signs-only embedded track is NOT kept over full online track
+  assert.equal(shouldKeepCurrentSub(embSigns, onEnUnsynced, [embSigns, onEnUnsynced], preStartOpts), false);
+});
+
+test('normLang matches explicit language before bare dub token and filterAudioMenu includes Hebrew', () => {
+  assert.equal(normLang('und', 'Russian Dub'), 'ru');
+  assert.equal(normLang(undefined, 'Hebrew Dub'), 'he');
+  assert.equal(normLang(undefined, 'French Dubbed'), 'fr');
+  assert.equal(normLang(undefined, 'English Dub'), 'en');
+  assert.equal(normLang(undefined, 'Dub'), 'en');
+
+  const enWithHe = [
+    { i: 0, lang: 'eng', label: 'English 5.1', default: true },
+    { i: 1, lang: 'heb', label: 'Hebrew Dub' },
+    { i: 2, lang: 'rus', label: 'Russian Dub' },
+    { i: 3, lang: 'eng', label: 'Commentary', commentary: true },
+  ];
+  assert.deepEqual(filterAudioMenu(enWithHe, 0, 'en').map((a) => a.lang), ['eng', 'heb']);
+
+  const animeWithHe = [
+    { i: 0, lang: 'jpn', label: 'Japanese', default: true },
+    { i: 1, lang: 'eng', label: 'English' },
+    { i: 2, lang: 'he', label: 'עברית' },
+    { i: 3, lang: 'spa', label: 'Spanish' },
+  ];
+  assert.deepEqual(filterAudioMenu(animeWithHe, 0, 'ja').map((a) => a.lang), ['jpn', 'eng', 'he']);
+
+  const heOrig = [
+    { i: 0, lang: 'eng', label: 'English' },
+    { i: 1, lang: 'heb', label: 'Hebrew', default: true },
+  ];
+  assert.deepEqual(filterAudioMenu(heOrig, 1, 'he').map((a) => a.lang), ['heb', 'eng']);
 });

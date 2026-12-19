@@ -60,3 +60,19 @@ test('in its cinema run, a copy that does not say where it came from is taken fo
   // a streaming film already out digitally: untagged is fine
   assert.equal(qualityGateDecision([mk('Proxies 2026 1080p')], 'Proxies', undefined, day(37), day(37)).blocked, false);
 });
+
+test('the player may not fall back to an untagged copy in the cinema run, even when a real copy exists', () => {
+  const day = (n: number) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+  const mk = (title: string) => ({ name: 'EXT', title });
+  const untagged = mk('Ebenezer.2026 mp4 1080p');
+  const web = mk('Ebenezer.2026.1080p.AMZN.WEB-DL.DDP5.1.H.264');
+  const d = qualityGateDecision([untagged, web], 'Ebenezer', [untagged, web], day(37));
+  assert.equal(d.blocked, false);
+  assert.equal(d.ok(web), true);
+  assert.equal(d.ok(untagged), false); // the player shows the gate instead of playing it (failover included)
+  // too early for any digital copy: nothing may play without asking
+  const early = qualityGateDecision([web], 'Ebenezer', [web], day(3));
+  assert.equal(early.ok(web), false);
+  // an old film: untagged is fine
+  assert.equal(qualityGateDecision([untagged], 'Ebenezer', [untagged], day(400)).ok(untagged), true);
+});

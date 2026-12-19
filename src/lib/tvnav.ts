@@ -25,7 +25,8 @@ export async function confirmTvNatively(): Promise<boolean> {
 }
 
 // shown on the TV but not stops for the remote: ratings, cast and crew names, outside links, row-heading links
-const TV_SKIP = '.rating.link, .person-link, a[target="_blank"], .mylist-row-link, [data-tv-skip]';
+// (.sm-link: the subtitle menu's small Reset / Retry links stay reachable)
+const TV_SKIP = '.rating.link, .person-link:not(.sm-link), a[target="_blank"], .mylist-row-link, [data-tv-skip]';
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([type=hidden]), select, textarea, summary, [tabindex]:not([tabindex="-1"])';
 
@@ -266,11 +267,15 @@ let lastDir = '';
 const rowMemory = new WeakMap<Element, HTMLElement>();
 
 function rowEntry(el: HTMLElement): HTMLElement {
-  const track = el.closest('.row-track');
+  const track = el.closest<HTMLElement>('.row-track');
   if (!track) return el;
   const remembered = rowMemory.get(track);
   if (remembered && remembered.isConnected && track.contains(remembered)) return remembered;
-  // first time: the first poster at the row's start that is on screen (measure once before sorting)
+  // unscrolled row: the first item in DOM order is already at the row's start (no layout reads across every card)
+  if (Math.abs(track.scrollLeft) < 2) {
+    return track.querySelector<HTMLElement>(ROW_ITEM_SEL) || el;
+  }
+  // scrolled row without memory: the first poster at the row's start that is on screen
   const rtl = document.documentElement.dir === 'rtl';
   const tr = track.getBoundingClientRect();
   const measured: { el: HTMLElement; r: DOMRect }[] = [];
@@ -293,6 +298,11 @@ function pickVertical(dir: 'up' | 'down', a: DOMRect, ca: { x: number; y: number
   if (dir === 'up' && !document.activeElement?.closest('.hero')) {
     const rows = ahead.filter(({ el }) => !el.closest('.hero'));
     if (rows.length) ahead = rows;
+  }
+  // the pinned banner is always the top of the page: going down from a row never lands in it, even when the row
+  // has slid partly under the banner and the banner's buttons measure as 'below' the poster
+  if (dir === 'down' && !document.activeElement?.closest('.hero')) {
+    ahead = ahead.filter(({ el }) => !el.closest('.hero'));
   }
   if (!ahead.length) return null;
   const nearest = Math.min(...ahead.map(({ r }) => Math.max(0, gapOf(r))));
@@ -344,6 +354,21 @@ function pickHorizontal(
   return null;
 }
 
+/** Pure: horizontal scroll delta to align a focused row card with the track's start padding (never clipping its focus ring). */
+export function computeTrackScrollDx(opts: {
+  rtl: boolean;
+  cardLeft: number;
+  cardRight: number;
+  trackLeft: number;
+  trackRight: number;
+  padStart: number;
+}): number {
+  const pad = Math.max(16, opts.padStart || 0);
+  return opts.rtl
+    ? opts.cardRight - (opts.trackRight - pad)
+    : opts.cardLeft - (opts.trackLeft + pad);
+}
+
 /**
  * Keep the screen calm, like a TV app: all geometry reads happen before any scroll writes
  * to avoid layout thrashing on Android TV WebViews.
@@ -360,8 +385,16 @@ export function placeOnScreen(el: HTMLElement) {
     const pinned = document.querySelector<HTMLElement>('.tv-pinned-hero .hero');
     const at = pinned ? pinned.getBoundingClientRect().height + 12 : window.innerHeight * 0.34;
     const curY = window.scrollY;
-    const pad = 4;
-    const dx = rtl ? r.right - (tr.right - pad) : r.left - (tr.left + pad);
+    const cs = getComputedStyle(track);
+    const padStart = parseFloat(rtl ? cs.paddingRight : cs.paddingLeft) || 0;
+    const dx = computeTrackScrollDx({
+      rtl,
+      cardLeft: r.left,
+      cardRight: r.right,
+      trackLeft: tr.left,
+      trackRight: tr.right,
+      padStart,
+    });
     const targetY = Math.max(0, curY + top - at);
     // Writes after all reads
     if (Math.abs(dx) > 1) track.scrollBy({ left: dx, behavior: 'auto' });
@@ -401,6 +434,67 @@ function fastRowMove(cur: HTMLElement, dir: 'left' | 'right'): 'moved' | 'edge-s
     return 'moved';
   }
   return step < 0 ? 'edge-start' : 'edge-end';
+}
+
+/** Pure: the row next to `cur` in `dir`, or null when the spatial picker must decide (no row there, it is still
+ *  loading, or some other control sits between the two rows). */
+export function pickAdjacentRow<R>(
+  rows: readonly R[],
+  cur: R,
+  dir: 'up' | 'down',
+  hasItems: (row: R) => boolean,
+  blocked: (from: R, to: R) => boolean,
+): R | null {
+  const i = rows.indexOf(cur);
+  if (i < 0) return null;
+  const next = rows[i + (dir === 'down' ? 1 : -1)];
+  if (next === undefined || !hasItems(next)) return null;
+  return blocked(cur, next) ? null : next;
+}
+
+// a remote stop between two rows in document order (no layout reads: TV CPUs are slow)
+function stopBetween(a: Element, b: Element): boolean {
+  const [first, last] = a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? [a, b] : [b, a];
+  const rowsBox = first.closest('.rows');
+  if (rowsBox && rowsBox === last.closest('.rows')) {
+    let start: Element | null = first;
+    while (start && start.parentElement !== rowsBox) start = start.parentElement;
+    let end: Element | null = last;
+    while (end && end.parentElement !== rowsBox) end = end.parentElement;
+    if (start && end) {
+      for (let sib = start.nextElementSibling; sib && sib !== end; sib = sib.nextElementSibling) {
+        for (const el of sib.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+          if (!isFocusableControl(el) || el.matches(TV_SKIP) || el.closest('.tv-rail')) continue;
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+  for (const el of document.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+    if (first.contains(el) || last.contains(el)) continue;
+    if (!(first.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+    if (!(el.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+    if (!isFocusableControl(el) || el.matches(TV_SKIP) || el.closest('.tv-rail')) continue;
+    return true;
+  }
+  return false;
+}
+
+/** Fast vertical move from a poster to the row above/below without measuring every card on the page. */
+function fastVerticalRowMove(cur: HTMLElement, dir: 'up' | 'down'): HTMLElement | null {
+  const row = cur.closest('.row');
+  if (!row) return null;
+  const firstItem = (r: Element) => r.querySelector('.row-track')?.querySelector<HTMLElement>(ROW_ITEM_SEL) || null;
+  const next = pickAdjacentRow([...document.querySelectorAll('.row')], row, dir, (r) => !!firstItem(r), stopBetween);
+  if (!next || (dir === 'down' && next.closest('.hero'))) return null;
+  const item = firstItem(next);
+  if (!item || item.offsetParent === null) return null;
+  const curTrack = cur.closest('.row-track');
+  if (curTrack) rowMemory.set(curTrack, cur);
+  // keep the column for later moves into non-row content, like pickVertical
+  if (stickyX === null) { const r = cur.getBoundingClientRect(); stickyX = r.left + r.width / 2; }
+  return rowEntry(item);
 }
 
 /** Fast O(1) vertical move inside .tv-rail. */
@@ -471,6 +565,15 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope?: ParentN
     if ((dir === 'up' || dir === 'down') && cur.closest('.tv-rail')) {
       return fastRailMove(cur, dir);
     }
+    // row to row: remembered poster (or the row's first on-screen one); spatial pickVertical stays the fallback
+    if ((dir === 'up' || dir === 'down') && cur.closest('.row-track')) {
+      const next = fastVerticalRowMove(cur, dir);
+      if (next) {
+        focusItem(next);
+        placeOnScreen(next);
+        return true;
+      }
+    }
   }
 
   // only items within about two screens of here are candidates (measured once each)
@@ -517,7 +620,13 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope?: ParentN
     // the next row is still loading (a grey placeholder can't take focus): bring it on screen so it loads,
     // rather than swallowing the press; the next Down lands on it
     const pending = [...document.querySelectorAll<HTMLElement>('.row')].find((row) => row.getBoundingClientRect().top > a.bottom - 4 && !row.querySelector(FOCUSABLE));
-    if (pending) { pending.scrollIntoView({ block: 'center', behavior: 'auto' }); return true; }
+    if (pending) {
+      // on Home the banner is pinned: centring the loading row would push the focused poster up under the banner,
+      // so keep the focused row just below the banner (the loading row sits right under it, on screen)
+      if (cur.closest('.row-track') && document.querySelector('.tv-pinned-hero .hero')) placeOnScreen(cur);
+      else pending.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+      return true;
+    }
   }
   if (!best) return false;
   focusItem(best);
@@ -798,7 +907,7 @@ export function startTvNav() {
     if (player) {
       const playerOverlay = activeOverlayScope(player);
       if (playerOverlay) {
-        if (t && t.tagName === 'SELECT' && (dir === 'up' || dir === 'down')) return;
+        // a closed <select> (Episodes season) never keeps Up/Down: OK opens its picker, arrows leave it
         moveFocus(dir, playerOverlay);
         e.preventDefault(); e.stopPropagation();
       }

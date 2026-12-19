@@ -5,6 +5,7 @@ import { PosterCard } from '../components/Cards';
 import { localizeSaved } from '../api/meta';
 import { IconBookmark } from '../components/Icons';
 import type { Item } from '../types';
+import { dedupeSaved } from '../lib/savedDedupe';
 
 /** My List: titles still to watch first; the ones already watched move down to 'Watched'. */
 export function MyList() {
@@ -21,7 +22,7 @@ export function MyList() {
   }, [list, lang]);
   const [toWatch, watched] = useMemo(() => {
     const a: Item[] = [], b: Item[] = [];
-    for (const it of items) (isItemWatched({ history }, it.id) ? b : a).push(it);
+    for (const it of dedupeSaved(items)) (isItemWatched({ history }, it.id) ? b : a).push(it);
     return [a, b];
   }, [items, history]);
   return (

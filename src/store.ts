@@ -70,11 +70,20 @@ function load(): AppState {
   return structuredClone(defaults);
 }
 
-// image.tmdb.org times out on some networks, so saved image addresses switch to the wsrv.nl proxy (see api/tmdb.ts).
-const TMDB_IMG = /https:\/\/image\.tmdb\.org\//g;
-function viaImageProxy<T>(s: T): T {
+// image.tmdb.org times out on some networks, so saved image addresses switch to the wsrv.nl WebP proxy (see api/tmdb.ts).
+const TMDB_IMG = /https?:\/\/image\.tmdb\.org\/([^"\\\s]+)/g;
+const WSRV_TMDB_IMG = /https:\/\/wsrv\.nl\/\?url=image\.tmdb\.org\/([^"\\\s]+)/g;
+export function viaImageProxy<T>(s: T): T {
   const text = JSON.stringify(s);
-  return text.includes('https://image.tmdb.org/') ? JSON.parse(text.replace(TMDB_IMG, 'https://wsrv.nl/?url=image.tmdb.org/')) : s;
+  if (!text || !text.includes('image.tmdb.org/')) return s;
+  const addWebp = (rest: string) =>
+    /(?:^|[?&])output=/i.test(rest) || /\.svg(?:$|[?&])/i.test(rest)
+      ? rest
+      : `${rest}&output=webp`;
+  const next = text
+    .replace(TMDB_IMG, (_m, rest: string) => `https://wsrv.nl/?url=image.tmdb.org/${addWebp(rest)}`)
+    .replace(WSRV_TMDB_IMG, (_m, rest: string) => `https://wsrv.nl/?url=image.tmdb.org/${addWebp(rest)}`);
+  return next === text ? s : JSON.parse(next);
 }
 
 function merge(saved: Partial<AppState>): AppState {

@@ -237,24 +237,33 @@ function combineDuplicates(a: StreamInfo, b: StreamInfo): StreamInfo {
   }
 
   let title = primary.title;
-  const secFirstLine = secondary.title
-    .split(/\r?\n/)
+  const secLines = [
+    ...secondary.title.split(/\r?\n/),
+    ...secondary.name.split(/\r?\n/),
+    secondary.filename || '',
+  ]
     .map((l) => l.replace(/^\[RD[^\]]*\]\s*/i, '').trim())
-    .find(Boolean);
+    .filter(Boolean);
+  const secFirstLine = secLines[0];
+  const pickLine = (pred: (s: string) => boolean, fallback?: string) => secLines.find(pred) || fallback;
+  const appendLine = (line?: string) => {
+    if (!line || title.includes(line)) return;
+    title = title ? `${title}\n${line}` : line;
+  };
 
   // Never lose CAM, extra, foreign-hardsub, or proper-source/release tags when deduping an addon stream with Torrentio
   const secCam = secondary.qualityLabel === 'CAM' || isCamRip(secText);
   if (secCam) {
     qualityLabel = 'CAM';
-    if (!isCamRip(priText)) title = title ? `${title}\n${secFirstLine || 'CAM'}` : (secFirstLine || 'CAM');
-  } else if (hasProperSource(secText) && !hasProperSource(priText) && secFirstLine) {
-    title = title ? `${title}\n${secFirstLine}` : secFirstLine;
+    if (!isCamRip(priText)) appendLine(pickLine((l) => isCamRip(l), 'CAM'));
+  } else if (hasProperSource(secText) && !hasProperSource(priText)) {
+    appendLine(pickLine((l) => hasProperSource(l), secFirstLine));
   }
   if (isExtra(secText) && !isExtra(priText) && !EXTRA_PATH_RE.test(filename || '')) {
-    if (secFirstLine) title = title ? `${title}\n${secFirstLine}` : secFirstLine;
+    appendLine(pickLine((l) => isExtra(l), secFirstLine));
   }
   if (isForeignHardSub(secText) && !isForeignHardSub(priText)) {
-    if (secFirstLine) title = title ? `${title}\n${secFirstLine}` : secFirstLine;
+    appendLine(pickLine((l) => isForeignHardSub(l), secFirstLine));
   }
 
   const seeders = primary.seeders !== undefined && secondary.seeders !== undefined

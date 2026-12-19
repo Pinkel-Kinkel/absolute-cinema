@@ -11,6 +11,8 @@ const FFPROBE = process.env.FFPROBE_PATH
 const INPUT = ['-protocol_whitelist', 'http,https,tcp,tls,crypto'];
 const MAX_REMUX = 6;
 const MAX_EXTRACT = 3;
+const MAX_SPEECH = 4;
+const SPEECH_TIMEOUT_MS = 30000;
 const PROBE_TTL = 10 * 60 * 1000;
 const DEBRID_PLACEHOLDER_URL_RE = /\/videos\/[^?#]*(?:downloading|failed|denied|limit)/i;
 
@@ -472,38 +474,101 @@ function fftPower(re) {
   return out;
 }
 
-async function speech(req, res, q) {
+let speechRunning = 0;
+
+export async function handleSpeech(req, res, q, deps) {
   const url = httpUrl(q.get('url'));
   if (!url) return send(res, 400, { error: 'bad url' });
-  const from = Math.max(0, Number(q.get('from')) || 0);
-  const dur = Math.min(300, Math.max(30, Number(q.get('dur')) || 150));
-  const a = Math.max(0, Math.floor(Number(q.get('a')) || 0));
-  const RATE = 16000, HOP = 1600, N = 2048;
-  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...INPUT, '-ss', String(from), '-i', url, '-t', String(dur),
-    '-map', `0:a:${a}`, '-vn', '-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1'];
-  const p = spawn(FFMPEG, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-  req.on('close', () => { try { p.kill('SIGKILL'); } catch { /* gone */ } });
-  const chunks = [];
-  p.stdout.on('data', (c) => chunks.push(c));
-  const code = await new Promise((r) => p.on('close', r));
-  const buf = Buffer.concat(chunks);
-  const pcm = new Int16Array(buf.buffer, buf.byteOffset, Math.floor(buf.length / 2));
-  if (pcm.length < RATE * 20) return send(res, 502, { error: 'no sound', code });
-  const hz = RATE / N, samples = [];
-  for (let start = 0; start + N <= pcm.length; start += HOP) {
-    const frame = new Float64Array(N);
-    for (let i = 0; i < N; i++) frame[i] = pcm[start + i] / 32768 * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1)));
-    const pw = fftPower(frame);
-    let voice = 0, all = 0;
-    for (let i = 1; i < pw.length; i++) {
-      const f = i * hz;
-      if (f > 8000) break;
-      all += pw[i];
-      if (f >= 300 && f <= 3400) voice += pw[i];
+  const fromRaw = q.get('from');
+  const from = fromRaw === null || fromRaw === '' ? 0 : Number(fromRaw);
+  if (!Number.isFinite(from) || from < 0 || from > 86400) return send(res, 400, { error: 'bad from' });
+  const durRaw = q.get('dur');
+  const durNum = durRaw === null || durRaw === '' ? 150 : Number(durRaw);
+  if (!Number.isFinite(durNum) || durNum <= 0 || durNum > 300) return send(res, 400, { error: 'bad dur' });
+  const dur = Math.max(30, durNum);
+  const aRaw = q.get('a');
+  const a = aRaw === null || aRaw === '' ? 0 : Number(aRaw);
+  if (!Number.isInteger(a) || a < 0 || a > 63) return send(res, 400, { error: 'bad a' });
+  const checkBin = deps?.has ?? has;
+  if (!(await checkBin(FFMPEG))) return send(res, 501, { error: 'ffmpeg missing' });
+  if (res.destroyed) return;
+  const maxConcurrent = deps?.maxConcurrent ?? MAX_SPEECH;
+  if (speechRunning >= maxConcurrent) return send(res, 429, { error: 'too many speech requests' });
+  speechRunning++;
+  let released = false;
+  const release = () => { if (!released) { released = true; speechRunning--; } };
+  try {
+    const RATE = 16000, HOP = 1600, N = 2048;
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...INPUT, '-ss', String(from), '-i', url, '-t', String(dur),
+      '-map', `0:a:${a}`, '-vn', '-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1'];
+    const spawnFn = deps?.spawn ?? spawn;
+    let p;
+    try {
+      p = spawnFn(FFMPEG, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      return send(res, 501, { error: 'ffmpeg missing' });
     }
-    samples.push([+(from + start / RATE).toFixed(2), all > 0 ? +(Math.sqrt(voice) * (voice / all)).toExponential(4) : 0]);
+    let timedOut = false;
+    let aborted = false;
+    let spawnErr = false;
+    const kill = () => { try { if (p.exitCode === null && !p.killed) p.kill('SIGKILL'); } catch { /* gone */ } };
+    const onAbort = () => {
+      if (res.writableEnded) return;
+      aborted = true;
+      kill();
+    };
+    res.once?.('close', onAbort);
+    req.once?.('aborted', onAbort);
+    const chunks = [];
+    let totalBytes = 0;
+    const maxBytes = RATE * 2 * (dur + 5);
+    const timeoutMs = deps?.timeoutMs ?? SPEECH_TIMEOUT_MS;
+    let timer;
+    const code = await new Promise((resolve) => {
+      let settled = false;
+      const fin = (c) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        res.off?.('close', onAbort);
+        req.off?.('aborted', onAbort);
+        resolve(c);
+      };
+      timer = setTimeout(() => { timedOut = true; kill(); fin(-1); }, timeoutMs);
+      timer.unref?.();
+      p.stdout?.on('data', (c) => {
+        if (aborted || timedOut || res.destroyed) { kill(); return; }
+        totalBytes += c.length;
+        if (totalBytes > maxBytes) { kill(); return; }
+        chunks.push(c);
+      });
+      p.once('error', () => { spawnErr = true; kill(); fin(-1); });
+      p.once('close', (c) => fin(c));
+    });
+    if (aborted || res.destroyed) return;
+    if (spawnErr) return send(res, 501, { error: 'ffmpeg missing' });
+    if (timedOut) return send(res, 504, { error: 'speech timeout' });
+    const buf = Buffer.concat(chunks);
+    const pcm = new Int16Array(buf.buffer, buf.byteOffset, Math.floor(buf.length / 2));
+    if (pcm.length < RATE * 20) return send(res, 502, { error: 'no sound', code });
+    const hz = RATE / N, samples = [];
+    for (let start = 0; start + N <= pcm.length; start += HOP) {
+      const frame = new Float64Array(N);
+      for (let i = 0; i < N; i++) frame[i] = pcm[start + i] / 32768 * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1)));
+      const pw = fftPower(frame);
+      let voice = 0, all = 0;
+      for (let i = 1; i < pw.length; i++) {
+        const f = i * hz;
+        if (f > 8000) break;
+        all += pw[i];
+        if (f >= 300 && f <= 3400) voice += pw[i];
+      }
+      samples.push([+(from + start / RATE).toFixed(2), all > 0 ? +(Math.sqrt(voice) * (voice / all)).toExponential(4) : 0]);
+    }
+    return send(res, 200, { samples });
+  } finally {
+    release();
   }
-  return send(res, 200, { samples });
 }
 
 export function ffmpegRoute(req, res, u) {
@@ -518,7 +583,7 @@ export function ffmpegRoute(req, res, u) {
     }
     if (p === '/api/remux') return remux(req, res, u.searchParams);
     if (p === '/api/subextract') return subextract(req, res, u.searchParams);
-    if (p === '/api/speech') return speech(req, res, u.searchParams);
+    if (p === '/api/speech') return handleSpeech(req, res, u.searchParams);
     const url = httpUrl(u.searchParams.get('url'));
     return url ? probe(res, url) : send(res, 400, { error: 'bad url' });
   })();

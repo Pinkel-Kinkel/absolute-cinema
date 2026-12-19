@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useLang, useT } from '../i18n';
 import type { SubtitleTrack } from '../types';
@@ -59,7 +59,27 @@ export function SubtitleMenu(props: {
 }) {
   const t = useT();
   const uiLang = useLang();
+  const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
   const [view, setView] = useState<View>('main');
+  // TV: switching views unmounts the focused button; land on the new view's back button, or back on the tool
+  // that opened the subview (never on <body>)
+  const lastView = useRef<View>('main');
+  const viewNodeRef = useRef<HTMLDivElement | null>(null);
+  const focusView = useCallback((node: HTMLDivElement | null) => {
+    viewNodeRef.current = node;
+    if (!node || !document.documentElement.classList.contains('tv')) return;
+    const v = node.dataset.view as View;
+    const from = lastView.current;
+    lastView.current = v;
+    if (v === from) return; // first mount: the player focuses the menu itself
+    const target = node.querySelector<HTMLElement>(v === 'main' ? `[data-sm-view="${from}"]` : '.sm-back')
+      || node.querySelector<HTMLElement>('button:not([disabled])');
+    target?.focus({ preventScroll: true });
+  }, []);
+  // TV: Reset hides itself on click; hand focus to .sm-back so it never drops to <body>
+  const focusBackOnTv = () => {
+    if (isTv) viewNodeRef.current?.querySelector<HTMLElement>('.sm-back')?.focus({ preventScroll: true });
+  };
   const { tracks, selected, choose, autoTranslate: auto } = props;
   const autoActive = !!auto?.active;
   const hasActiveSubs = !!selected || autoActive;
@@ -104,7 +124,7 @@ export function SubtitleMenu(props: {
       {autoError && (auto?.target || 'he') === target ? (
         <div className="sm-err sm-err-row" role="alert">
           <span>{auto!.error || t('subAutoTranslateFailed')}</span>
-          <button className="person-link" onClick={() => auto!.onRetry()}>{t('retry')}</button>
+          <button className="person-link sm-link" onClick={() => auto!.onRetry()}>{t('retry')}</button>
         </div>
       ) : null}
     </div>
@@ -118,9 +138,8 @@ export function SubtitleMenu(props: {
     </button>
   );
 
-  return (
-    <AnimatePresence mode="wait" initial={false}>
-      <motion.div key={view} initial={{ opacity: 0, x: (rtl ? -1 : 1) * (view === 'main' ? -12 : 12) }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
+  const body = (
+    <>
         {view === 'main' && (
           <>
             <h4>{t('subtitles')}</h4>
@@ -156,16 +175,16 @@ export function SubtitleMenu(props: {
             })}
             <div className={`sm-tools ${hasActiveSubs ? 'cols-3' : ''}`}>
               {hasActiveSubs ? (
-                <button onClick={() => setView('timing')}>
+                <button data-sm-view="timing" onClick={() => setView('timing')}>
                   <span>{t('subSync')}</span>
                   <b dir="ltr">{props.offset > 0 ? '+' : ''}{props.offset.toFixed(2)}s</b>
                 </button>
               ) : null}
-              <button onClick={() => setView('size')}>
+              <button data-sm-view="size" onClick={() => setView('size')}>
                 <span>{t('subSize')}</span>
                 <b dir="ltr">{Math.round(props.size * 100)}%</b>
               </button>
-              <button onClick={() => setView('pos')}>
+              <button data-sm-view="pos" onClick={() => setView('pos')}>
                 <span>{t('subPosition')}</span>
                 <b dir="ltr">{Math.round(props.position)}%</b>
               </button>
@@ -197,7 +216,7 @@ export function SubtitleMenu(props: {
             ) : null}
             <div className="sm-foot">
               <span className="muted">G / H</span>
-              {props.offset !== 0 ? <button className="person-link" onClick={() => props.setOffset(() => 0)}>{t('subReset')}</button> : null}
+              {props.offset !== 0 ? <button className="person-link sm-link" onClick={() => { props.setOffset(() => 0); focusBackOnTv(); }}>{t('subReset')}</button> : null}
             </div>
           </>
         )}
@@ -212,7 +231,7 @@ export function SubtitleMenu(props: {
             </div>
             <div className="sm-foot">
               <span className="muted" dir="ltr">{Math.round(props.size * 100)}% · + / −</span>
-              {Math.abs(props.size - 1) > 0.001 ? <button className="person-link" onClick={() => props.setSize(1)}>{t('subReset')}</button> : null}
+              {Math.abs(props.size - 1) > 0.001 ? <button className="person-link sm-link" onClick={() => { props.setSize(1); focusBackOnTv(); }}>{t('subReset')}</button> : null}
             </div>
           </>
         )}
@@ -234,10 +253,26 @@ export function SubtitleMenu(props: {
             </div>
             <div className="sm-foot">
               <span className="muted" dir="ltr">{Math.round(props.position)}%</span>
-              {props.position !== 8 ? <button className="person-link" onClick={() => props.setPosition(8)}>{t('subReset')}</button> : null}
+              {props.position !== 8 ? <button className="person-link sm-link" onClick={() => { props.setPosition(8); focusBackOnTv(); }}>{t('subReset')}</button> : null}
             </div>
           </>
         )}
+    </>
+  );
+
+  // TV: skip AnimatePresence exit delay so subview focus handoff is immediate and zero-RAF
+  if (isTv) {
+    return (
+      <>
+        <div key={view} ref={focusView} data-view={view}>{body}</div>
+      </>
+    );
+  }
+
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      <motion.div key={view} ref={focusView} data-view={view} initial={{ opacity: 0, x: (rtl ? -1 : 1) * (view === 'main' ? -12 : 12) }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
+        {body}
       </motion.div>
     </AnimatePresence>
   );

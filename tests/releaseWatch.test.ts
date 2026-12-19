@@ -8,6 +8,7 @@ import {
   evaluateSeriesAlertCandidate,
   formatAlertDate,
   formatAlertMessage,
+  hasReliableSourceTag,
   isReliableReleaseCopy,
   mergeReleaseAlertsState,
   movieAlertId,
@@ -562,4 +563,76 @@ test('a saved series the user never started gets no new-episode alerts; an unrel
   assert.equal(r.state.watches[unseen.id]?.deleted, true);
   assert.equal(r.state.alerts[`ep:${unseen.id}:3:25`], undefined);
   assert.equal(r.state.watches[upcoming.id]?.reason, 'series');
+});
+
+test('releaseWatch uses hasProperSource (no bare ma/web false positives) and honors digitalDate for day-1 streaming alerts', async () => {
+  // Bare 'MA' (DTS-HD MA) and bare 'Web' in film title must NOT qualify as proper sources
+  assert.equal(hasReliableSourceTag('Film.2026.1080p.DTS-HD.MA.5.1.x264', 'movie'), false);
+  assert.equal(hasReliableSourceTag('Madame.Web.2024.1080p.x264-GRP', 'movie'), false);
+  const dtsMaUntagged = makeRawStream({
+    name: 'Torrentio [RD⚡] 1080p',
+    title: 'Film.2026.1080p.DTS-HD.MA.5.1.x264\n👤 200',
+  });
+  assert.equal(isReliableReleaseCopy(dtsMaUntagged, { type: 'movie', title: 'Film' }), false);
+  // Real scene WEB / WEB-DL still passes
+  assert.equal(hasReliableSourceTag('Film.2026.1080p.WEB.H.264-FLUX', 'movie'), true);
+
+  // Day-1 streaming film (releaseDate === digitalDate === today) alerts immediately instead of waiting 21 days
+  const streamingMovie: Item = {
+    id: 'tt9400001',
+    imdbId: 'tt9400001',
+    type: 'movie',
+    name: 'Netflix Premiere',
+    released: '2026-12-05',
+    year: '2026',
+  };
+  const preState = {
+    ...emptyReleaseAlertsState(),
+    watches: {
+      [streamingMovie.id]: {
+        itemId: streamingMovie.id,
+        imdbId: streamingMovie.imdbId,
+        type: 'movie' as const,
+        title: streamingMovie.name,
+        releaseDate: '2026-12-05',
+        reason: 'unreleased' as const,
+        confirmedUnavailable: true,
+        addedAt: NOW_MS - 3 * 86_400_000,
+        lastCheckedAt: 0,
+        updatedAt: NOW_MS - 3 * 86_400_000,
+      },
+    },
+  };
+  const stream = makeRawStream({
+    name: 'Torrentio [RD⚡] 1080p',
+    title: 'Netflix.Premiere.2026.1080p.NF.WEB-DL.DDP5.1.H.264\n👤 180',
+  });
+  const baseDeps: ReleaseCheckDeps = {
+    getMyList: () => [streamingMovie],
+    getHistory: () => ({}),
+    getLang: () => 'en',
+    getTmdbKey: () => '',
+    fetchStreams: async () => [stream],
+    fetchSeriesInfo: async () => null,
+    readGate: () => null,
+    writeGate: () => {},
+    now: () => NOW_MS,
+  };
+
+  // Without digitalDate -> held back as too early (< 21 days)
+  const blockedRes = await runReleaseCheckSweep(preState, baseDeps, { cooldownMs: 0 });
+  assert.equal(blockedRes.newAlerts.length, 0);
+
+  // With digitalDate <= today -> fires immediately on Day 1!
+  const day1Res = await runReleaseCheckSweep(
+    preState,
+    {
+      ...baseDeps,
+      fetchMovieMeta: async () => ({ imdbId: 'tt9400001', releaseDate: '2026-12-05', digitalDate: '2026-12-05' }),
+    },
+    { cooldownMs: 0 },
+  );
+  assert.equal(day1Res.newAlerts.length, 1);
+  assert.equal(day1Res.newAlerts[0].id, movieAlertId(streamingMovie.id));
+  assert.equal(day1Res.nextState.watches[streamingMovie.id]?.digitalDate, '2026-12-05');
 });

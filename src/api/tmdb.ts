@@ -8,6 +8,7 @@ const API = 'https://api.themoviedb.org/3';
 // image.tmdb.org does not answer on some networks (it times out here), so TMDB images come through the
 // wsrv.nl image proxy, which fetches the same file.
 const IMG = 'https://wsrv.nl/?url=image.tmdb.org/t/p/';
+const IMG_WEBP = '&output=webp';
 
 export const MOVIE_GENRES: Record<number, string[]> = {
   28: ['Action'], 12: ['Adventure'], 16: ['Animation'], 35: ['Comedy'], 80: ['Crime'], 99: ['Documentary'], 18: ['Drama'],
@@ -78,14 +79,33 @@ export async function testTmdbKey(key: string) {
   try { await req('/configuration', key); return true; } catch { return false; }
 }
 
+export function proxyTmdbImg(src?: string, opts?: { tv?: boolean }): string | undefined {
+  if (!src) return src;
+  let u = /^https?:\/\/image\.tmdb\.org\//i.test(src)
+    ? 'https://wsrv.nl/?url=' + src.replace(/^https?:\/\//i, '')
+    : src;
+  if (u.startsWith('https://wsrv.nl/?url=') && !/[?&]output=/i.test(u) && !/\.svg(?:$|[?&])/i.test(u)) {
+    u += IMG_WEBP;
+  }
+  const tvMode = opts?.tv ?? (typeof document !== 'undefined' && document.documentElement.classList.contains('tv'));
+  if (tvMode && u.includes('image.tmdb.org/t/p/original/')) {
+    u = u.replace('/t/p/original/', '/t/p/w1280/');
+  }
+  return u;
+}
+
 export function img(path: string | null | undefined, size: string) {
   // TV: cap huge TMDB image sizes so slow TV GPUs/CPUs don't stall decoding multi-MB bitmaps
   if (typeof document !== 'undefined' && document.documentElement.classList.contains('tv')) {
     if (size === 'original') size = 'w1280';
     else if (size === 'w500') size = 'w342';
   }
-  return path ? IMG + size + path : undefined;
+  if (!path) return undefined;
+  const url = IMG + size + path;
+  return /\.svg(?:$|\?)/i.test(path) ? url : url + IMG_WEBP;
 }
+
+const stripWebp = (u: string) => u.replace(/&output=webp(?=&|$)/i, '');
 
 const HE_LANGS = new Set(['he', 'iw']);
 const hePosterUrls = new Set<string>();
@@ -93,7 +113,7 @@ const hePosterUrls = new Set<string>();
 function loadLogoUrls(lang: Lang): Set<string> {
   try {
     const urls = JSON.parse(localStorage.getItem('tmdb-logo-language-' + lang) || '[]');
-    return new Set(Array.isArray(urls) ? urls.filter((u) => typeof u === 'string').slice(-2000) : []);
+    return new Set(Array.isArray(urls) ? urls.filter((u) => typeof u === 'string').slice(-2000).map(stripWebp) : []);
   } catch { return new Set(); }
 }
 const heLogoUrls = loadLogoUrls('he');
@@ -438,23 +458,28 @@ function tmdbPersonName(key: string, personId: number, lang: Lang): Promise<stri
 
 function markHebrewPoster(url?: string) {
   if (!url) return;
+  const key = stripWebp(url);
   if (hePosterUrls.size > 2000) hePosterUrls.delete(hePosterUrls.values().next().value!);
-  hePosterUrls.add(url);
+  hePosterUrls.add(key);
 }
 
 function markHebrewLogo(url?: string) {
-  if (!url || heLogoUrls.has(url)) return;
+  if (!url) return;
+  const key = stripWebp(url);
+  if (heLogoUrls.has(key)) return;
   if (heLogoUrls.size > 2000) heLogoUrls.delete(heLogoUrls.values().next().value!);
-  enLogoUrls.delete(url);
-  heLogoUrls.add(url);
+  enLogoUrls.delete(key);
+  heLogoUrls.add(key);
   persistLogoLanguages();
 }
 
 function markEnglishLogo(url?: string) {
-  if (!url || enLogoUrls.has(url)) return;
+  if (!url) return;
+  const key = stripWebp(url);
+  if (enLogoUrls.has(key)) return;
   if (enLogoUrls.size > 2000) enLogoUrls.delete(enLogoUrls.values().next().value!);
-  heLogoUrls.delete(url);
-  enLogoUrls.add(url);
+  heLogoUrls.delete(key);
+  enLogoUrls.add(key);
   persistLogoLanguages();
 }
 
@@ -465,17 +490,17 @@ export function isTmdbImageUrl(url?: string | null): boolean {
 
 /** True when TMDB explicitly tagged this poster URL with Hebrew (iso_639_1 = he/iw). */
 export function isHebrewPosterUrl(url?: string | null): boolean {
-  return !!url && hePosterUrls.has(url);
+  return !!url && hePosterUrls.has(stripWebp(url));
 }
 
 /** True when pickLogo verified this TMDB logo as Hebrew (iso_639_1 = he/iw). */
 export function isHebrewLogoUrl(url?: string | null): boolean {
-  return !!url && heLogoUrls.has(url);
+  return !!url && heLogoUrls.has(stripWebp(url));
 }
 
 /** True when pickLogo verified this TMDB logo as English (iso_639_1 = en). */
 export function isEnglishLogoUrl(url?: string | null): boolean {
-  return !!url && enLogoUrls.has(url);
+  return !!url && enLogoUrls.has(stripWebp(url));
 }
 
 function isHeIso(iso: unknown): boolean {

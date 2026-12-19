@@ -42,3 +42,29 @@ test('falls back to global speech peak when candidate timing families miss the a
   const candHit = bestSpeechShift(samples, cues, 25, [0, 11.0]);
   assert.ok(candHit && Math.abs(candHit.offset - 11.1) <= 0.2, `offset ${candHit?.offset}`);
 });
+
+test('bestSpeechShift scores timing-family candidates beyond +-25 s (recap/OP offset)', () => {
+  // Positive +90.2 s shift (e.g. 90 s recap/OP added) with cues spanning 450..850 s
+  const cues: { s: number; e: number; t: string }[] = [];
+  let t = 450;
+  for (let i = 0; i < 120; i++) {
+    const d = 1.2 + ((i * 37) % 20) / 10;
+    cues.push({ s: t, e: t + d, t: 'x' });
+    t += d + 1.5 + ((i * 53) % 50) / 10;
+  }
+  const makeSamples = (shift: number) => {
+    const samples: EnergySample[] = [];
+    for (let x = 600; x < 760; x += 0.1) {
+      const talking = cues.some((c) => x >= c.s + shift && x <= c.e + shift);
+      const noise = (Math.sin(x * 13.7) + 1) * 0.01;
+      samples.push({ t: x, e: (talking ? 0.2 : 0.03) + noise });
+    }
+    return samples;
+  };
+
+  const pos = bestSpeechShift(makeSamples(90.2), cues, 25, [0, 90.0]);
+  assert.ok(pos && Math.abs(pos.offset - 90.2) <= 0.2, `expected ~90.2, got ${pos?.offset}`);
+
+  const neg = bestSpeechShift(makeSamples(-59.8), cues, 25, [0, -60.0]);
+  assert.ok(neg && Math.abs(neg.offset - -59.8) <= 0.2, `expected ~-59.8, got ${neg?.offset}`);
+});

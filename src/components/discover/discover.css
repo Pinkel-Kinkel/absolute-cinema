@@ -364,3 +364,14 @@
     gap: 14px 10px;
   }
 }
+
+/* TV: drop heavy shadows and filter passes */
+:root.tv .discover-col-modal,
+:root.tv .discover-col-poster,
+:root.tv .discover-col-card .card-inner {
+  box-shadow: none;
+}
+:root.tv .discover-col-bg img {
+  filter: none !important;
+  opacity: 0.42;
+}

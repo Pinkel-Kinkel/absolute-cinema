@@ -11,7 +11,7 @@ import {
   parseStream, rankStreams,
 } from '../src/lib/streams.ts';
 import {
-  checkPlayable, evaluateSilence, hasEmbeddedEngSub, judgeProbe, nextBetter,
+  audioLangCode, checkPlayable, evaluateSilence, hasEmbeddedEngSub, judgeProbe, nextBetter,
 } from '../src/lib/failover.ts';
 import { summarise } from '../server/ffmpeg.mjs';
 
@@ -275,4 +275,70 @@ test('switchingSource toast text is localized in src/i18n.ts and used in Player.
   assert.ok(i18n.includes("switchingSource: 'Switching to another source…'"));
   assert.ok(player.includes("t('switchingSource')"));
   assert.ok(!player.includes('עובר למקור אחר…'));
+});
+
+test('failover maps tam->ta and tel->te and checkPlayable prefers originalLang over English-default dub', () => {
+  assert.equal(audioLangCode('tam'), 'ta');
+  assert.equal(audioLangCode('tel'), 'te');
+  assert.equal(
+    judgeProbe({ duration: 7200, audio: [{ index: 0, lang: 'tam', codec: 'aac', default: true }] }, { originalLang: 'ta' }),
+    null,
+  );
+  assert.equal(
+    judgeProbe({ duration: 7200, audio: [{ index: 0, lang: 'tel', codec: 'aac', default: true }] }, { originalLang: 'te' }),
+    null,
+  );
+  // Hindi dub on a Tamil film must still be rejected as foreign audio
+  assert.equal(
+    judgeProbe({ duration: 7200, audio: [{ index: 0, lang: 'hin', codec: 'aac', default: true }] }, { originalLang: 'ta' }),
+    'audio',
+  );
+
+  // Dual-audio anime/foreign film with English marked default: prefer originalLang when wantAudioLang is unset
+  const enDefAnime = checkPlayable(
+    {
+      container: 'mkv',
+      duration: 1440,
+      audio: [
+        { index: 0, lang: 'eng', title: 'English Dub', codec: 'aac', default: true },
+        { index: 1, lang: 'jpn', title: 'Japanese', codec: 'aac' },
+      ],
+      subtitles: [{ index: 0, lang: 'eng', codec: 'ass', title: 'Full' }],
+    },
+    { originalLang: 'ja', anime: true, expectedRuntimeSec: 1440 },
+  );
+  assert.equal(enDefAnime.ok, true);
+  assert.equal(enDefAnime.audioIndex, 1);
+  assert.equal(enDefAnime.needTrackSwitch, true);
+
+  // Explicit wantAudioLang='en' still picks English dub
+  const wantEn = checkPlayable(
+    {
+      container: 'mkv',
+      duration: 1440,
+      audio: [
+        { index: 0, lang: 'eng', title: 'English Dub', codec: 'aac', default: true },
+        { index: 1, lang: 'jpn', title: 'Japanese', codec: 'aac' },
+      ],
+      subtitles: [{ index: 0, lang: 'eng', codec: 'ass', title: 'Full' }],
+    },
+    { originalLang: 'ja', anime: true, wantAudioLang: 'en', expectedRuntimeSec: 1440 },
+  );
+  assert.equal(wantEn.audioIndex, 0);
+  assert.equal(wantEn.needTrackSwitch, false);
+
+  // Non-anime Korean film with English default -> picks Korean original
+  const koFilm = checkPlayable(
+    {
+      container: 'mkv',
+      duration: 6000,
+      audio: [
+        { index: 0, lang: 'eng', codec: 'aac', default: true },
+        { index: 1, lang: 'kor', codec: 'aac' },
+      ],
+    },
+    { originalLang: 'ko', expectedRuntimeSec: 6000 },
+  );
+  assert.equal(koFilm.ok, true);
+  assert.equal(koFilm.audioIndex, 1);
 });

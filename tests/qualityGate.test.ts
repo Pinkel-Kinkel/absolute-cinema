@@ -14,7 +14,7 @@ import {
   shouldProbeMovieQualityGate,
   probeMovieQualityGate,
 } from '../src/lib/releaseWatch.ts';
-import { parseStream } from '../src/lib/streams.ts';
+import { isCamRip, parseStream } from '../src/lib/streams.ts';
 import { formatQualityBadge } from '../src/lib/failover.ts';
 
 const source = (filename: string) => ({ name: 'Addon 1080p', title: '', filename });
@@ -150,4 +150,54 @@ test('probeMovieQualityGate detects CAM-only copies, clears on proper copies, an
   );
   assert.equal(errRes, null);
   assert.equal(writes.length, 2);
+});
+
+test('qualityGate honors qualityLabel CAM unless the film title itself triggers CAM', () => {
+  const labeledCam = { name: 'Addon 1080p', title: 'NewFilm 2026 1080p', filename: 'NewFilm.2026.1080p.mkv', qualityLabel: 'CAM' };
+  assert.equal(qualityGateReason(labeledCam, 'NewFilm'), 'cam');
+
+  // A real movie titled 'Cam' or 'Webcam' with a proper WEB-DL must NOT be blocked even if parseStream tagged qualityLabel='CAM'
+  const camFilmWeb = parseStream({ name: 'Torrentio 1080p', title: 'Cam.2018.1080p.NF.WEB-DL.x264', url: 'https://x/c.mp4' }, 'Torrentio', 'en', false);
+  assert.equal(qualityGateReason(camFilmWeb, 'Cam'), null);
+  const webcamFilmWeb = parseStream({ name: 'Torrentio 1080p', title: 'Webcam.2024.1080p.WEB-DL.x264', url: 'https://x/w.mp4' }, 'Torrentio', 'en', false);
+  assert.equal(qualityGateReason(webcamFilmWeb, 'Webcam'), null);
+  const webcamParenWeb = parseStream({ name: 'Torrentio 1080p', title: 'Webcam (2024) 1080p BluRay x264', url: 'https://x/wp.mp4' }, 'Torrentio', 'en', false);
+  assert.equal(qualityGateReason(webcamParenWeb, 'Webcam'), null);
+
+  // Genuine CAM copies of 'Webcam' are still blocked
+  const webcamRealCam = parseStream({ name: 'Torrentio 1080p', title: 'Webcam.2024.1080p.WEBCAM.x264', url: 'https://x/wc.mp4' }, 'Torrentio', 'en', false);
+  assert.equal(qualityGateReason(webcamRealCam, 'Webcam'), 'cam');
+});
+
+test('CAM regex catches underscores, v2 suffixes, HDTELESYNC, WEBCAM, and R5 without false positives', () => {
+  for (const name of [
+    'Movie_2025_1080p_HDCAM_x264.mkv',
+    'Movie_2025_1080p_TS_x264.mkv',
+    'Movie_2025_1080p_TELESYNC_x264.mkv',
+    'Movie_2025_720p_PreDVD_x264.mkv',
+    'Movie_2025_1080p_HC_HDRip.mkv',
+    'Movie_2025_CAMRip_x264.mkv',
+    'Movie_2025_1080p_Line_Audio.mp4',
+    'Movie.2025.1080p.HDTSv2.x264.mkv',
+    'Movie.2025.1080p.TelesyncV2.x264.mkv',
+    'Movie.2025.1080p.HDCAMv2.x264.mkv',
+    'Movie.2025.1080p.HDTELESYNC.x264.mkv',
+    'Movie.2025.1080p.WEBCAM.x264.mkv',
+    'Movie.2025.1080p.Web-Cam.x264.mkv',
+    'Movie.2025.1080p.R5.x264.mkv',
+    'Movie_2025_1080p_R5_LINE.mkv',
+  ]) {
+    assert.equal(isCamRip(name, 'Movie'), true, `should catch CAM: ${name}`);
+  }
+
+  // Must NOT false-positive on standalone v2, MPEG-TS with underscores, or real titles named Webcam/Cam
+  for (const [name, title] of [
+    ['Movie.2025.1080p.v2.WEB-DL.x264.mkv', 'Movie'],
+    ['Movie_2025_1080p_MPEG_TS.mkv', 'Movie'],
+    ['Movie_2025_1080p_H264_TS_MP4', 'Movie'],
+    ['Webcam.2024.1080p.WEB-DL.x264.mkv', 'Webcam'],
+    ['Webcam (2024) 1080p BluRay.mkv', 'Webcam'],
+  ]) {
+    assert.equal(isCamRip(name, title), false, `false positive on: ${name}`);
+  }
 });

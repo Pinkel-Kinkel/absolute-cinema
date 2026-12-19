@@ -2,7 +2,7 @@ import type { StreamInfo } from '../types';
 import { hasProperSource, isCamRip, isExtra, isForeignHardSub, isHardCodedSub } from './streams.ts';
 
 export type QualityGateReason = 'cam' | 'extra' | 'hardsub';
-type Source = Pick<StreamInfo, 'name' | 'title' | 'filename'> & Partial<Pick<StreamInfo, 'sizeBytes' | 'infoHash' | 'fileIdx'>>;
+type Source = Pick<StreamInfo, 'name' | 'title' | 'filename'> & Partial<Pick<StreamInfo, 'sizeBytes' | 'infoHash' | 'fileIdx' | 'qualityLabel'>>;
 /** A full-file probe much shorter than the film is a clip; debrid placeholders are handled separately. */
 export function isProbedClip(duration?: number, expectedRuntimeSec?: number): boolean {
   return !!duration && Number.isFinite(duration) && duration > 0
@@ -13,7 +13,7 @@ function ownReason(s: Source, title: string): QualityGateReason | null {
   const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
   if (isExtra(text, title)) return 'extra';
   if (isForeignHardSub(text) || isHardCodedSub(text)) return 'hardsub';
-  if (isCamRip(text, title) || (!title && (s as { qualityLabel?: string }).qualityLabel === 'CAM')) return 'cam';
+  if (isCamRip(text, title) || (s.qualityLabel === 'CAM' && !(title && isCamRip(title)))) return 'cam';
   return null;
 }
 
@@ -59,7 +59,7 @@ export function tooEarlyForDigital(releaseDate?: string, now = new Date(), digit
 export function qualityGateDecision<T extends Source>(sources: T[], title = '', siblings: Source[] = sources, releaseDate?: string, digitalDate?: string) {
   if (sources.length && tooEarlyForDigital(releaseDate, new Date(), digitalDate)) {
     // every copy is suspect this early: the gate shows 'still looking for a real copy'
-    return { blocked: true, selected: sources[0], reason: (qualityGateReason(sources[0], title, siblings) || 'cam') as QualityGateReason, early: true };
+    return { blocked: true, selected: sources[0], reason: (qualityGateReason(sources[0], title, siblings) || 'cam') as QualityGateReason, early: true, ok: (_s: Source) => false };
   }
   // still in its cinema run: a copy whose name does not say where it came from (WEB-DL, Blu-ray, a streaming
   // service) is almost always a recording with the tags dropped ('Ebenezer.2026 mp4 1080p', 'Clean-NoADS')
@@ -75,7 +75,9 @@ export function qualityGateDecision<T extends Source>(sources: T[], title = '', 
   const proper = sources.find((s) => !qualityGateReason(s, title, siblings) && named(s));
   const selected = proper || sources[0];
   const reason = selected ? qualityGateReason(selected, title, siblings) || (proper ? null : 'cam') : null;
-  return { blocked: !!selected && !proper, selected, reason };
+  // ok: may this copy play without asking? (the player checks every copy it switches to, failover included)
+  const ok = (s: Source) => !qualityGateReason(s, title, siblings) && named(s);
+  return { blocked: !!selected && !proper, selected, reason, ok };
 }
 
 /** Days after the cinema release during which an untagged copy is taken for a recording. */
