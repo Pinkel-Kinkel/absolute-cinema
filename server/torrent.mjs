@@ -13,6 +13,21 @@ const FILMS = JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'data', 'freeFil
 const LIBRARY = new Map(FILMS.map((f) => [f.ia, f]));
 const STORE = path.join(os.tmpdir(), 'ac-torrents');
 const IDLE_MS = 10 * 60 * 1000;
+
+// Files of a torrent are removed when it goes idle, but only while the server runs: closing the app mid-film
+// left whole seasons behind in the temp folder (gigabytes on a small system drive). On start, anything there
+// untouched for two hours is a leftover (another running copy of the server keeps its files fresh).
+function sweepLeftovers(maxAgeMs = 2 * 60 * 60 * 1000) {
+  let names = [];
+  try { names = fs.readdirSync(STORE); } catch { return; }
+  for (const name of names) {
+    const p = path.join(STORE, name);
+    try {
+      if (Date.now() - fs.statSync(p).mtimeMs > maxAgeMs) fs.rmSync(p, { recursive: true, force: true, maxRetries: 2 });
+    } catch (e) { console.error('torrent sweep:', e && e.message); }
+  }
+}
+sweepLeftovers();
 const VIDEO = /\.(mp4|m4v|webm|mkv|mov|avi|ts|m2ts)$/i;
 const MIME = { mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska', mov: 'video/quicktime', avi: 'video/x-msvideo', ts: 'video/mp2t', m2ts: 'video/mp2t' };
 
