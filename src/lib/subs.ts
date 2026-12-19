@@ -398,11 +398,16 @@ export function isAltAudioChecked(
   return option.lang === activeAudioLang;
 }
 
-/** Keep ONLY the title's original language + English + Hebrew, hiding commentary and all other languages. Unnamed tracks never beat explicit tracks. */
+/**
+ * Anime: the original language + English + Hebrew dubs. Anything else (films, live-action series): only the original
+ * language (a 'Hebrew' track in a release of a Western film is often mislabelled, another dub), plus the track playing
+ * now when it is another one, so there is always a way back. Commentary hidden. Unnamed tracks never beat explicit tracks.
+ */
 export function filterAudioMenu<T extends { i: number; lang?: string; label: string; default?: boolean; commentary?: boolean }>(
   tracks: T[],
   activeIndex: number,
   origLang?: string,
+  anime = true,
 ): T[] {
   const normOrig = normLang(origLang);
   const nonComm = tracks.filter((a) => !isCommentaryAudio(a));
@@ -410,8 +415,13 @@ export function filterAudioMenu<T extends { i: number; lang?: string; label: str
     const def = nonComm.find((a) => a.default && normLang(a.lang, a.label)) || nonComm.find((a) => normLang(a.lang, a.label));
     return def ? normLang(def.lang, def.label) : undefined;
   })();
-  const allowed = new Set<string>(['en', 'he']);
+  const allowed = new Set<string>(anime ? ['en', 'he'] : effectiveOrig ? [] : ['en']);
   if (effectiveOrig) allowed.add(effectiveOrig);
+  if (!anime) {
+    const act = nonComm.find((a) => a.i === activeIndex);
+    const actKey = act ? normLang(act.lang, act.label) : undefined;
+    if (actKey) allowed.add(actKey);
+  }
 
   const groups = new Map<string, T>();
   const unnamed: T[] = [];
@@ -427,7 +437,7 @@ export function filterAudioMenu<T extends { i: number; lang?: string; label: str
     if (beat) groups.set(explicitKey, a);
   }
 
-  const order = [...new Set([...(effectiveOrig ? [effectiveOrig] : []), 'en', 'he'])];
+  const order = [...new Set([...(effectiveOrig ? [effectiveOrig] : []), 'en', 'he', ...allowed])];
   const out: T[] = [];
   for (const key of order) {
     const item = groups.get(key);
@@ -448,7 +458,7 @@ export function filterAudioMenu<T extends { i: number; lang?: string; label: str
   }
 
   // Fewer than 2 tagged languages: include unnamed tracks (e.g. an untagged second voice track).
-  if (out.length < 2) {
+  if (out.length < 2 && anime) {
     for (const a of unnamed) {
       if (out.length >= 3) break;
       out.push(a);

@@ -101,11 +101,14 @@ test('pickAltAudioStreams offers distinct audio-language copies and prefers brow
   );
 });
 
-test('pickAltAudioStreams supports non-anime multi-language copies (e.g. Korean + English, English + Hebrew)', () => {
+test('pickAltAudioStreams outside anime: original language only, and a way back from a dub', () => {
   const ko = parseStream({ name: 'T\n1080p', title: 'Show.S01E01.1080p.WEB-DL.KOR.x264', url: 'https://x/ko.mp4' }, 'T', 'ko', false);
   const en = parseStream({ name: 'T\n1080p', title: 'Show.S01E01.1080p.WEB-DL.English.Dub.x264', url: 'https://x/en.mp4' }, 'T', 'ko', false);
+  // playing the original: no dub copies offered
+  assert.deepEqual(pickAltAudioStreams([ko, en], ko, { anime: false, origLang: 'ko', hasFfmpeg: false }), []);
+  // stuck on a dub: the original is offered to go back
   assert.deepEqual(
-    pickAltAudioStreams([ko, en], ko, { anime: false, origLang: 'ko', hasFfmpeg: false }).map((o) => [o.lang, o.stream.url]),
+    pickAltAudioStreams([ko, en], en, { anime: false, origLang: 'ko', hasFfmpeg: false }).map((o) => [o.lang, o.stream.url]),
     [['ko', 'https://x/ko.mp4'], ['en', 'https://x/en.mp4']],
   );
 
@@ -113,7 +116,7 @@ test('pickAltAudioStreams supports non-anime multi-language copies (e.g. Korean 
   const heDub = parseStream({ name: 'T\n1080p', title: 'Movie.2024.1080p.Hebrew.Dub.x264', url: 'https://x/m-he.mp4' }, 'T', 'en', false);
   assert.deepEqual(
     pickAltAudioStreams([enOrig, heDub], enOrig, { anime: false, origLang: 'en', hasFfmpeg: false }).map((o) => [o.lang, o.stream.url]),
-    [['en', 'https://x/m-en.mp4'], ['he', 'https://x/m-he.mp4']],
+    [],
   );
 });
 
@@ -335,4 +338,16 @@ test('mergeNativeAudioTracks does not swap probeIndex or duplicate lang when reo
       { i: 1, probeIndex: 1, nativeIndex: 0, lang: undefined },
     ],
   );
+});
+
+test('audio menu outside anime: only the original language (plus the track playing now, so there is a way back)', async () => {
+  const { filterAudioMenu } = await import('../src/lib/subs.ts');
+  const tracks = [
+    { i: 0, lang: 'eng', label: 'English', default: true },
+    { i: 1, lang: 'heb', label: 'Hebrew' },
+    { i: 2, lang: 'tur', label: 'Turkish' },
+  ];
+  assert.deepEqual(filterAudioMenu(tracks, 0, 'en', false).map((a) => a.i), [0]);
+  assert.deepEqual(filterAudioMenu(tracks, 1, 'en', false).map((a) => a.i), [0, 1]);
+  assert.deepEqual(filterAudioMenu(tracks, 0, 'en', true).map((a) => a.i), [0, 1]);
 });

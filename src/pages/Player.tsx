@@ -673,8 +673,13 @@ export function computeChapterTicks(
 ): Array<{ time: number; ratio: number; title: string }> {
   const list = normalizeChapters(chapters, duration);
   if (list.length < 2) return [];
+  // a film cut into 'Chapter 1', 'Chapter 2'… every few minutes says nothing: only named chapters get a mark,
+  // and never a crowd of them
+  const GENERIC_CHAPTER = /^(?:(?:chapter|chapitre|cap[ií]tulo|kapitel|capitolo|hoofdstuk|rozdzia[lł]|ch\.?|פרק|глава|scene|part)\s*)?[#.\-\s]*\d{1,3}$|^\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?$/i;
+  const named = list.filter((c) => c.title && !GENERIC_CHAPTER.test(c.title.trim()));
+  if (named.length < 1 || named.length > 12) return [];
   const out: Array<{ time: number; ratio: number; title: string }> = [];
-  for (const c of list) {
+  for (const c of named) {
     if (c.start <= 1 || c.start >= duration - 1) continue;
     const ratio = c.start / duration;
     if (ratio > 0 && ratio < 1) out.push({ time: c.start, ratio, title: c.title });
@@ -1358,7 +1363,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [audioTracks, setAudioTracks] = useState<AudioTrackItem[]>([]);
   const [audioTrack, setAudioTrack] = useState(0);
   const origLang = useMemo(() => titleOriginalLang(meta), [meta]);
-  const audioMenu = useMemo(() => filterAudioMenu(audioTracks, audioTrack, origLang), [audioTracks, audioTrack, origLang]);
+  const animeTitle = !!meta?.anime || (origLang === 'ja' && (meta?.genres || []).some((g) => /anim/i.test(g)));
+  const audioMenu = useMemo(() => filterAudioMenu(audioTracks, audioTrack, origLang, animeTitle), [audioTracks, audioTrack, origLang, animeTitle]);
   const probeTracksRef = useRef<AudioTrackItem[]>([]);
   const probeContainerRef = useRef<AudioContainerHint | undefined>(undefined);
   const probeDoneRef = useRef(false);
@@ -1882,7 +1888,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       setFfmpegOk(hasFfmpeg);
       setNoAddons(!r.streamAddons);
       setTorrentOnly(r.streams.filter((s) => !s.url).length);
-      const ranked = preferGood(demoteBad(rankStreams(r.streams.filter((s) => s.url), rankOpts(hasFfmpeg)), badStreams(id)), id);
+      const ranked = preferGood(demoteBad(rankStreams(r.streams.filter((s) => s.url), rankOpts(hasFfmpeg)), badStreams(id)), id, anime);
       gateSiblings.current = r.streams;
       const gate = qualityGateDecision(ranked, meta.name, r.streams, type === 'movie' ? meta.releaseDate : undefined, type === 'movie' ? meta.digitalDate : undefined);
       gateOk.current = gate.ok;
@@ -3889,7 +3895,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (s.url === current?.url && !fatal) { setMenu(null); return; }
     capturePlayedRanges();
     if (s.quality) targetQuality.current = s.quality;
-    if (streams) setStreams(preferGood(demoteBad(rankStreams(streams, rankOpts(ffmpegOkRef.current)), badStreams(id)), id));
+    if (streams) setStreams(preferGood(demoteBad(rankStreams(streams, rankOpts(ffmpegOkRef.current)), badStreams(id)), id, anime));
     manualUrlRef.current = s.url;
     const pos = getRealTime();
     if (pos > 0 || !startAt.current) startAt.current = pos;
@@ -4645,7 +4651,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           checkFrameDrops(e.currentTarget);
           if (current?.url && goodMarkedRef.current !== current.url && e.currentTarget.currentTime - (startAt.current || 0) > 60) {
             goodMarkedRef.current = current.url;
-            markGood(id, current);
+            if (anime || current.audio !== 'dub') markGood(id, current);
           }
           if (startOverOpen && Date.now() - startOverOpenedAtRef.current > 1000 && getRealTime() < 10) {
             clearTimeout(startOverTimerRef.current);

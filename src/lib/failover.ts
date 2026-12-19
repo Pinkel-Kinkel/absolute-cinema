@@ -319,11 +319,12 @@ export function markGood(titleId: string, s: Pick<StreamInfo, 'infoHash' | 'file
     localStorage.setItem(GOOD_KEY, JSON.stringify(all));
   } catch { /* storage unavailable */ }
 }
-export function preferGood<T extends Pick<StreamInfo, 'infoHash' | 'filename' | 'sizeBytes' | 'url' | 'title'>>(list: T[], titleId: string): T[] {
+/** The copy that played well last time goes first; outside anime never a dubbed copy (a dub picked once by mistake must not stick). */
+export function preferGood<T extends Pick<StreamInfo, 'infoHash' | 'filename' | 'sizeBytes' | 'url' | 'title'> & { audio?: StreamInfo['audio'] }>(list: T[], titleId: string, keepDub = true): T[] {
   let key = '';
   try { key = (JSON.parse(localStorage.getItem(GOOD_KEY) || '{}') || {})[titleId]?.key || ''; } catch { /* none */ }
   if (!key) return list;
-  const hit = list.find((s) => streamKey(s) === key);
+  const hit = list.find((s) => streamKey(s) === key && (keepDub || s.audio !== 'dub'));
   return hit ? [hit, ...list.filter((s) => s !== hit)] : list;
 }
 

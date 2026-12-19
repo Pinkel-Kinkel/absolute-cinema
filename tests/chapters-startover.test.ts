@@ -295,3 +295,12 @@ test('i18n, Player/Detail wiring, and TV remote navigation for Start over & chap
   assert.equal(pickHorizontalCandidate({ dir: 'right', docDir: 'ltr', curRect: candsLtr[1].r, inRail: false, candidates: candsLtr, railCandidates: railLtr, viewportHeight: 900 }), 'trailer');
   assert.equal(pickHorizontalCandidate({ dir: 'left', docDir: 'ltr', curRect: candsLtr[1].r, inRail: false, candidates: candsLtr, railCandidates: railLtr, viewportHeight: 900 }), 'resume');
 });
+
+test('chapter ticks: numbered scene chapters (Chapter 1, 2…) get no marks; named ones do', () => {
+  const numbered = Array.from({ length: 16 }, (_, i) => ({ start: i * 400, end: (i + 1) * 400, title: `Chapter ${String(i + 1).padStart(2, '0')}` }));
+  assert.deepEqual(playerFns.computeChapterTicks(numbered, 6400), []);
+  const stamps = Array.from({ length: 6 }, (_, i) => ({ start: i * 600, end: (i + 1) * 600, title: `00:${String(i * 10).padStart(2, '0')}:00.000` }));
+  assert.deepEqual(playerFns.computeChapterTicks(stamps, 3600), []);
+  const mixed = [{ start: 0, end: 90, title: 'Chapter 1' }, { start: 90, end: 1300, title: 'Opening Credits' }, { start: 1300, end: 1420, title: 'Chapter 3' }];
+  assert.deepEqual(playerFns.computeChapterTicks(mixed, 1420).map((x) => x.title), ['Opening Credits']);
+});

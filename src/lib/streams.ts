@@ -661,7 +661,11 @@ export function pickAltAudioStreams(
     return !failed.has(s.url) && !isDebridPlaceholderUrl(s.url) && !isWrongStream(s, opts.title);
   });
 
-  const targetLangs = [...new Set([orig, 'en', 'he'])];
+  // anime: Japanese + English and Hebrew dubs. Anything else: only the original language, plus the language of the copy
+  // playing now when it is a dub, so there is always a way back to the original
+  const targetLangs = opts.anime
+    ? [...new Set([orig, 'en', 'he'])]
+    : [...new Set([orig, ...(current.audio === 'original' ? [] : current.audioLangs.slice(0, 1))])];
   // a dual-audio file whose tracks the player can't switch plays one of them (usually the original); a copy
   // that has only that language is the sure way to get it, so it is preferred over the dual file itself
   const curDual = current.audio === 'dual';
