@@ -118,17 +118,19 @@ export function inCinemaRun(releaseDate?: string, now = new Date(), digitalDate?
 export interface QualityGateCache { blocked: boolean; reason: QualityGateReason | null; checkedAt: number }
 const PREFIX = 'ac-quality-gate:';
 const TTL = 24 * 60 * 60 * 1000;
+/** Raised whenever the gate's rules change: answers saved under older rules are worked out again. */
+const GATE_VERSION = 2;
 /** Minimum interval between automatic Detail page background stream probes for the same title. */
 export const QUALITY_GATE_PROBE_TTL = 6 * 60 * 60 * 1000;
 export function cacheQualityGate(type: string, videoId: string, decision: Pick<QualityGateCache, 'blocked' | 'reason'> & { early?: boolean }) {
   // a block that comes only from the release date is worked out again each time: once a digital copy is out it must lift
   if (decision.early) return;
-  try { localStorage.setItem(PREFIX + type + ':' + videoId, JSON.stringify({ blocked: decision.blocked, reason: decision.reason, checkedAt: Date.now() })); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(PREFIX + type + ':' + videoId, JSON.stringify({ blocked: decision.blocked, reason: decision.reason, checkedAt: Date.now(), v: GATE_VERSION })); } catch { /* storage unavailable */ }
 }
 export function readQualityGate(type: string, videoId: string): QualityGateCache | null {
   try {
     const value = JSON.parse(localStorage.getItem(PREFIX + type + ':' + videoId) || 'null');
-    if (!value || typeof value.blocked !== 'boolean' || !Number.isFinite(value.checkedAt)
+    if (!value || value.v !== GATE_VERSION || typeof value.blocked !== 'boolean' || !Number.isFinite(value.checkedAt)
       || Date.now() - value.checkedAt > TTL || value.checkedAt > Date.now()
       || ![null, 'cam', 'extra', 'hardsub'].includes(value.reason)) return null;
     return value;
