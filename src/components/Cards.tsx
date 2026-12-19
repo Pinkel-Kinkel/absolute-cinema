@@ -249,7 +249,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
           ) : null}
           {noStream ? <span className="card-nostream">{t(noStream)}</span> : null}
           {progress > 0.02 ? <div className="card-progress"><span style={{ width: `${progress * 100}%` }} /></div> : null}
-          {(h?.finished && item.type === 'movie') || (h?.allWatched && item.type !== 'movie') ? <span className="card-check"><IconCheck /></span> : null}
+          {(h?.finished && item.type === 'movie' && !noStream && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid)))) || (h?.allWatched && item.type !== 'movie') ? <span className="card-check"><IconCheck /></span> : null}
         </div>
         <div className="card-label" dir="auto">{shownName}</div>
         {item.year ? <div className="card-year">{item.year}</div> : null}
