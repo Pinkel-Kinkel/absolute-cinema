@@ -4,10 +4,12 @@
 import { addonBase, loadManifest, resourcesOf, supports, type Manifest } from '../../api/addons';
 import { cinemetaCatalog, isAnimeLike, unescapeHtml } from '../../api/cinemeta';
 import { getJson, withTimeout } from '../../api/http';
-import { hebrewNames, knownItems, localizeSaved, searchTitles } from '../../api/meta';
-import { fromTmdb, genreToTmdb, img as tmdbImg, proxyTmdbImg } from '../../api/tmdb';
+import { hebrewNames, localizeSaved, searchTitles } from '../../api/meta';
+import { fetchForYouRecommendations } from '../../api/forYou';
+import { fromTmdb, genreToTmdb, img as tmdbImg, peekDigitalOut, peekImdbTmdbMap, proxyTmdbImg } from '../../api/tmdb';
 import { tFor } from '../../i18n';
-import { affinity, buildProfile, recommend, topGenres, wellKnownEnough, withRecommendationVotes } from '../../lib/recommend';
+import { buildProfile, isRecommendationCatalog, recommend, shouldPrependNewBigFilms, wellKnownEnough, withRecommendationVotes } from '../../lib/recommend';
+export { isRecommendationCatalog, shouldPrependNewBigFilms };
 import { imdbVotes } from '../../api/ratings';
 import { addToSearchIndex, getState } from '../../store';
 import type { Item, Kind, Lang } from '../../types';
@@ -737,13 +739,6 @@ function matchesGenre(it: Item, genre: string): boolean {
   });
 }
 
-function matchesType(it: Item, type: DiscoverType): boolean {
-  if (type === 'collections') return false;
-  if (type === 'anime') return !!it.anime;
-  if (type === 'movie') return it.type === 'movie' && !it.anime;
-  return it.type === 'series' && !it.anime;
-}
-
 function dedupeById<T extends Item>(items: T[]): T[] {
   const seen = new Set<string>();
   return items.filter((it) => {
@@ -906,64 +901,7 @@ async function fetchForYouPage(
   cursor: number,
 ): Promise<DiscoverPageResult> {
   if (type === 'collections') return { items: [], hasMore: false, nextCursor: cursor };
-  const state = getState();
-  const profile = buildProfile(state);
-  const page = cursor;
-  const tasks: Promise<DiscoverPageResult>[] = [];
-
-  if (genre) {
-    tasks.push(fetchStandardPage(type, 'popular', genre, year, page));
-    tasks.push(fetchStandardPage(type, 'top', genre, year, page));
-  } else {
-    const favGenres = profile.signals >= 2
-      ? topGenres(profile, 3).filter((g) => genresForType(type).includes(g)).slice(0, 2)
-      : [];
-    for (const g of favGenres) tasks.push(fetchStandardPage(type, 'popular', g, year, page));
-    tasks.push(fetchStandardPage(type, 'popular', '', year, page));
-    tasks.push(fetchStandardPage(type, 'top', '', year, page));
-  }
-
-  const settled = await Promise.all(tasks.map((p) => p.catch(() => ({ items: [] as DiscoverItem[], hasMore: false, nextCursor: page + 1 }))));
-  let pool: Item[] = settled.flatMap((r) => r.items);
-
-  if (cursor === 0) {
-    const known = knownItems().filter((it) =>
-      it.poster && matchesType(it, type) && matchesGenre(it, genre) && (!year || it.year === year),
-    );
-    pool = [...pool, ...known];
-  }
-
-  pool = dedupeById(pool);
-  // real IMDb vote counts, so a 9.7 from 2K fan votes is not a "top pick"
-  const votes = await imdbVotes(pool.map((it) => it.imdbId || it.id).filter((id) => /^tt\d+$/.test(id))).catch(() => new Map<string, number>());
-  pool = withRecommendationVotes(pool, votes).filter(wellKnownEnough);
-  let ranked: Item[];
-  if (profile.signals >= 2) {
-    ranked = recommend(profile, pool, 48);
-    if (ranked.length < 12 && pool.length > ranked.length) {
-      const picked = new Set(ranked.map((x) => x.id));
-      const rest = pool
-        .filter((it) => !picked.has(it.id) && !profile.disliked.has(it.imdbId || it.id))
-        .sort((a, b) => affinity(profile, b) - affinity(profile, a));
-      ranked = [...ranked, ...rest].slice(0, 48);
-    }
-  } else {
-    ranked = [...pool].sort((a, b) => {
-      const sa = (a.imdbRating || a.tmdbRating || 6.2) * 2 + Math.log10((a.popularity || 10) + 1);
-      const sb = (b.imdbRating || b.tmdbRating || 6.2) * 2 + Math.log10((b.popularity || 10) + 1);
-      return sb - sa;
-    });
-  }
-
-  const hasMore = settled.some((r) => r.hasMore) && (state.settings.tmdbKey ? cursor < 12 : cursor < 400);
-  const nextCursor = state.settings.tmdbKey ? cursor + 1 : Math.max(...settled.map((r) => r.nextCursor), cursor + 50);
-  return { items: ranked, hasMore, nextCursor };
-}
-
-/** Add-on catalogs that recommend (Watchly "Top Picks for You", "Recommended", "Because you…") follow the
- *  app's rule; plain add-on catalogs (new releases, a language the user chose) are left as they are. */
-export function isRecommendationCatalog(catalog: Pick<DiscoverCatalog, 'id' | 'label'>): boolean {
-  return /pick|for ?you|recommend|because|similar|watchly|\brec\b/i.test(`${catalog.label} ${catalog.id}`);
+  return fetchForYouRecommendations({ type, genre, year, cursor, limit: 48 });
 }
 
 async function wellKnownOnly<T extends Item>(items: T[]): Promise<T[]> {
@@ -1002,7 +940,7 @@ export async function fetchDiscoverPage(opts: {
 }): Promise<DiscoverPageResult> {
   const { type, catalog, genre, year, cursor } = opts;
   const page = await fetchDiscoverPageRaw(opts);
-  if (type !== 'movie' || cursor !== 0 || year || !/popular|trending|\btop\b/i.test(`${catalog.label} ${catalog.id} ${catalog.builtinKind || ''}`) || /rated/i.test(catalog.label)) return page;
+  if (!shouldPrependNewBigFilms(type, catalog, year, cursor)) return page;
   const fresh = await newBigFilms(genre).catch(() => [] as Item[]);
   const keyOf = (it: Item) => `${(it.name || '').toLowerCase().replace(/[^a-z0-9\u0590-\u05ff]+/g, '')}|${it.year || ''}`;
   const have = new Set(page.items.flatMap((it) => [it.id, it.imdbId, keyOf(it)].filter(Boolean)));
@@ -1015,10 +953,12 @@ async function fetchDiscoverPageRaw(opts: Parameters<typeof fetchDiscoverPage>[0
   if (catalog.source === 'addon') {
     const res = await fetchAddonCatalogPage(catalog, genre, year, cursor);
     if (!isRecommendationCatalog(catalog)) return res;
-    // an add-on's own picks come ordered by rating; they are ordered by your taste here, like the app's own list
+    // an add-on's own picks come ordered by rating; filter seen/unwatchable/niche and order by taste here
     const known = await wellKnownOnly(res.items);
-    const profile = buildProfile(getState());
-    const items = profile.signals >= 2 && profile.sigs.length ? recommend(profile, known, known.length) as typeof known : known;
+    const profile = buildProfile(getState(), peekImdbTmdbMap());
+    const items = recommend(profile, known, known.length, {
+      isDigitalOut: (it) => Boolean(it.tmdbId && peekDigitalOut(it.tmdbId)),
+    }) as typeof known;
     return { ...res, items };
   }
   const kind = catalog.builtinKind || 'popular';

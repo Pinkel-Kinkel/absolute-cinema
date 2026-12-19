@@ -1,9 +1,25 @@
 // Learns taste from what you watched, finished, liked, disliked and saved,
 // then scores titles by genre, director, cast, decade and anime-ness.
 import type { AppState, Item } from '../types';
+import { isNicheLocal } from './nicheLocal.ts';
+import { tooEarlyForDigital } from './qualityGate.ts';
+import { savedKeys } from './savedDedupe.ts';
 
 type Sig = { f: Map<string, number>; sq: Record<string, number>; v: number };
-type Profile = { sigs: Sig[]; w: Map<string, number>; signals: number; total: number; norm: number; tasteNorm: number; seen: Set<string>; disliked: Set<string>; languages: Map<string, number>; languageTotal: number };
+export type Profile = { sigs: Sig[]; w: Map<string, number>; signals: number; total: number; norm: number; tasteNorm: number; seen: Set<string>; disliked: Set<string>; languages: Map<string, number>; languageTotal: number };
+export interface CoOccurrence { score: number; hits: number }
+export interface SeedEntry { item: Item; strength: number; rating: number; updatedAt: number }
+export interface SeedCandidateList {
+  seedKey: string;
+  strength: number;
+  items: Item[];
+  weightScale?: number;
+}
+export interface RecommendOptions {
+  co?: ReadonlyMap<string, CoOccurrence>;
+  now?: Date;
+  isDigitalOut?: (it: Item) => boolean;
+}
 
 function genreKey(g: string) {
   const key = g.trim().toLowerCase().replace(/[ -]/g, '');
@@ -27,36 +43,143 @@ function features(it: Item): [string, number][] {
 function keyOf(it: Item) { return it.imdbId || it.id; }
 function languageOf(it: Item) { return it.originalLanguage?.trim().toLowerCase().split(/[-_]/)[0]; }
 
-export function buildProfile(s: AppState): Profile {
+function normTitle(s?: string) {
+  return (s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\u0590-\u05ff]+/g, '');
+}
+
+/** Every identity key for a title: own id, IMDb id, TMDB id, and (when a 4-digit year is known) normalized title+year. */
+export function itemKeys(it: Pick<Item, 'id' | 'type' | 'imdbId' | 'tmdbId' | 'name' | 'originalName' | 'searchName' | 'year'>): string[] {
+  const keys = new Set<string>(savedKeys(it));
+  const m = /^tmdb:(?:(movie|series|tv):)?(\d+)$/i.exec(it.id);
+  if (m) keys.add(`tmdb:${it.type}:${Number(m[2])}`);
+  const yr = it.year && /^\d{4}/.test(it.year) ? it.year.slice(0, 4) : '';
+  if (yr) {
+    for (const n of [it.name, it.originalName, it.searchName]) {
+      const nt = normTitle(n);
+      if (nt.length >= 2) keys.add(`ty:${it.type}:${nt}:${yr}`);
+    }
+  }
+  return [...keys];
+}
+
+export function isSeen(p: Pick<Profile, 'seen'>, it: Item): boolean {
+  return itemKeys(it).some((k) => p.seen.has(k));
+}
+
+export function isDisliked(p: Pick<Profile, 'disliked'>, it: Item): boolean {
+  return itemKeys(it).some((k) => p.disliked.has(k));
+}
+
+/** True for titles that cannot be watched yet: unreleased dates/years, or movies still in their cinema window. */
+export function isUnwatchable(
+  it: Pick<Item, 'type' | 'released' | 'year'> & { digitalDate?: string },
+  now = new Date(),
+  digitalOut = false,
+): boolean {
+  if (it.released && /^\d{4}-\d{2}-\d{2}/.test(it.released)) {
+    if (it.type === 'movie') return !digitalOut && tooEarlyForDigital(it.released, now, it.digitalDate);
+    const d = Date.parse(it.released.slice(0, 10) + 'T00:00:00Z');
+    if (Number.isFinite(d) && d > now.getTime()) return true;
+  }
+  if (it.year && /^\d{4}/.test(it.year) && Number(it.year.slice(0, 4)) > now.getFullYear()) return true;
+  return false;
+}
+
+/** Niche local titles (non-en/he/anime with few ratings) stay out of recommendations. */
+export function isNicheLocalItem(it: Pick<Item, 'type' | 'name' | 'originalLanguage' | 'votes' | 'anime' | 'genres'>): boolean {
+  return isNicheLocal({
+    original_language: it.originalLanguage,
+    vote_count: it.votes,
+    genre_ids: it.anime || (it.genres || []).includes('Animation') ? [16] : [],
+    name: it.type === 'series' ? it.name : undefined,
+  });
+}
+
+function mergeItem(a: Item, b?: Item): Item {
+  if (!b) return a;
+  return {
+    ...b,
+    ...a,
+    imdbId: a.imdbId || b.imdbId,
+    tmdbId: a.tmdbId ?? b.tmdbId,
+    originalName: a.originalName || b.originalName,
+    searchName: a.searchName || b.searchName,
+    originalLanguage: a.originalLanguage || b.originalLanguage,
+    year: a.year || b.year,
+    released: a.released || b.released,
+    genres: a.genres?.length ? a.genres : b.genres,
+    cast: a.cast?.length ? a.cast : b.cast,
+    director: a.director?.length ? a.director : b.director,
+    anime: a.anime ?? b.anime,
+    poster: a.poster || b.poster,
+    background: a.background || b.background,
+    imdbRating: a.imdbRating ?? b.imdbRating,
+    tmdbRating: a.tmdbRating ?? b.tmdbRating,
+    votes: a.votes ?? b.votes,
+    votesSource: a.votesSource ?? b.votesSource,
+  };
+}
+
+function addAllKeys(set: Set<string>, it: Item, imdbToTmdb?: ReadonlyMap<string, string>) {
+  for (const k of itemKeys(it)) set.add(k);
+  if (imdbToTmdb) {
+    const imdb = it.imdbId || (/^tt\d+$/.test(it.id) ? it.id : undefined);
+    const mapped = imdb ? imdbToTmdb.get(imdb) : undefined;
+    if (mapped) set.add(mapped);
+  }
+}
+
+export function buildProfile(s: AppState, imdbToTmdb?: ReadonlyMap<string, string>): Profile {
+  const items = s.items || {};
+  const history = s.history || {};
+  const ratings = s.ratings || {};
+  const myList = s.myList || [];
+
+  // Map every known identity key to a single canonical bucket so tt + tmdb copies of one title don't double-count.
+  const alias = new Map<string, string>();
   const sig = new Map<string, { it: Item; v: number }>();
+  const resolveCanonical = (it: Item) => {
+    const keys = itemKeys(it);
+    let canon: string | undefined;
+    for (const k of keys) { const hit = alias.get(k); if (hit) { canon = hit; break; } }
+    if (!canon) canon = keyOf(it);
+    for (const k of keys) alias.set(k, canon);
+    return canon;
+  };
   const add = (it: Item | undefined, v: number) => {
     if (!it) return;
-    const k = keyOf(it);
+    const k = resolveCanonical(it);
     const cur = sig.get(k);
-    sig.set(k, { it: cur?.it || it, v: (cur?.v || 0) + v });
+    sig.set(k, { it: cur ? mergeItem(cur.it, it) : it, v: (cur?.v || 0) + v });
   };
   const seen = new Set<string>();
   const disliked = new Set<string>();
   const watched = new Map<string, Item>();
   const remember = (it: Item) => {
-    const saved = s.items[it.id];
-    watched.set(keyOf(it), { ...it, originalLanguage: it.originalLanguage || saved?.originalLanguage || watched.get(keyOf(it))?.originalLanguage });
+    const k = resolveCanonical(it);
+    watched.set(k, mergeItem(it, watched.get(k)));
   };
-  for (const h of Object.values(s.history)) {
-    remember(h.item);
-    seen.add(keyOf(h.item));
-    const finishedEps = Object.values(h.videos).filter((v) => v.finished).length;
-    if (h.item.type === 'movie') add(h.item, h.finished ? 2 : h.duration && h.position / h.duration > 0.3 ? 0.8 : 0.2);
-    else add(h.item, finishedEps >= 3 ? 2.5 : finishedEps >= 1 ? 1.2 : 0.4);
+  for (const h of Object.values(history)) {
+    const merged = mergeItem(h.item, items[h.item.id]);
+    remember(merged);
+    addAllKeys(seen, merged, imdbToTmdb);
+    const finishedEps = Object.values(h.videos || {}).filter((v) => v.finished).length;
+    if (merged.type === 'movie') add(merged, h.finished ? 2 : h.duration && h.position / h.duration > 0.3 ? 0.8 : 0.2);
+    else add(merged, finishedEps >= 3 ? 2.5 : finishedEps >= 1 ? 1.2 : 0.4);
   }
-  for (const it of s.myList) add(it, 1);
-  for (const [id, v] of Object.entries(s.ratings)) {
-    const it = s.items[id];
-    if (!it) continue;
+  for (const it of myList) add(mergeItem(it, items[it.id]), 1);
+  for (const [id, v] of Object.entries(ratings)) {
+    const it = items[id];
+    if (!it) {
+      seen.add(id);
+      if (v === -1) disliked.add(id);
+      continue;
+    }
     remember(it);
     add(it, v === 2 ? 5 : v === 1 ? 3 : -3);
-    if (v === -1) disliked.add(keyOf(it));
-    seen.add(keyOf(it));
+    if (v === -1) { disliked.add(id); addAllKeys(disliked, it, imdbToTmdb); }
+    seen.add(id);
+    addAllKeys(seen, it, imdbToTmdb);
   }
   const w = new Map<string, number>();
   // every title you reacted to, kept as its own feature vector: the match compares a title with the ones
@@ -136,7 +259,7 @@ const TASTE_K = 8;
 
 /** Netflix-style match percentage, or null when there is too little to go on. */
 export function matchPercent(p: Profile, it: Item) {
-  if (p.signals < 2 || !p.total || p.disliked.has(keyOf(it)) || !p.sigs.length) return null;
+  if (p.signals < 2 || !p.total || isDisliked(p, it) || !p.sigs.length) return null;
   // a title with no genres can't be judged at all: no percentage rather than an invented one
   if (!it.genres?.length) return null;
   const rating = (it.imdbRating || it.tmdbRating || 6.5) - 6.5;
@@ -206,22 +329,256 @@ export function withRecommendationVotes(items: Item[], votes: ReadonlyMap<string
   });
 }
 
-export function recommend(p: Profile, pool: Item[], limit = 24) {
-  const out = new Map<string, { it: Item; s: number }>();
-  for (const it of pool) {
-    const k = keyOf(it);
-    if (p.seen.has(k) || p.disliked.has(k) || out.has(k) || !recommendationEligible(it)) continue;
+/** Enduring all-time vote reach (normalized to TMDB scale, never current/seasonal popularity). */
+function voteReachBonus(it: Item): number {
+  if (!Number.isFinite(it.votes) || !it.votes || it.votes <= 0 || !it.votesSource) return 0;
+  const eff = it.votesSource === 'imdb' ? it.votes / 10 : it.votes;
+  return Math.max(-0.5, Math.min(1.5, Math.log10(Math.max(100, eff)) - 3.0));
+}
+
+function lookupCo(co: ReadonlyMap<string, CoOccurrence> | undefined, keys: string[]): CoOccurrence | undefined {
+  if (!co || !co.size) return undefined;
+  let score = 0;
+  let hits = 0;
+  const seen = new Set<CoOccurrence>();
+  for (const k of keys) {
+    const hit = co.get(k);
+    if (!hit || seen.has(hit)) continue;
+    seen.add(hit);
+    score += hit.score;
+    hits += hit.hits;
+  }
+  return score > 0 || hits > 0 ? { score, hits } : undefined;
+}
+
+export function recommend(p: Profile, pool: Item[], limit = 24, opts: RecommendOptions = {}) {
+  const now = opts.now ?? new Date();
+  // Deduplicate candidates across id, IMDb id, TMDB id and title+year, keeping the richest metadata.
+  const alias = new Map<string, string>();
+  const deduped = new Map<string, { it: Item; keys: string[] }>();
+  for (const raw of pool) {
+    const keys = itemKeys(raw);
+    let canon: string | undefined;
+    for (const k of keys) { const hit = alias.get(k); if (hit) { canon = hit; break; } }
+    if (!canon) {
+      canon = keyOf(raw);
+      deduped.set(canon, { it: raw, keys });
+    } else {
+      const cur = deduped.get(canon)!;
+      cur.it = mergeItem(cur.it, raw);
+      cur.keys = [...new Set([...cur.keys, ...keys])];
+    }
+    for (const k of keys) alias.set(k, canon);
+  }
+
+  const scored: { it: Item; s: number }[] = [];
+  for (const { it, keys } of deduped.values()) {
+    if (keys.some((k) => p.seen.has(k) || p.disliked.has(k))) continue;
+    if (isUnwatchable(it, now, opts.isDigitalOut?.(it) ?? false)) continue;
+    if (isNicheLocalItem(it)) continue;
+    if (!recommendationEligible(it)) continue;
+
     const rating = (it.imdbRating || it.tmdbRating || 6.3) - 6.3;
     const lang = languageOf(it);
     const unfamiliar = lang && p.languageTotal > 0 && (p.languages.get(lang) || 0) / p.languageTotal < 0.03;
+    const co = lookupCo(opts.co, keys);
+    // Co-occurrence across several user seeds counts strongly; a single seed gives a gentle preference over fallback lists.
+    const coBoost = co && co.score > 0
+      ? 0.45 + Math.log1p(co.score) * 0.4 + Math.max(0, co.hits - 1) * 1.4
+      : 0;
+    const vb = voteReachBonus(it);
     // Subtract a profile-scaled penalty: multiplying negative scores would promote them.
     const penalty = unfamiliar ? Math.max(1, p.norm) * 2 : 0;
     const s = p.sigs.length
-      ? onRichScale(tasteScore(p, it) * 10 + rating * 0.2, it) - (unfamiliar ? 3 : 0)
-      : affinity(p, it) + rating * (p.total / Math.max(1, p.signals)) * 0.12 - penalty;
-    out.set(k, { it, s });
+      ? coBoost + onRichScale(tasteScore(p, it) * 10 + rating * 0.2, it) * 0.8 + rating * 0.7 + vb * 1.5 - (unfamiliar ? 3 : 0)
+      : coBoost + affinity(p, it) + rating * (p.total ? (p.total / Math.max(1, p.signals)) * 0.12 : 1) + vb * 1.2 - penalty;
+    scored.push({ it, s });
   }
-  return [...out.values()].sort((a, b) => b.s - a.s).slice(0, limit).map((x) => x.it);
+  return scored.sort((a, b) => b.s - a.s).slice(0, limit).map((x) => x.it);
+}
+
+/**
+ * Picks the user's strongest and most recent positive titles as recommendation seeds
+ * (loved/liked ratings, finished movies, series with 3+ finished episodes), strongest and most recent first.
+ */
+export function selectSeeds(
+  s: AppState,
+  opts: {
+    type?: 'movie' | 'series' | 'anime' | 'all';
+    genre?: string;
+    limit?: number;
+    offset?: number;
+    now?: Date;
+    imdbToTmdb?: ReadonlyMap<string, string>;
+  } = {},
+): SeedEntry[] {
+  const { type = 'all', genre = '', limit = 12, offset = 0, now = new Date(), imdbToTmdb } = opts;
+  const items = s.items || {};
+  const history = s.history || {};
+  const ratings = s.ratings || {};
+  const myList = s.myList || [];
+
+  const disliked = new Set<string>();
+  for (const [id, v] of Object.entries(ratings)) {
+    if (v !== -1) continue;
+    disliked.add(id);
+    if (items[id]) addAllKeys(disliked, items[id], imdbToTmdb);
+  }
+
+  const rOrder = new Map<string, number>();
+  const rKeys = Object.keys(ratings);
+  rKeys.forEach((id, i) => rOrder.set(id, (i + 1) / Math.max(1, rKeys.length)));
+
+  const alias = new Map<string, string>();
+  type RawSeed = { item: Item; rating: number; finished: boolean; eps: number; partial: boolean; saved: boolean; updatedAt: number; rFrac: number };
+  const buckets = new Map<string, RawSeed>();
+
+  const matchesTargetType = (it: Item) => {
+    if (type === 'all') return true;
+    if (type === 'anime') return !!it.anime;
+    if (type === 'movie') return it.type === 'movie' && !it.anime;
+    return it.type === 'series' && !it.anime;
+  };
+
+  const touch = (raw: Item | undefined, fn: (cur: RawSeed) => void) => {
+    if (!raw) return;
+    const merged = mergeItem(raw, items[raw.id]);
+    const keys = itemKeys(merged);
+    if (imdbToTmdb) {
+      const imdb = merged.imdbId || (/^tt\d+$/.test(merged.id) ? merged.id : undefined);
+      const mapped = imdb ? imdbToTmdb.get(imdb) : undefined;
+      if (mapped) keys.push(mapped);
+    }
+    if (keys.some((k) => disliked.has(k))) return;
+    let canon: string | undefined;
+    for (const k of keys) { const hit = alias.get(k); if (hit) { canon = hit; break; } }
+    if (!canon) {
+      canon = keyOf(merged);
+      buckets.set(canon, { item: merged, rating: 0, finished: false, eps: 0, partial: false, saved: false, updatedAt: 0, rFrac: 0 });
+    } else {
+      buckets.get(canon)!.item = mergeItem(buckets.get(canon)!.item, merged);
+    }
+    for (const k of keys) alias.set(k, canon);
+    fn(buckets.get(canon)!);
+  };
+
+  for (const h of Object.values(history)) {
+    const eps = Object.values(h.videos || {}).filter((v) => v.finished).length;
+    const partial = h.item.type === 'movie' && !h.finished && Boolean(h.duration && h.position / h.duration > 0.3);
+    touch(h.item, (c) => {
+      c.finished = c.finished || (h.item.type === 'movie' ? !!h.finished : eps >= 3);
+      c.eps = Math.max(c.eps, eps);
+      c.partial = c.partial || partial;
+      c.updatedAt = Math.max(c.updatedAt, h.updatedAt || 0);
+    });
+  }
+  for (const [id, v] of Object.entries(ratings)) {
+    if (v <= 0) continue;
+    touch(items[id], (c) => {
+      c.rating = Math.max(c.rating, v);
+      c.rFrac = Math.max(c.rFrac, rOrder.get(id) || 0);
+    });
+  }
+  for (const it of myList) {
+    touch(it, (c) => { c.saved = true; });
+  }
+
+  const nowMs = now.getTime();
+  const targetGenre = genre ? genreKey(genre) : '';
+  const hasGenre = (it: Item) => !targetGenre || (it.genres || []).some((g) => genreKey(g) === targetGenre);
+
+  const scored: (SeedEntry & { strong: boolean; genreMatch: boolean; rFrac: number })[] = [];
+  for (const b of buckets.values()) {
+    if (!matchesTargetType(b.item)) continue;
+    const strong = b.rating === 2 || b.rating === 1 || b.finished;
+    const base = b.rating === 2 ? 3.0
+      : b.rating === 1 ? 2.0
+        : b.finished ? 1.2
+          : b.eps >= 1 ? 0.7
+            : b.saved ? 0.6
+              : b.partial ? 0.5
+                : 0;
+    if (!base) continue;
+    const ageDays = b.updatedAt > 0 ? Math.max(0, (nowMs - b.updatedAt) / 864e5) : 180;
+    const rec = b.updatedAt > 0
+      ? 0.55 + 0.45 * Math.exp(-ageDays / 180)
+      : 0.65 + 0.25 * b.rFrac;
+    scored.push({
+      item: b.item,
+      strength: base * rec,
+      rating: b.rating,
+      updatedAt: b.updatedAt,
+      strong,
+      genreMatch: targetGenre ? hasGenre(b.item) : true,
+      rFrac: b.rFrac,
+    });
+  }
+
+  scored.sort((a, b) =>
+    Number(b.genreMatch) - Number(a.genreMatch)
+    || Number(b.strong) - Number(a.strong)
+    || (b.strength - a.strength)
+    || (b.updatedAt - a.updatedAt)
+    || (b.rFrac - a.rFrac),
+  );
+  return scored.slice(offset, offset + limit).map(({ item, strength, rating, updatedAt }) => ({ item, strength, rating, updatedAt }));
+}
+
+/**
+ * Combines per-seed recommendation lists and secondary fallback lists into one pool plus a co-occurrence map.
+ * A title recommended by several distinct seeds accumulates both weighted score and hit count.
+ */
+export function mergeSeedCandidates(
+  seedLists: SeedCandidateList[],
+  secondary: Item[],
+  filter?: (it: Item) => boolean,
+): { pool: Item[]; co: Map<string, CoOccurrence> } {
+  const byKey = new Map<string, { item: Item; score: number; hits: number; seeds: Set<string> }>();
+  const keyAlias = new Map<string, string>();
+
+  const upsert = (it: Item) => {
+    const keys = itemKeys(it);
+    let canon: string | undefined;
+    for (const k of keys) { const hit = keyAlias.get(k); if (hit) { canon = hit; break; } }
+    if (!canon) {
+      canon = it.tmdbId ? `tmdb:${it.type}:${it.tmdbId}` : (it.imdbId || it.id);
+      byKey.set(canon, { item: it, score: 0, hits: 0, seeds: new Set() });
+    } else {
+      byKey.get(canon)!.item = mergeItem(byKey.get(canon)!.item, it);
+    }
+    for (const k of keys) keyAlias.set(k, canon);
+    return byKey.get(canon)!;
+  };
+
+  for (const list of seedLists) {
+    const scale = list.weightScale ?? 1;
+    list.items.forEach((it, idx) => {
+      if (filter && !filter(it)) return;
+      const entry = upsert(it);
+      const posW = 1 / (1 + idx / 5);
+      entry.score += list.strength * posW * scale;
+      if (!entry.seeds.has(list.seedKey)) {
+        entry.seeds.add(list.seedKey);
+        entry.hits++;
+      }
+    });
+  }
+
+  for (const it of secondary) {
+    if (filter && !filter(it)) continue;
+    upsert(it);
+  }
+
+  const pool: Item[] = [];
+  const co = new Map<string, CoOccurrence>();
+  for (const entry of byKey.values()) {
+    pool.push(entry.item);
+    if (entry.score > 0) {
+      const c: CoOccurrence = { score: entry.score, hits: entry.hits };
+      for (const k of itemKeys(entry.item)) co.set(k, c);
+    }
+  }
+  return { pool, co };
 }
 
 export function topGenres(p: Profile, n = 3) {
@@ -236,16 +593,50 @@ export function prefersType(p: Profile): 'movie' | 'series' {
   return (p.w.get('t:series') || 0) > (p.w.get('t:movie') || 0) ? 'series' : 'movie';
 }
 
-/** The most recent title you liked or finished, to build "Because you liked X". */
 /** Was the seed title liked, or only watched? (decides "because you liked" vs "because you watched") */
-export function seedIsLiked(s: AppState, it: Item) { const v = s.ratings[it.id]; return v === 1 || v === 2; }
+export function seedIsLiked(s: AppState, it: Item) {
+  const v = s.ratings[it.id] ?? (it.imdbId ? s.ratings[it.imdbId] : undefined);
+  return v === 1 || v === 2;
+}
 
-export function seedTitle(s: AppState): Item | null {
-  const disliked = new Set(Object.entries(s.ratings).filter(([, v]) => v === -1).map(([id]) => id));
-  const liked = Object.entries(s.ratings).filter(([, v]) => v === 1 || v === 2).map(([id]) => s.items[id]).filter(Boolean);
-  const finished = Object.values(s.history)
-    .filter((h) => !disliked.has(h.item.id) && (h.finished || Object.values(h.videos).filter((v) => v.finished).length >= 2))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .map((h) => h.item);
+/** The most recent title you liked or finished, to build "Because you liked X". */
+export function seedTitle(s: AppState, filter?: (it: Item) => boolean): Item | null {
+  const items = s.items || {};
+  const ratings = s.ratings || {};
+  const history = s.history || {};
+  const disliked = new Set<string>();
+  for (const [id, v] of Object.entries(ratings)) {
+    if (v !== -1) continue;
+    disliked.add(id);
+    if (items[id]) itemKeys(items[id]).forEach((k) => disliked.add(k));
+  }
+  const ok = (it: Item | undefined): it is Item => Boolean(it && !itemKeys(it).some((k) => disliked.has(k)) && (!filter || filter(it)));
+  const liked = Object.entries(ratings)
+    .filter(([, v]) => v === 1 || v === 2)
+    .map(([id]) => items[id])
+    .filter(ok);
+  const finished = Object.values(history)
+    .map((h) => ({ h, it: mergeItem(h.item, items[h.item.id]) }))
+    .filter(({ h, it }) => ok(it) && (h.finished || Object.values(h.videos || {}).filter((v) => v.finished).length >= 2))
+    .sort((a, b) => b.h.updatedAt - a.h.updatedAt)
+    .map(({ it }) => it);
   return liked[liked.length - 1] || finished[0] || null;
+}
+
+/** Add-on catalogs that recommend ("Top Picks for You", "Recommended", "Because you…") follow the app's rule. */
+export function isRecommendationCatalog(catalog: { id: string; label: string }): boolean {
+  return /pick|for ?you|recommend|because|similar|watchly|\brec\b|מומלץ|בשבילך/i.test(`${catalog.label} ${catalog.id}`);
+}
+
+/** Big new cinema releases belong at the top of Popular/Trending movie lists, never Top Picks or Top Rated. */
+export function shouldPrependNewBigFilms(
+  type: string,
+  catalog: { id: string; label: string; builtinKind?: string },
+  year: string,
+  cursor: number,
+): boolean {
+  if (type !== 'movie' || cursor !== 0 || year) return false;
+  if (catalog.builtinKind === 'forYou' || catalog.builtinKind === 'top' || isRecommendationCatalog(catalog)) return false;
+  if (/rated|מדורג/i.test(catalog.label)) return false;
+  return /popular|trending|פופולרי|חם|\btop\b/i.test(`${catalog.label} ${catalog.id} ${catalog.builtinKind || ''}`);
 }

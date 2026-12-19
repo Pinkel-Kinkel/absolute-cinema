@@ -34,12 +34,12 @@ export function genreToTmdb(type: Kind, genre: string): number | undefined {
 function tmdbLang(lang: Lang) { return lang === 'he' ? 'he-IL' : 'en-US'; }
 const tv = (t: Kind) => (t === 'movie' ? 'movie' : 'tv');
 
-function req(path: string, key: string, params: Record<string, string | number | undefined> = {}) {
+function req(path: string, key: string, params: Record<string, string | number | undefined> = {}, ttl?: number) {
   const bearer = key.startsWith('eyJ');
   const qs = new URLSearchParams();
   if (!bearer) qs.set('api_key', key);
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') qs.set(k, String(v));
-  return getJson(`${API}${path}?${qs}`, { auth: bearer ? `Bearer ${key}` : undefined });
+  return getJson(`${API}${path}?${qs}`, { auth: bearer ? `Bearer ${key}` : undefined, ttl });
 }
 
 /**
@@ -672,13 +672,47 @@ export function pickFindResult(j: any, preferredType?: Kind): { raw: any; type: 
   return { raw: movie, type: 'movie' };
 }
 
+const IMDB_TMDB_KEY = 'ac-imdb-tmdb-v1';
+const imdbTmdbMap = new Map<string, string>();
+let imdbTmdbLoaded = false;
+function loadImdbTmdbMap() {
+  if (imdbTmdbLoaded) return;
+  imdbTmdbLoaded = true;
+  try {
+    const raw = JSON.parse(localStorage.getItem(IMDB_TMDB_KEY) || '{}');
+    if (raw && typeof raw === 'object') {
+      for (const [k, v] of Object.entries(raw)) {
+        if (/^tt\d+$/.test(k) && typeof v === 'string' && /^tmdb:(movie|series):\d+$/.test(v)) imdbTmdbMap.set(k, v);
+      }
+    }
+  } catch { /* storage unavailable */ }
+}
+export function rememberImdbTmdb(imdbId: string | undefined, type: Kind, tmdbId: number | undefined) {
+  if (!imdbId || !/^tt\d+$/.test(imdbId) || !tmdbId) return;
+  loadImdbTmdbMap();
+  const val = `tmdb:${type}:${tmdbId}`;
+  if (imdbTmdbMap.get(imdbId) === val) return;
+  if (imdbTmdbMap.size >= 800) imdbTmdbMap.delete(imdbTmdbMap.keys().next().value!);
+  imdbTmdbMap.set(imdbId, val);
+  try { localStorage.setItem(IMDB_TMDB_KEY, JSON.stringify(Object.fromEntries(imdbTmdbMap))); } catch { /* full */ }
+}
+/** Learned IMDb -> 'tmdb:type:id' pairs, used to match IMDb-only history against TMDB recommendations. */
+export function peekImdbTmdbMap(): ReadonlyMap<string, string> {
+  loadImdbTmdbMap();
+  return imdbTmdbMap;
+}
+
 export async function tmdbFindImdb(key: string, lang: Lang, imdbId: string, preferredType?: Kind): Promise<Item | null> {
-  const j = await req(`/find/${imdbId}`, key, { external_source: 'imdb_id', language: tmdbLang(lang) });
+  const j = await req(`/find/${imdbId}`, key, { external_source: 'imdb_id', language: tmdbLang(lang) }, 24 * 3600);
   const hit = pickFindResult(j, preferredType);
-  if (hit) return { ...fromTmdb(hit.raw, hit.type), imdbId };
+  if (hit) {
+    rememberImdbTmdb(imdbId, hit.type, hit.raw.id);
+    return { ...fromTmdb(hit.raw, hit.type), imdbId };
+  }
   const s = j.tv_season_results?.[0];
   if (s?.show_id) {
     if (typeof s.season_number === 'number') seasonAlias.set(imdbId, { tmdbId: s.show_id, season: s.season_number });
+    rememberImdbTmdb(imdbId, 'series', s.show_id);
     return {
       id: `tmdb:series:${s.show_id}`,
       type: 'series',
@@ -691,6 +725,27 @@ export async function tmdbFindImdb(key: string, lang: Lang, imdbId: string, pref
     };
   }
   return null;
+}
+
+/** Resolves the TMDB id + kind of a saved/history item, hitting the local IMDb->TMDB cache before TMDB /find. */
+export async function resolveItemTmdbId(
+  key: string,
+  lang: Lang,
+  item: Pick<Item, 'id' | 'type' | 'imdbId' | 'tmdbId'>,
+): Promise<{ tmdbId: number; type: Kind } | null> {
+  if (item.tmdbId) return { tmdbId: item.tmdbId, type: item.type };
+  const m = /^tmdb:(movie|series):(\d+)$/.exec(item.id);
+  if (m) return { tmdbId: Number(m[2]), type: m[1] as Kind };
+  const imdb = item.imdbId || (/^tt\d+$/.test(item.id) ? item.id : undefined);
+  if (!imdb) return null;
+  loadImdbTmdbMap();
+  const cached = imdbTmdbMap.get(imdb);
+  if (cached) {
+    const cm = /^tmdb:(movie|series):(\d+)$/.exec(cached);
+    if (cm) return { tmdbId: Number(cm[2]), type: cm[1] as Kind };
+  }
+  const found = await tmdbFindImdb(key, lang, imdb, item.type).catch(() => null);
+  return found?.tmdbId ? { tmdbId: found.tmdbId, type: found.type } : null;
 }
 
 export function pickLogo(logos: any[] | undefined, lang: Lang): string | undefined {
@@ -773,6 +828,7 @@ export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: numb
   // already limited to he/en/textless, so pick from it: Hebrew, then English, then textless.
   base.poster = pickPoster(d.images?.posters, lang, 'w342') || base.poster;
   const imdbId: string | undefined = d.external_ids?.imdb_id || d.imdb_id || undefined;
+  rememberImdbTmdb(imdbId, type, tmdbId);
   const rawCast: any[] = (d.credits?.cast || []).slice(0, 15);
   const rawDir: any[] = type === 'movie'
     ? (d.credits?.crew || []).filter((c: any) => c.job === 'Director')
@@ -1160,20 +1216,47 @@ export async function tmdbSearch(key: string, lang: Lang, q: string): Promise<It
   return [...local, ...named, ...extra.slice(8)].map((r: any) => mapTmdbSearchResult(r, englishName));
 }
 
-export async function tmdbRecommendations(key: string, lang: Lang, type: Kind, tmdbId: number): Promise<Item[]> {
-  const j = await req(`/${tv(type)}/${tmdbId}/recommendations`, key, { language: tmdbLang(lang) });
-  const items = (j.results || []).filter((r: any) => r.poster_path && !isNicheLocal(r)).map((r: any) => fromTmdb(r, type));
-  if (lang === 'he' && items.some((it: Item) => hasCjk(it.name))) {
-    const enItems = await tmdbRecommendations(key, 'en', type, tmdbId).catch(() => [] as Item[]);
-    const enById = new Map(enItems.map((it) => [it.tmdbId, it]));
-    return items.map((it: Item) => {
-      const en = it.tmdbId ? enById.get(it.tmdbId) : undefined;
-      const name = hasCjk(it.name) && en && isReadableText(en.name, 'en') ? en.name : it.name;
-      const originalName = hasCjk(it.originalName) && en && isReadableText(en.name, 'en') ? en.name : it.originalName;
-      return name !== it.name || originalName !== it.originalName ? { ...it, name, originalName } : it;
-    });
-  }
-  return items;
+const seedListCache = new Map<string, Promise<Item[]>>();
+
+function fetchTmdbSeedList(
+  endpoint: 'recommendations' | 'similar',
+  key: string,
+  lang: Lang,
+  type: Kind,
+  tmdbId: number,
+): Promise<Item[]> {
+  const cacheKey = `${endpoint}|${key.slice(-6)}|${lang}|${type}|${tmdbId}`;
+  const hit = seedListCache.get(cacheKey);
+  if (hit) return hit;
+  const p = (async () => {
+    const j = await req(`/${tv(type)}/${tmdbId}/${endpoint}`, key, { language: tmdbLang(lang) }, 24 * 3600);
+    const items = (j.results || [])
+      .filter((r: any) => r.poster_path && !isNicheRegional(r) && !isNicheLocal(r))
+      .map((r: any) => fromTmdb(r, type));
+    if (lang === 'he' && items.some((it: Item) => hasCjk(it.name))) {
+      const enItems = await fetchTmdbSeedList(endpoint, key, 'en', type, tmdbId).catch(() => [] as Item[]);
+      const enById = new Map(enItems.map((it) => [it.tmdbId, it]));
+      return items.map((it: Item) => {
+        const en = it.tmdbId ? enById.get(it.tmdbId) : undefined;
+        const name = hasCjk(it.name) && en && isReadableText(en.name, 'en') ? en.name : it.name;
+        const originalName = hasCjk(it.originalName) && en && isReadableText(en.name, 'en') ? en.name : it.originalName;
+        return name !== it.name || originalName !== it.originalName ? { ...it, name, originalName } : it;
+      });
+    }
+    return items;
+  })();
+  p.catch(() => seedListCache.delete(cacheKey));
+  if (seedListCache.size >= 240) seedListCache.delete(seedListCache.keys().next().value!);
+  seedListCache.set(cacheKey, p);
+  return p;
+}
+
+export function tmdbRecommendations(key: string, lang: Lang, type: Kind, tmdbId: number): Promise<Item[]> {
+  return fetchTmdbSeedList('recommendations', key, lang, type, tmdbId);
+}
+
+export function tmdbSimilar(key: string, lang: Lang, type: Kind, tmdbId: number): Promise<Item[]> {
+  return fetchTmdbSeedList('similar', key, lang, type, tmdbId);
 }
 
 /** A light localized copy of an item (name + poster) for history/list cards. */

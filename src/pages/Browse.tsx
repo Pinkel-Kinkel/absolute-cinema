@@ -1,8 +1,9 @@
 import { watchedFakeCopy } from '../lib/qualityGate';
-import { peekDigitalOut } from '../api/tmdb';
+import { peekDigitalOut, peekImdbTmdbMap } from '../api/tmdb';
+import { fetchForYouRecommendations } from '../api/forYou';
 import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
-import { fetchRow, knownItems, recommendationsFor, localizeSaved, type RowSource } from '../api/meta';
+import { fetchRow, recommendationsFor, localizeSaved, type RowSource } from '../api/meta';
 import { getState, removeFromContinue, useStore } from '../store';
 import { genreLabel, useLang, useT, type TKey } from '../i18n';
 import type { HistoryEntry, Item, Kind } from '../types';
@@ -10,7 +11,7 @@ import { Hero } from '../components/Hero';
 import { Row, RowShell } from '../components/Row';
 import { ContinueCard, useProfile } from '../components/Cards';
 import { MyListRow } from '../components/MyListRow';
-import { prefersType, recommend, seedIsLiked, seedTitle, topGenres, withRecommendationVotes } from '../lib/recommend';
+import { buildProfile, recommend, seedIsLiked, seedTitle, withRecommendationVotes } from '../lib/recommend';
 import { imdbVotes } from '../api/ratings';
 import { freeFilmItems } from '../api/freeFilms';
 import {
@@ -232,29 +233,26 @@ async function recommendationPool(items: Item[]) {
 function ForYouRow({ tab }: { tab: Tab }) {
   const t = useT();
   const lang = useLang();
+  const tmdbKey = useStore((s) => s.settings.tmdbKey);
   const profile = useProfile();
   if (profile.signals < 2) return null;
-  const load = async () => {
-    const type: Kind = tab === 'movies' ? 'movie' : tab === 'series' ? 'series' : prefersType(profile);
-    const genres = topGenres(profile, 3);
-    const tasks: Promise<Item[]>[] = genres.map((g) => fetchRow({ kind: 'genre', type, genre: g }).catch(() => []));
-    if (tab === 'anime' || (profile.w.get('anime') || 0) > 2) tasks.push(fetchRow({ kind: 'anime', type: 'series' }).catch(() => []));
-    tasks.push(fetchRow({ kind: 'top', type }).catch(() => []));
-    await Promise.all(tasks);
-    return recommend(profile, await recommendationPool(knownItems().filter(tabFilter(tab))), 24);
-  };
-  return <Row title={t('forYou')} load={load} deps={[lang, profile.signals, tab]} />;
+  const forYouType = tab === 'home' ? 'all' : tab === 'movies' ? 'movie' : tab === 'series' ? 'series' : 'anime';
+  const load = async () => (await fetchForYouRecommendations({ type: forYouType, limit: 24 })).items;
+  return <Row title={t('forYou')} load={load} deps={[lang, tmdbKey, profile.signals, tab, 'v2']} />;
 }
 
 function BecauseRow({ tab }: { tab: Tab }) {
   const t = useT();
   const lang = useLang();
   const profile = useProfile();
-  const seed = useMemo(() => seedTitle(getState()), [profile]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!seed || !tabFilter(tab)(seed)) return null;
+  const seed = useMemo(() => seedTitle(getState(), tabFilter(tab)), [profile, tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!seed) return null;
   const load = async () => {
     const items = await recommendationsFor(seed);
-    return recommend(profile, await recommendationPool(items.filter(tabFilter(tab))), 24);
+    const fullProfile = buildProfile(getState(), peekImdbTmdbMap());
+    return recommend(fullProfile, await recommendationPool(items.filter(tabFilter(tab))), 24, {
+      isDigitalOut: (it) => Boolean(it.tmdbId && peekDigitalOut(it.tmdbId)),
+    });
   };
   return <SeedRow seed={seed} lang={lang} title={seedIsLiked(getState(), seed) ? t('becauseYouLiked') : t('becauseYouWatched')} load={load} />;
 }
