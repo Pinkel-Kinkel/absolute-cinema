@@ -1,6 +1,7 @@
 // TMDB: localized titles, descriptions, posters and logos (needs the owner's free key).
 import { getJson } from './http';
 import { rankTrailerVideos } from '../lib/trailers.ts';
+import { isNicheLocal } from '../lib/nicheLocal.ts';
 import { isGenericEpisodeTitle, pickEpisodeTitle } from './seasons';
 import type { Item, Kind, Meta, Episode, Lang, CastMember, SeasonMeta } from '../types';
 
@@ -602,7 +603,7 @@ export async function tmdbList(key: string, lang: Lang, type: Kind, list: TmdbLi
     });
   }
   const items = (j.results || [])
-    .filter((r: any) => r.poster_path && !isNicheRegional(r))
+    .filter((r: any) => r.poster_path && !isNicheRegional(r) && !isNicheLocal(r))
     .map((r: any) => fromTmdb(r, type));
   if (lang === 'he' && items.some((it: Item) => hasCjk(it.name))) {
     const enItems = await tmdbList(key, 'en', type, list, opts).catch(() => [] as Item[]);
@@ -1161,7 +1162,7 @@ export async function tmdbSearch(key: string, lang: Lang, q: string): Promise<It
 
 export async function tmdbRecommendations(key: string, lang: Lang, type: Kind, tmdbId: number): Promise<Item[]> {
   const j = await req(`/${tv(type)}/${tmdbId}/recommendations`, key, { language: tmdbLang(lang) });
-  const items = (j.results || []).filter((r: any) => r.poster_path).map((r: any) => fromTmdb(r, type));
+  const items = (j.results || []).filter((r: any) => r.poster_path && !isNicheLocal(r)).map((r: any) => fromTmdb(r, type));
   if (lang === 'he' && items.some((it: Item) => hasCjk(it.name))) {
     const enItems = await tmdbRecommendations(key, 'en', type, tmdbId).catch(() => [] as Item[]);
     const enById = new Map(enItems.map((it) => [it.tmdbId, it]));
