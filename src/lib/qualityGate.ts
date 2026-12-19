@@ -72,12 +72,38 @@ export function qualityGateDecision<T extends Source>(sources: T[], title = '', 
     const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
     return hasProperSource(text) && sameFilm(text);
   };
-  const proper = sources.find((s) => !qualityGateReason(s, title, siblings) && named(s));
+  // a new film with only one or two properly named copies (no digital release yet) is almost always
+  // a cinema recording relabelled: real WEB-DL / Blu-ray releases come in many copies at once
+  const scarce = !!sources.length && recentRelease(releaseDate, new Date(), digitalDate)
+    && properCopies(sources, title, siblings, sameFilm) < FEW_COPIES;
+  const passes = (s: Source) => !scarce && !qualityGateReason(s, title, siblings) && named(s);
+  const proper = sources.find(passes);
   const selected = proper || sources[0];
   const reason = selected ? qualityGateReason(selected, title, siblings) || (proper ? null : 'cam') : null;
   // ok: may this copy play without asking? (the player checks every copy it switches to, failover included)
-  const ok = (s: Source) => !qualityGateReason(s, title, siblings) && named(s);
+  const ok = (s: Source) => passes(s);
   return { blocked: !!selected && !proper, selected, reason, ok };
+}
+
+/** Fewer distinct properly named copies than this, on a new film with no digital release, reads as a recording. */
+export const FEW_COPIES = 3;
+/** Days after the cinema release during which a scarce film is still suspect. */
+export const SCARCE_DAYS = 180;
+function recentRelease(releaseDate?: string, now = new Date(), digitalDate?: string): boolean {
+  if (digitalDate && /^\d{4}-\d{2}-\d{2}/.test(digitalDate) && Date.parse(digitalDate.slice(0, 10) + 'T00:00:00Z') <= now.getTime()) return false;
+  if (!releaseDate || !/^\d{4}-\d{2}-\d{2}/.test(releaseDate)) return false;
+  const days = (now.getTime() - Date.parse(releaseDate.slice(0, 10) + 'T00:00:00Z')) / 864e5;
+  return days >= 0 && days < SCARCE_DAYS;
+}
+/** Distinct copies (by size, else by name) that are clean and say where they came from. */
+function properCopies(sources: Source[], title: string, siblings: Source[], sameFilm: (text: string) => boolean): number {
+  const seen = new Set<string>();
+  for (const s of sources) {
+    const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
+    if (qualityGateReason(s, title, siblings) || !hasProperSource(text) || !sameFilm(text)) continue;
+    seen.add(s.sizeBytes ? 'sz' + Math.round(s.sizeBytes / 1e7) : 'nm' + (s.filename || s.title).toLowerCase());
+  }
+  return seen.size;
 }
 
 /** Days after the cinema release during which an untagged copy is taken for a recording. */

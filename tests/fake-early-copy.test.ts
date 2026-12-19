@@ -15,7 +15,8 @@ test('this early, even a 1080p WEB-DL is held back as not real yet', () => {
   const fake = { name: 'Torrentio\n1080p', title: 'Dune Part Three 2026 1080p WEB-DL x264' };
   const d = qualityGateDecision([fake], 'Dune: Part Three', [fake], new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10));
   assert.equal(d.blocked, true);
-  const later = qualityGateDecision([fake], 'Dune: Part Three', [fake], new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10));
+  const more = [fake, { ...fake, title: 'Dune Part Three 2026 2160p AMZN WEB-DL' }, { ...fake, title: 'Dune Part Three 2026 720p WEBRip' }];
+  const later = qualityGateDecision(more, 'Dune: Part Three', more, new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10));
   assert.equal(later.blocked, false);
 });
 
@@ -49,7 +50,7 @@ test('in its cinema run, a copy that does not say where it came from is taken fo
   const cams = [mk('Ebenezer.2026 mp4 1080p'), mk('Ebenezer.2026.D.TS.1080p'), mk('Ebenezer 2026 HC 1080p WEB-DL AAC5 1 H 264-DUDU')];
   const d = qualityGateDecision(cams, 'Ebenezer', cams, day(37));
   assert.equal(d.blocked, true);
-  const withWeb = [mk('Ebenezer.2026 mp4 1080p'), mk('Ebenezer.2026.1080p.AMZN.WEB-DL.DDP5.1.H.264')];
+  const withWeb = [mk('Ebenezer.2026 mp4 1080p'), mk('Ebenezer.2026.1080p.AMZN.WEB-DL.DDP5.1.H.264'), mk('Ebenezer.2026.2160p.WEB-DL'), mk('Ebenezer.2026.720p.WEBRip')];
   const d2 = qualityGateDecision(withWeb, 'Ebenezer', withWeb, day(37));
   assert.equal(d2.blocked, false);
   assert.match(d2.selected.title, /WEB-DL/);
@@ -66,7 +67,8 @@ test('the player may not fall back to an untagged copy in the cinema run, even w
   const mk = (title: string) => ({ name: 'EXT', title });
   const untagged = mk('Ebenezer.2026 mp4 1080p');
   const web = mk('Ebenezer.2026.1080p.AMZN.WEB-DL.DDP5.1.H.264');
-  const d = qualityGateDecision([untagged, web], 'Ebenezer', [untagged, web], day(37));
+  const all = [untagged, web, mk('Ebenezer.2026.2160p.WEB-DL'), mk('Ebenezer.2026.720p.WEBRip')];
+  const d = qualityGateDecision(all, 'Ebenezer', all, day(37));
   assert.equal(d.blocked, false);
   assert.equal(d.ok(web), true);
   assert.equal(d.ok(untagged), false); // the player shows the gate instead of playing it (failover included)

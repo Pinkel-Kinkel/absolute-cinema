@@ -128,6 +128,9 @@ test('probeMovieQualityGate detects CAM-only copies, clears on proper copies, an
   };
   const camStream = parseStream({ name: 'Torrentio 1080p', title: 'Movie.2026.1080p.CAM.mkv', url: 'https://x/cam.mp4' }, 'Torrentio', 'en', false);
   const webStream = parseStream({ name: 'Torrentio 1080p', title: 'Movie.2026.1080p.WEB-DL.mkv', url: 'https://x/web.mp4' }, 'Torrentio', 'en', false);
+  // a real digital release comes in several copies (one or two alone on a new film read as a relabelled recording)
+  const webStream2 = parseStream({ name: 'Torrentio 2160p', title: 'Movie.2026.2160p.AMZN.WEB-DL.mkv', url: 'https://x/web2.mp4' }, 'Torrentio', 'en', false);
+  const webStream3 = parseStream({ name: 'Torrentio 720p', title: 'Movie.2026.720p.WEBRip.x264.mkv', url: 'https://x/web3.mp4' }, 'Torrentio', 'en', false);
 
   const camRes = await probeMovieQualityGate(
     { videoId: 'tt100', title: 'Movie', releaseDate: '2026-10-01' },
@@ -139,7 +142,7 @@ test('probeMovieQualityGate detects CAM-only copies, clears on proper copies, an
 
   const webRes = await probeMovieQualityGate(
     { videoId: 'tt100', title: 'Movie', releaseDate: '2026-10-01' },
-    { fetchStreams: async () => [camStream, webStream], writeGate },
+    { fetchStreams: async () => [camStream, webStream, webStream2, webStream3], writeGate },
   );
   assert.equal(webRes?.blocked, false);
   assert.deepEqual(writes[1], { type: 'movie', videoId: 'tt100', blocked: false, reason: null });
