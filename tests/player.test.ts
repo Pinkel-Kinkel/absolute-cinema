@@ -303,7 +303,7 @@ test('shouldTranscodeVideoToH264 decides based on codec, mediaCapabilities power
   assert.equal(rankedNoFf[0].url, h264Stream.url);
 });
 
-test('evaluateFrameDrops triggers only when dropped/total > 8% over 6 s of playback', () => {
+test('evaluateFrameDrops triggers only when dropped/total > 15% in two 6 s windows in a row', () => {
   // Initial baseline
   let r = evaluateFrameDrops(null, { now: 1000, dropped: 2, total: 20 });
   assert.equal(r.trigger, false);
@@ -314,11 +314,18 @@ test('evaluateFrameDrops triggers only when dropped/total > 8% over 6 s of playb
   assert.equal(r.trigger, false);
   win = r.nextWindow;
 
-  // At 6 s: 32/150 (~21.3%) dropped > 8% -> trigger
+  // At 6 s: 32/150 (~21.3%) dropped > 15%: one bad window (a resume, a busy computer) is not enough...
   r = evaluateFrameDrops(win, { now: 7000, dropped: 34, total: 170 });
-  assert.equal(r.trigger, true);
+  assert.equal(r.trigger, false);
+  // ...a second one in a row is
+  assert.equal(evaluateFrameDrops(r.nextWindow, { now: 13100, dropped: 70, total: 320 }).trigger, true);
+  // and a smooth one in between starts the count again
+  let calm = evaluateFrameDrops(r.nextWindow, { now: 13100, dropped: 36, total: 320 });
+  assert.equal(calm.trigger, false);
+  calm = evaluateFrameDrops(calm.nextWindow, { now: 19200, dropped: 70, total: 470 });
+  assert.equal(calm.trigger, false);
 
-  // Smooth playback (<= 8% over 6 s) does not trigger and resets window
+  // Smooth playback (<= 15% over 6 s) does not trigger and resets window
   r = evaluateFrameDrops(null, { now: 10000, dropped: 0, total: 100 });
   r = evaluateFrameDrops(r.nextWindow, { now: 16500, dropped: 10, total: 250 }); // 10/150 = 6.67%
   assert.equal(r.trigger, false);

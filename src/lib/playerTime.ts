@@ -14,6 +14,8 @@ export interface FrameDropWindow {
   startedAt: number;
   dropped: number;
   total: number;
+  /** The window before this one was already bad. */
+  bad?: boolean;
 }
 
 export interface FrameDropSample {
@@ -24,7 +26,8 @@ export interface FrameDropSample {
 
 /**
  * Evaluates getVideoPlaybackQuality over continuous 6-second playing windows.
- * Triggers when dropped/total > 8% with at least minFrames rendered in the window.
+ * Triggers when dropped/total > 15% (a switch interrupts the film for many seconds: only for stutter one really sees) with at least minFrames rendered, in two windows in a row: a resume or a
+ * busy moment on the computer drops frames for a few seconds, and that is no reason to leave a good copy.
  */
 export function evaluateFrameDrops(
   win: FrameDropWindow | null,
@@ -32,7 +35,7 @@ export function evaluateFrameDrops(
   opts: { windowMs?: number; threshold?: number; minFrames?: number } = {},
 ): { trigger: boolean; nextWindow: FrameDropWindow } {
   const windowMs = opts.windowMs ?? 6000;
-  const threshold = opts.threshold ?? 0.08;
+  const threshold = opts.threshold ?? 0.15;
   const minFrames = opts.minFrames ?? 60;
   const fresh: FrameDropWindow = { startedAt: sample.now, dropped: sample.dropped, total: sample.total };
   if (!win || sample.total < win.total || sample.dropped < win.dropped || sample.now < win.startedAt) {
@@ -44,7 +47,7 @@ export function evaluateFrameDrops(
   const deltaTotal = sample.total - win.total;
   const deltaDropped = sample.dropped - win.dropped;
   if (deltaTotal >= minFrames && deltaDropped / deltaTotal > threshold) {
-    return { trigger: true, nextWindow: fresh };
+    return win.bad ? { trigger: true, nextWindow: fresh } : { trigger: false, nextWindow: { ...fresh, bad: true } };
   }
   return { trigger: false, nextWindow: fresh };
 }

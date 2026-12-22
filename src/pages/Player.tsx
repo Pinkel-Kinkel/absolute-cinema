@@ -4323,7 +4323,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     }
   }, [current, audioTrack, getRealTime, startRemux, t]);
 
-  // Safety-net stutter detector: on > 8% dropped frames over 6 s, switch to the next good H.264 copy
+  // Safety-net stutter detector: on > 15% dropped frames over 12 s, switch to the next good H.264 copy
   // (keeping position); fall back to high-quality H.264 transcode only when no smooth copy exists.
   const checkFrameDrops = useCallback((el: HTMLVideoElement) => {
     if (!current?.url || current.isHls || remuxRef.current.videoH264 || nativeModeRef.current === 'on') return;
@@ -4351,7 +4351,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       : null;
     if (alt) {
       capturePlayedRanges();
-      markBad(id, current);
+      // left for this viewing only, not remembered as bad: the film itself is fine, this device was slow
       if (!failedUrlsRef.current.includes(current.url)) failedUrlsRef.current = [...failedUrlsRef.current, current.url];
       autoSwitchRef.current += 1;
       manualUrlRef.current = null;
