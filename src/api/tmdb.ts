@@ -1,7 +1,7 @@
 // TMDB: localized titles, descriptions, posters and logos (needs the owner's free key).
 import { getJson } from './http';
 import { rankTrailerVideos } from '../lib/trailers.ts';
-import { isNicheLocal } from '../lib/nicheLocal.ts';
+import { DAILY_TV_GENRES, isNicheLocal } from '../lib/nicheLocal.ts';
 import { isGenericEpisodeTitle, pickEpisodeTitle } from './seasons';
 import type { Item, Kind, Meta, Episode, Lang, CastMember, SeasonMeta } from '../types';
 
@@ -582,7 +582,7 @@ export async function tmdbList(key: string, lang: Lang, type: Kind, list: TmdbLi
   if (list === 'trending') j = await req(`/trending/${t}/week`, key, { language, page });
   // TMDB's raw 'popular' / 'now playing' lists are flooded with regional releases that have a few
   // dozen votes; ask for titles enough people have actually rated instead.
-  else if (list === 'popular') j = await req(`/discover/${t}`, key, { language, page, sort_by: 'popularity.desc', 'vote_count.gte': type === 'movie' ? 300 : 150 });
+  else if (list === 'popular') j = await req(`/discover/${t}`, key, { language, page, sort_by: 'popularity.desc', 'vote_count.gte': type === 'movie' ? 300 : 400, ...(type === 'series' ? { without_genres: DAILY_TV_GENRES } : {}) });
   // "best of all time" needs many votes: a film rated 9 by a few dozen people is not among them
   else if (list === 'top') j = await req(`/discover/${t}`, key, { language, page, sort_by: 'vote_average.desc', 'vote_count.gte': type === 'movie' ? 3000 : 800 });
   else if (list === 'new') {

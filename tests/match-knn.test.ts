@@ -60,3 +60,10 @@ test('taste fill finds signal titles without genres and never overwrites known d
   assert.deepEqual(merged.cast, ['Kept']);
   assert.deepEqual(merged.director, ['D']);
 });
+
+test('a new profile gets a real spread of percentages, not 40% on everything', () => {
+  const p = buildProfile(state([mk('tt1', ['Sci-Fi', 'Action'], ['A']), mk('tt2', ['Sci-Fi', 'Thriller'], ['B']), mk('tt3', ['Adventure', 'Sci-Fi'], ['C'])]));
+  const near = matchPercent(p, mk('tt7', ['Sci-Fi', 'Action']))!, far = matchPercent(p, mk('tt8', ['Romance', 'Music']))!;
+  assert.ok(near >= 75, String(near));
+  assert.ok(near - far >= 20, `${near} ${far}`);
+});

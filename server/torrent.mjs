@@ -7,24 +7,30 @@ import os from 'node:os';
 import path from 'node:path';
 import WebTorrent from 'webtorrent';
 import parseTorrent from 'parse-torrent';
+import { dropList, pickStore } from './torrentStore.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
 const FILMS = JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'data', 'freeFilms.json'), 'utf8'));
 const LIBRARY = new Map(FILMS.map((f) => [f.ia, f]));
-const STORE = path.join(os.tmpdir(), 'ac-torrents');
+// the system temp folder, or the app's own data folder when that drive has more room
+const STORES = [path.join(os.tmpdir(), 'ac-torrents'), path.join(process.env.AC_DATA || process.env.DATA_DIR || path.join(ROOT, 'data'), 'ac-torrents')];
+const STORE = pickStore(STORES);
 const IDLE_MS = 10 * 60 * 1000;
+const SWITCH_MS = 2 * 60 * 1000;
 
 // Files of a torrent are removed when it goes idle, but only while the server runs: closing the app mid-film
 // left whole seasons behind in the temp folder (gigabytes on a small system drive). On start, anything there
 // untouched for two hours is a leftover (another running copy of the server keeps its files fresh).
 function sweepLeftovers(maxAgeMs = 2 * 60 * 60 * 1000) {
-  let names = [];
-  try { names = fs.readdirSync(STORE); } catch { return; }
-  for (const name of names) {
-    const p = path.join(STORE, name);
-    try {
-      if (Date.now() - fs.statSync(p).mtimeMs > maxAgeMs) fs.rmSync(p, { recursive: true, force: true, maxRetries: 2 });
-    } catch (e) { console.error('torrent sweep:', e && e.message); }
+  for (const store of STORES) {
+    let names = [];
+    try { names = fs.readdirSync(store); } catch { continue; }
+    for (const name of names) {
+      const p = path.join(store, name);
+      try {
+        if (Date.now() - fs.statSync(p).mtimeMs > maxAgeMs) fs.rmSync(p, { recursive: true, force: true, maxRetries: 2 });
+      } catch (e) { console.error('torrent sweep:', e && e.message); }
+    }
   }
 }
 sweepLeftovers();
@@ -38,7 +44,7 @@ const PUBLIC_TRACKERS = [
 
 let client = null;
 const sources = new Map(); // id -> parsed torrent the user opened
-const active = new Map(); // id -> { torrent, lastUse, ready, current }
+const active = new Map(); // id -> { torrent, lastUse, ready, current, streams }
 
 function getClient() {
   if (!client) {
@@ -66,16 +72,22 @@ async function sourceFor(id) {
 async function open(id) {
   const hit = active.get(id);
   if (hit) { hit.lastUse = Date.now(); return hit.ready; }
-  const entry = { torrent: null, lastUse: Date.now(), ready: null, current: null };
+  const entry = { torrent: null, lastUse: Date.now(), ready: null, current: null, streams: 0 };
   entry.ready = (async () => {
     const parsed = await sourceFor(id);
     const torrent = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('no peers answered (metadata timeout)')), 60000);
+      let added = null;
+      const timer = setTimeout(() => {
+        added?.destroy({ destroyStore: true }); // or it keeps looking for peers for as long as the app is open
+        reject(new Error('no peers answered (metadata timeout)'));
+      }, 60000);
       const done = (t) => { clearTimeout(timer); resolve(t); };
       const existing = getClient().torrents.find((t) => t.infoHash === parsed.infoHash);
       if (existing) return existing.ready ? done(existing) : existing.once('ready', () => done(existing));
       const t = getClient().add(parsed, { path: STORE, deselect: true }, done);
-      t.on('error', (e) => { clearTimeout(timer); reject(e); });
+      added = t;
+      // a torrent that broke (disk full, bad data) is forgotten, so asking again starts it afresh
+      t.on('error', (e) => { clearTimeout(timer); if (active.get(id) === entry) active.delete(id); reject(e); });
     });
     torrent.files.forEach((f) => f.deselect());
     entry.torrent = torrent;
@@ -95,11 +107,12 @@ function pickFile(id, torrent, index) {
 
 // free the disk and the peers of torrents nobody is watching
 setInterval(() => {
-  for (const [id, e] of active) {
-    if (Date.now() - e.lastUse > IDLE_MS && e.torrent) {
-      e.torrent.destroy({ destroyStore: true });
-      active.delete(id);
-    }
+  const opened = [...active].filter(([, e]) => e.torrent);
+  const drop = new Set(dropList(opened.map(([, e]) => e), Date.now(), IDLE_MS, SWITCH_MS));
+  for (const [id, e] of opened) {
+    if (!drop.has(e)) continue;
+    e.torrent.destroy({ destroyStore: true });
+    active.delete(id);
   }
 }, 60 * 1000).unref();
 
@@ -159,7 +172,8 @@ export async function streamHandler(req, res, id, index) {
     } catch { /* older engine */ }
     const stream = file.createReadStream({ start, end });
     stream.on('error', () => res.destroy());
-    res.on('close', () => stream.destroy());
+    e.streams++; // one long read can last a whole film: it counts as use until it ends
+    res.on('close', () => { e.streams--; e.lastUse = Date.now(); stream.destroy(); });
     stream.pipe(res);
   } catch (err) {
     json(res, err.status || 502, { error: String(err.message || err) });

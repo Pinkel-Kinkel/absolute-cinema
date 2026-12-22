@@ -2410,15 +2410,17 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
   font-weight: 700;
 }
 /* ---------- TV title page (10-foot Netflix/Apple TV): one horizontal row of pill actions, Play first ---------- */
-:root.tv .detail-actions { flex-direction: row; flex-wrap: nowrap; align-items: center; width: auto; max-width: 100%; gap: 12px; }
+/* no shrinking: with 'Start over' in the row the labels were cut inside their pills; a row that is too long wraps */
+:root.tv .detail-actions { flex-direction: row; flex-wrap: wrap; align-items: center; width: max-content; max-width: 1340px; gap: 9px; }
+:root.tv .detail-actions > * { flex-shrink: 0; }
 :root.tv .detail-actions > .btn-primary { order: 0; min-width: 190px; height: 54px; padding: 0 30px; border-radius: 999px; font-size: 19px; font-weight: 800; justify-content: center; gap: 10px; background: rgba(255, 255, 255, 0.92); color: #0b0b0f; }
 :root.tv .detail-actions > .btn-glass { order: 1; }
 :root.tv .detail-actions > .btn-round { order: 2; }
 :root.tv .detail-actions > .btn-round.detail-watched { order: 3; }
-:root.tv .detail-actions .btn { width: auto; height: 50px; padding: 0 20px; border-radius: 999px; font-size: 17px; font-weight: 600; justify-content: center; gap: 9px; background: rgba(255, 255, 255, 0.14); color: #fff; }
-:root.tv .detail-actions .btn-primary { height: 54px; padding: 0 30px; font-size: 19px; font-weight: 800; background: rgba(255, 255, 255, 0.92); color: #0b0b0f; }
+:root.tv .detail-actions .btn { width: auto; height: 50px; padding: 0 15px; border-radius: 999px; font-size: 16px; font-weight: 600; justify-content: center; gap: 9px; background: rgba(255, 255, 255, 0.14); color: #fff; }
+:root.tv .detail-actions .btn-primary { height: 54px; padding: 0 22px; font-size: 19px; font-weight: 800; background: rgba(255, 255, 255, 0.92); color: #0b0b0f; }
 /* icon-only buttons say what they do on a TV (no mouse to hover for a tooltip) */
-:root.tv .detail-actions .btn-round::after { content: attr(aria-label); font-size: 17px; font-weight: 600; }
+:root.tv .detail-actions .btn-round::after { content: attr(aria-label); font-size: 16px; font-weight: 600; }
 :root.tv .detail-actions .btn-round.on { background: rgba(61, 220, 132, 0.16); border: 1px solid rgba(61, 220, 132, 0.45); color: #e2ffe9; }
 :root.tv .detail-actions .rate-group { order: 4; height: 50px; padding: 0 5px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); justify-content: center; gap: 4px; }
 :root.tv .detail-actions .rate-btn { width: 40px; height: 40px; }

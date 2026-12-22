@@ -33,11 +33,18 @@ startAutoUpdate({ rootDir: ROOT, distDir: DIST });
 
 async function nodeFetch(url, init = {}, ms = 20000) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), ms);
+  let t = setTimeout(() => ctrl.abort(), ms);
   try {
     const r = await fetch(url, { method: init.method || 'GET', body: init.body, redirect: 'follow', signal: ctrl.signal, headers: { 'User-Agent': UA, ...(init.headers || {}) } });
+    // the answer's body gets its own limit: a site that stops halfway must not hold the request open forever
+    clearTimeout(t);
+    t = setTimeout(() => ctrl.abort(), Math.max(ms, 60000));
+    t.unref?.();
     let bytes = null;
-    const read = async () => (bytes ??= new Uint8Array(await r.arrayBuffer()));
+    const read = async () => {
+      if (bytes) return bytes;
+      try { return (bytes = new Uint8Array(await r.arrayBuffer())); } finally { clearTimeout(t); }
+    };
     return {
       ok: r.ok,
       status: r.status,
@@ -46,12 +53,29 @@ async function nodeFetch(url, init = {}, ms = 20000) {
       bytes: read,
       json: async () => JSON.parse(new TextDecoder().decode(await read())),
     };
-  } finally {
+  } catch (e) {
     clearTimeout(t);
+    throw e;
   }
 }
 
 const file = (name) => path.join(DATA, name + '.json');
+// One write at a time per file, always ending with the newest value: two saves at once shared the same .tmp file.
+const writing = new Map(); // name -> the newest value still waiting, or null
+export function saveJson(target, value) {
+  if (writing.has(target)) { writing.set(target, { value }); return; }
+  writing.set(target, null);
+  const tmp = target + '.tmp';
+  const done = () => {
+    const next = writing.get(target);
+    writing.delete(target);
+    if (next) saveJson(target, next.value);
+  };
+  fs.writeFile(tmp, JSON.stringify(value), (err) => {
+    if (err) { console.error('save failed:', path.basename(target), err.code); return done(); }
+    fs.rename(tmp, target, done);
+  });
+}
 let cachedRdKey = null;
 const getRdKey = () => {
   if (cachedRdKey !== null) return cachedRdKey;
@@ -66,8 +90,7 @@ const backend = createBackend({
   load: async (name) => { try { return JSON.parse(fs.readFileSync(file(name), 'utf8')); } catch { return null; } },
   save: (name, value) => {
     if (name === 'state') cachedRdKey = typeof value?.settings?.rdKey === 'string' ? value.settings.rdKey.trim() : '';
-    const tmp = file(name) + '.tmp';
-    fs.writeFile(tmp, JSON.stringify(value), (err) => { if (!err) fs.rename(tmp, file(name), () => {}); });
+    saveJson(file(name), value);
   },
 });
 
@@ -92,7 +115,7 @@ const TYPES = {
 };
 function serveStatic(res, pathname) {
   let f = path.join(DIST, decodeURIComponent(pathname));
-  if (!f.startsWith(DIST)) { res.writeHead(403); return res.end('forbidden'); }
+  if (f !== DIST && !f.startsWith(DIST + path.sep)) { res.writeHead(403); return res.end('forbidden'); }
   if (!fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(DIST, 'index.html');
   if (!fs.existsSync(f)) { res.writeHead(503, { 'Content-Type': 'text/plain' }); return res.end('The app is not built yet. Run: npm run build'); }
   res.writeHead(200, {
@@ -102,7 +125,18 @@ function serveStatic(res, pathname) {
   fs.createReadStream(f).pipe(res);
 }
 
+/** A request that goes wrong (such as a malformed address) gets an error; it never takes the server down with it. */
 export async function handler(req, res) {
+  try {
+    await route(req, res);
+  } catch (e) {
+    console.error('request failed:', e && e.message);
+    if (!res.headersSent) res.writeHead(e instanceof URIError || e?.code === 'ERR_INVALID_URL' ? 400 : 500, { 'Content-Type': 'application/json' });
+    res.end('{"error":"bad request"}');
+  }
+}
+
+async function route(req, res) {
   const u = new URL(req.url, 'http://localhost');
   if (!u.pathname.startsWith('/api/')) return serveStatic(res, u.pathname);
   if (ffmpegRoute(req, res, u)) return; // /api/probe, /api/remux, /api/ffmpeg, /api/subextract

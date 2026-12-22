@@ -766,6 +766,12 @@ export function mergeProfileBlob(
   };
 }
 
+/** History and diary of one profile cleared at `at`: copies still in the cloud from before that do not come back. */
+export function clearProfileBlobHistory(blob: SyncedProfileBlob | null, at: number): SyncedProfileBlob {
+  const base = blob || mergeProfileBlob(null, null);
+  return { ...base, history: { ...base.history, entries: {}, clearedAt: at }, watchLog: {} };
+}
+
 export function profileDataFromBlob(blob: SyncedProfileBlob): ProfileData {
   return {
     myList: myListFromLedger(blob.myList),

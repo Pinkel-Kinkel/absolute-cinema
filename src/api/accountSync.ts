@@ -76,6 +76,7 @@ import {
   mergeItemsMap,
   mergeMyListLedger,
   mergeProfileBlob,
+  clearProfileBlobHistory,
   mergeProfilesLedger,
   mergeRatingsLedger,
   mergeScalarLww,
@@ -1034,6 +1035,13 @@ function handleLocalStoreChange(prev: AppState, next: AppState) {
         if (!nextKeys.has(k)) nextBlob.watchLog[k] = { deleted: true, updatedAt: now };
       }
     }
+    if (prev.history !== next.history) {
+      const gone = (nextBlob.history.deletedVideos ??= {});
+      for (const [id, old] of Object.entries(prev.history)) {
+        const kept = next.history[id];
+        if (kept) for (const vid of Object.keys(old.videos || {})) if (!kept.videos?.[vid]) gone[vid] = now;
+      }
+    }
     if (prev.ratings !== next.ratings) {
       for (const id of Object.keys(prev.ratings)) {
         if (next.ratings[id] === undefined) nextBlob.ratings[id] = { value: null, updatedAt: now };
@@ -1893,11 +1901,19 @@ export function initAccountSystem(): void {
   onStoreChange(handleLocalStoreChange);
   onHistoryCleared((at) => {
     if (applyingRemote) return;
-    ledger.historyClearedAt = at;
     ledger.watchedRanges = {};
+    markDirty('watchedRanges', at);
+    const s = getState();
+    if (s.activeProfile !== primaryProfileId(s)) {
+      // another profile's history was cleared: the main profile's cloud history must stay
+      ledger.extraProfiles[s.activeProfile] = clearProfileBlobHistory(ledger.extraProfiles[s.activeProfile] || null, at);
+      markDirty(`profile_${s.activeProfile}`, at);
+      persistLedger();
+      return;
+    }
+    ledger.historyClearedAt = at;
     markDirty('history', at);
     markDirty('watchLog', at);
-    markDirty('watchedRanges', at);
     persistLedger();
   });
   onWatchedRangesChange((map) => {

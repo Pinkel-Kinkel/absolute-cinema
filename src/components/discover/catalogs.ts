@@ -10,6 +10,7 @@ import { fromTmdb, genreToTmdb, img as tmdbImg, peekDigitalOut, peekImdbTmdbMap,
 import { tFor } from '../../i18n';
 import { buildProfile, isRecommendationCatalog, recommend, shouldPrependNewBigFilms, wellKnownEnough, withRecommendationVotes } from '../../lib/recommend';
 export { isRecommendationCatalog, shouldPrependNewBigFilms };
+import { DAILY_TV_GENRES, isNicheLocal } from '../../lib/nicheLocal.ts';
 import { imdbVotes } from '../../api/ratings';
 import { addToSearchIndex, getState } from '../../store';
 import type { Item, Kind, Lang } from '../../types';
@@ -794,7 +795,7 @@ async function fetchTmdbDiscover(opts: {
 
   if (mode === 'popular') {
     params.sort_by = 'popularity.desc';
-    params['vote_count.gte'] = anime ? 25 : genre || year ? 20 : 80;
+    params['vote_count.gte'] = anime ? 25 : year ? 20 : genre ? 100 : t === 'tv' ? 400 : 80;
   } else if (mode === 'new') {
     const dateKey = t === 'movie' ? 'primary_release_date' : 'first_air_date';
     params.sort_by = `${dateKey}.desc`;
@@ -806,9 +807,14 @@ async function fetchTmdbDiscover(opts: {
     params['vote_count.gte'] = minTopVotes;
     if (genre !== 'Documentary') params.without_genres = '99,10755';
   }
+  // talk shows and the like also carry the Comedy or Drama tag: out, unless that kind of show was asked for
+  const daily = DAILY_TV_GENRES.split(',');
+  if (t === 'tv' && !anime && !String(withGenres || '').split(/[,|]/).some((g) => daily.includes(g))) {
+    params.without_genres = [params.without_genres, DAILY_TV_GENRES].filter(Boolean).join(',');
+  }
 
   const j = await tmdbReq(`/discover/${t}`, key, params);
-  let rawResults: any[] = (j.results || []).filter((r: any) => r.poster_path);
+  let rawResults: any[] = (j.results || []).filter((r: any) => r.poster_path && (anime || year || !isNicheLocal(r)));
   if (mode === 'top') {
     rawResults = [...rawResults].sort((a, b) =>
       bayesianScore(Number(b.vote_average) || 0, Number(b.vote_count) || 0, minTopVotes)

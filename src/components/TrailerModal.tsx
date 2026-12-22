@@ -337,8 +337,9 @@ export function TrailerModal({ videos, lang, onClose, onExhausted }: {
       <motion.div className="modal-frame" role="dialog" aria-label={t('trailer')} aria-modal="true" initial={{ opacity: 0, scale: 0.9, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95 }}>
         <div ref={host} style={{ width: '100%', height: '100%', position: 'absolute', inset: 0 }} />
         {status && <div role="status" style={{ position: 'absolute', bottom: 12, insetInline: 12, background: '#111', padding: 8, textAlign: 'center' }}>{t(status === 'next' ? 'trailerTryingNext' : 'trailerUnavailable')}</div>}
-        <button className="icon-btn" style={{ position: 'absolute', top: 10, insetInlineEnd: 10, background: 'rgba(0,0,0,.6)' }} onClick={onClose} aria-label={t('back')}><IconX /></button>
       </motion.div>
+      {/* in the corner of the screen: inside the frame it covered YouTube's own settings button */}
+      <button className="icon-btn" style={{ position: 'absolute', top: 'max(16px, env(safe-area-inset-top))', insetInlineEnd: 16, zIndex: 92, background: 'rgba(0,0,0,.6)' }} onClick={onClose} aria-label={t('back')}><IconX /></button>
     </div>
   );
 

@@ -263,7 +263,7 @@ export function matchPercent(p: Profile, it: Item) {
   // a title with no genres can't be judged at all: no percentage rather than an invented one
   if (!it.genres?.length) return null;
   const rating = (it.imdbRating || it.tmdbRating || 6.5) - 6.5;
-  const x = tasteScore(p, it) * 10 + rating * 0.2;
+  const x = onFullScale(p, tasteScore(p, it) * 10 + rating * 0.2, it);
   // Checked offline on a real profile (each liked/finished title hidden in turn, against 700 popular titles never
   // watched): it ranks the hidden title above an unwatched one 74% of the time (the old average-taste score: 52%, i.e. chance).
   // An ordinary popular title lands near 68%, the top 3% of them above 90%.
@@ -275,6 +275,24 @@ export function matchPercent(p: Profile, it: Item) {
   const lang = languageOf(it);
   const unfamiliar = lang && p.languageTotal > 0 && (p.languages.get(lang) || 0) / p.languageTotal < 0.03;
   return Math.max(40, Math.min(unfamiliar ? 72 : 98, pct));
+}
+// The more titles a profile has, the closer its nearest ones get, so the same film scores higher on a big profile.
+// [titles in the profile, score of an ordinary popular title, score of the top 3%], measured on random parts of a large one.
+// Without this every title showed ~40% until a profile had about a hundred titles.
+const SCALE_RICH = [[3, 0.7, 1.8], [12, 0.9, 1.9], [35, 1.57, 2.65], [100, 2.26, 3.37], [450, 3.11, 4.09]];
+const SCALE_SPARSE = [[3, 2.22, 5.0], [12, 2.96, 5.2], [35, 5.25, 7.19], [100, 6.57, 8.47], [450, 8.21, 9.8]];
+/** A score from a small profile, moved onto the scale of a full one (little evidence also moves it less from the middle). */
+function onFullScale(p: Pick<Profile, 'sigs'>, x: number, it: Item) {
+  const t = it.cast?.length ? SCALE_RICH : SCALE_SPARSE;
+  const full = t[t.length - 1];
+  const n = Math.max(t[0][0], p.sigs.length);
+  if (n >= full[0]) return x;
+  const i = t.findIndex((r) => r[0] > n);
+  const a = t[i - 1], b = t[i];
+  const k = Math.log(n / a[0]) / Math.log(b[0] / a[0]);
+  const mid = a[1] + (b[1] - a[1]) * k, top = a[2] + (b[2] - a[2]) * k;
+  const sure = Math.min(1, 0.6 + n / 50);
+  return full[1] + (x - mid) * (full[2] - full[1]) / (top - mid) * sure;
 }
 /** The taste score of a title that knows only its genres, moved onto the scale of a title with full cast,
  *  so lists mixing both are ordered the way their percentages read. */
@@ -390,7 +408,7 @@ export function recommend(p: Profile, pool: Item[], limit = 24, opts: RecommendO
     // Subtract a profile-scaled penalty: multiplying negative scores would promote them.
     const penalty = unfamiliar ? Math.max(1, p.norm) * 2 : 0;
     const s = p.sigs.length
-      ? coBoost + onRichScale(tasteScore(p, it) * 10 + rating * 0.2, it) * 0.8 + rating * 0.7 + vb * 1.5 - (unfamiliar ? 3 : 0)
+      ? coBoost + onRichScale(onFullScale(p, tasteScore(p, it) * 10 + rating * 0.2, it), it) * 0.8 + rating * 0.7 + vb * 1.5 - (unfamiliar ? 3 : 0)
       : coBoost + affinity(p, it) + rating * (p.total ? (p.total / Math.max(1, p.signals)) * 0.12 : 1) + vb * 1.2 - penalty;
     scored.push({ it, s });
   }

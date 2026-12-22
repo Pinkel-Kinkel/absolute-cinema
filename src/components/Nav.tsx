@@ -250,6 +250,8 @@ function NavSearch({ path }: { path: string }) {
     if (!onSearch) {
       setVal('');
       setOpen(false);
+      // a field left focused on another screen would reopen search the next time the window regains focus
+      if (document.activeElement === input.current) input.current?.blur();
     } else if (document.activeElement !== input.current) {
       setVal(fromRoute());
       // Only focus when visible (on phone widths NavSearch is hidden; on TV never pop the keyboard automatically)

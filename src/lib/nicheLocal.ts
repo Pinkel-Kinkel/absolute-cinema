@@ -1,3 +1,7 @@
+// Daily television (news, talk shows, soaps, reality) tops TMDB's popularity in every country because it airs every day.
+// It stays out of the general 'popular series' lists; choosing such a genre still shows it.
+export const DAILY_TV_GENRES = '10763,10764,10766,10767'; // TMDB: news, reality, soap, talk
+
 /**
  * A local hit with few ratings (a Turkish or Chinese series trending on a few dozen votes) is not something
  * people abroad watch: kept out of the general rows and recommendations. English and Hebrew titles stay,

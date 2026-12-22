@@ -20,7 +20,8 @@ test('TV detail layout: horizontal action row, hidden Download & floating poster
   assert.match(detailTsx, /!isTv \? \(\s*<motion\.div className="detail-side"/);
 
   // CSS checks: scoped under :root.tv, horizontal action row, no floating poster, muted un-underlined cast/director
-  assert.match(stylesCss, /:root\.tv \.detail-actions\s*\{\s*flex-direction:\s*row;\s*flex-wrap:\s*nowrap;/);
+  assert.match(stylesCss, /:root\.tv \.detail-actions\s*\{\s*flex-direction:\s*row;/);
+  assert.match(stylesCss, /:root\.tv \.detail-actions > \*\s*\{\s*flex-shrink:\s*0;/); // labels are never cut inside their buttons
   assert.match(stylesCss, /:root\.tv \.detail-backdrop::after\s*\{/);
   assert.match(detailCss, /:root\.tv \.detail \.detail-side\s*\{\s*display:\s*none\s*!important;\s*\}/);
   assert.match(detailCss, /:root\.tv \.detail \.people \.person-link\s*\{[^}]*border-bottom:\s*0;/);
