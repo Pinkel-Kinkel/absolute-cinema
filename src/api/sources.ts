@@ -3,6 +3,7 @@
 import { CapacitorHttp } from '@capacitor/core';
 import { getJson, withTimeout } from './http';
 import { runMode } from './backendClient';
+import { isTizenApp } from '../lib/tizen.ts';
 import type { Kind, StreamInfo } from '../types';
 import {
   createRdCache,
@@ -74,10 +75,26 @@ export async function fetchTorrentioStreams(
   }
 }
 
+/** Samsung TV app: plain fetch. Redirects are refused, so the key never follows one to another site. */
+const tizenRdTransport: RdTransport = async (url, opts) => {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs);
+  const onAbort = () => ctrl.abort();
+  opts.signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const r = await fetch(url, { method: opts.method, headers: opts.headers, body: opts.body, credentials: 'omit', redirect: 'error', signal: ctrl.signal });
+    return { ok: r.ok, status: r.status, json: await r.json().catch(() => null) };
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', onAbort);
+  }
+};
+
 /** Direct native HTTP transport for Android phone/TV: sends the RD key ONLY to https://api.real-debrid.com. */
 const nativeRdTransport: RdTransport = async (url, opts) => {
   if (new URL(url).origin !== RD_ORIGIN) throw new Error('invalid rd target');
   if (opts.signal?.aborted) throw new Error('aborted');
+  if (isTizenApp()) return tizenRdTransport(url, opts);
   const r = await CapacitorHttp.request({
     url,
     method: opts.method,

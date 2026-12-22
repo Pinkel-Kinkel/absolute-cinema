@@ -1,3 +1,4 @@
+import { siteFile } from '../lib/tizen';
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -585,7 +586,7 @@ export function ProfilePicker({
   return (
     <motion.div className="pg-screen" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.28 }}>
       <div className="pg-brand" aria-hidden="true">
-        <img className="pg-brand-icon" src="./favicon.svg" alt="" width={28} height={28} />
+        <img className="pg-brand-icon" src={siteFile('favicon.svg')} alt="" width={28} height={28} />
         <span className="pg-brand-name" dir="ltr">ABSOLUTE CINEMA</span>
       </div>
 

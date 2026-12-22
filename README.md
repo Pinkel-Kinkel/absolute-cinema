@@ -8,6 +8,7 @@
 |---|---|---|
 | **מחשב (Windows)** | [pinkel-kinkel.github.io/absolute-cinema/pc](https://pinkel-kinkel.github.io/absolute-cinema/pc) | מורידים את `AbsoluteCinema-Setup.exe`, מפעילים, וזהו. נוצר קיצור דרך בשולחן העבודה ובתפריט התחל. אין צורך להתקין Node או ffmpeg. |
 | **טלפון / טלוויזיה (Android)** | [pinkel-kinkel.github.io/absolute-cinema/apk](https://pinkel-kinkel.github.io/absolute-cinema/apk) | בטלוויזיה: אפליקציית **Downloader**, ולהקליד את הכתובת. מתקינים את `AbsoluteCinema.apk`. |
+| **טלוויזיית Samsung (Tizen 6.5 ומעלה)** | `node scripts/build-tizen.mjs` | בונה את `tizen/build/AbsoluteCinema.wgt`. מתקינים מהמחשב כשהטלוויזיה במצב מפתחים (צריך חשבון Samsung לחתימה). לניגון טורנטים צריך Real-Debrid. |
 
 > Windows עשוי להציג "Windows protected your PC" כי הקובץ לא חתום דיגיטלית: **More info ← Run anyway**.
 

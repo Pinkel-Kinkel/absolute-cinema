@@ -1,3 +1,4 @@
+import { siteFile } from '../lib/tizen';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLang, useT } from '../i18n';
 import {
@@ -593,7 +594,7 @@ export function BrowserSignInWait() {
   const steps = useSignInSteps();
   const [build, setBuild] = useState('');
   useEffect(() => {
-    fetch('./version.json', { cache: 'no-store' }).then((r) => r.json()).then((v) => setBuild(String(v?.commit || '').slice(0, 7))).catch(() => {});
+    fetch(siteFile('version.json'), { cache: 'no-store' }).then((r) => r.json()).then((v) => setBuild(String(v?.commit || '').slice(0, 7))).catch(() => {});
   }, []);
   // the step-by-step trace is for debugging only (?debug=1), never shown to users
   const debug = /[?&]debug=1/.test(location.search + location.hash);

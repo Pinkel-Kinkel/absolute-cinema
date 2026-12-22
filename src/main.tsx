@@ -10,7 +10,9 @@ import { UpdateToast } from './components/UpdateToast';
 import { getState, loadFromServer, useStore } from './store';
 import { initAccountSystem } from './api/accountSync';
 import { startTvNav } from './lib/tvnav';
+import { startTizen } from './lib/tizen';
 
+startTizen(); // first: its key names feed the TV navigation
 startTvNav();
 
 // Android fallback: if loaded from the bundled assets while offline, switch to the hosted UI once reachable

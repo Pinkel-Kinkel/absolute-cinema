@@ -1,3 +1,4 @@
+import { siteFile } from '../lib/tizen';
 import { useEffect } from 'react';
 import { runMode } from '../api/backendClient';
 import { getState } from '../store';
@@ -62,7 +63,7 @@ export function UpdateToast() {
 
     const checkLocalVersion = async () => {
       try {
-        const r = await fetch('./version.json', { cache: 'no-store' });
+        const r = await fetch(siteFile('version.json'), { cache: 'no-store' });
         if (!r.ok || cancelled) return;
         const info: VersionInfo = await r.json();
         if (!info || typeof info.build !== 'string' || !info.build || cancelled) return;

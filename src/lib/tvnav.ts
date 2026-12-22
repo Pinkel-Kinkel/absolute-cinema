@@ -1,10 +1,12 @@
 // Remote-control navigation for Android TV: arrow keys move focus cleanly (fast O(1) inside rows/rail,
 // spatial across sections, trapped inside open modals/menus), OK presses, Back closes overlays or steps back.
+import { exitTizenApp, isTizenApp } from './tizen.ts';
+
 const TV_UA = /\b(Android TV|GoogleTV|Google TV|AFT\w*|BRAVIA|SmartTV|SMART-TV|Tizen|WebOS|HbbTV|Chromecast)\b/i;
 
 export function isTV() {
   try { if (localStorage.getItem('ac-tv') === '1') return true; } catch { /* ignore */ }
-  if (TV_UA.test(navigator.userAgent) || new URLSearchParams(location.search).has('tv')) return true;
+  if (isTizenApp() || TV_UA.test(navigator.userAgent) || new URLSearchParams(location.search).has('tv')) return true;
   // many Android TV boxes (e.g. GO700FR) do not say "TV" in their browser name: an Android device
   // without a touch screen is a TV (phones and tablets always report touch points)
   return /Android/i.test(navigator.userAgent) && (navigator.maxTouchPoints || 0) === 0 && !matchMedia('(pointer: fine)').matches;
@@ -881,7 +883,7 @@ export function startTvNav() {
     if (e.key !== 'Escape' && e.key !== 'GoBack' && e.key !== 'BrowserBack') return;
     if (document.querySelector('.player')) return; // Player.tsx handles its own Escape / fullscreen exit
     if (document.querySelector('.pg-screen .pg-tile.managing')) return; // ProfilePicker exits manage mode
-    triggerTvBack();
+    if (!triggerTvBack()) exitTizenApp();
     e.preventDefault();
     e.stopImmediatePropagation();
   }, false);

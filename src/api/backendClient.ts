@@ -1,13 +1,16 @@
 // Where /api/* runs:
 //  - on the computer: the local server (same core, Node)
 //  - in the Android app: the core runs inside the app; requests go out through native HTTP (no CORS)
+//  - in the Samsung TV app: the same, with plain fetch (a packaged TV app has no CORS limits)
 //  - on iPhone (web app): the core runs in the page; requests go through a small online proxy
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { createBackend, type Resp } from '../core/backend';
+import { isTizenApp, siteFile } from '../lib/tizen.ts';
 
 const native = Capacitor.isNativePlatform();
+const tizen = isTizenApp();
 const proxy: string | undefined = import.meta.env.VITE_PROXY;
-export const runMode: 'server' | 'native' | 'proxy' = native ? 'native' : proxy ? 'proxy' : 'server';
+export const runMode: 'server' | 'native' | 'proxy' = native || tizen ? 'native' : proxy ? 'proxy' : 'server';
 
 function b64ToBytes(b64: string) {
   const bin = atob(b64);
@@ -46,6 +49,19 @@ async function nativeFetch(url: string, init: { method?: string; headers?: Recor
   return makeResp(r.status, r.headers as Record<string, string>, bytes);
 }
 
+async function directFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}, ms = 20000): Promise<Resp> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const r = await fetch(url, { method: init.method || 'GET', headers: init.headers, body: init.body, credentials: 'omit', signal: ctrl.signal });
+    const headers: Record<string, string> = {};
+    r.headers.forEach((v, k) => { headers[k] = v; });
+    return makeResp(r.status, headers, new Uint8Array(await r.arrayBuffer()));
+  } finally {
+    clearTimeout(t);
+  }
+}
+
 async function proxyFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}, ms = 20000): Promise<Resp> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
@@ -65,7 +81,8 @@ async function proxyFetch(url: string, init: { method?: string; headers?: Record
 let local: ReturnType<typeof createBackend> | null = null;
 function localBackend() {
   return (local ??= createBackend({
-    fetch: native ? nativeFetch : proxyFetch,
+    fetch: native ? nativeFetch : tizen ? directFetch : proxyFetch,
+    imdbBinUrl: tizen ? siteFile('imdb-ratings.bin') : undefined,
     load: async (name) => { try { return JSON.parse(localStorage.getItem('ac-core-' + name) || 'null'); } catch { return null; } },
     save: (name, value) => { try { localStorage.setItem('ac-core-' + name, JSON.stringify(value)); } catch { /* storage full: cache only */ } },
   }));

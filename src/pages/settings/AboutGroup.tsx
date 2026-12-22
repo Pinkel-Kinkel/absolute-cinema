@@ -1,3 +1,4 @@
+import { siteFile } from '../../lib/tizen';
 import { useEffect, useState } from 'react';
 import { useT } from '../../i18n';
 import { runMode } from '../../api/backendClient';
@@ -20,7 +21,7 @@ export function AboutGroup() {
 
   useEffect(() => {
     let live = true;
-    fetch('./version.json', { cache: 'no-store' })
+    fetch(siteFile('version.json'), { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
         if (live && j && typeof j === 'object') setInfo(j as VersionInfo);
@@ -44,7 +45,7 @@ export function AboutGroup() {
           }
         }
       }
-      const r = await fetch('./version.json', { cache: 'no-store' });
+      const r = await fetch(siteFile('version.json'), { cache: 'no-store' });
       if (r.ok) {
         const latest = (await r.json()) as VersionInfo;
         if (latest?.build && info?.build && latest.build !== info.build) {

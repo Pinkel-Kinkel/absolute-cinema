@@ -1,4 +1,5 @@
 // Reads what a stream addon says about a stream (quality, size, audio language) from its text.
+import { isTizenApp } from './tizen.ts';
 import type { StreamInfo } from '../types';
 
 const FLAGS: Record<string, string> = {
@@ -258,9 +259,10 @@ export function isWebmContainer(hint?: AudioContainerHint): boolean {
  * True when an ffprobe audio codec is safe for direct browser playback without remux:
  * aac and mp3 anywhere; opus and vorbis only in WebM.
  */
-export function isBrowserSafeAudio(codec?: string, container?: AudioContainerHint): boolean {
+export function isBrowserSafeAudio(codec?: string, container?: AudioContainerHint, samsung = isTizenApp()): boolean {
   if (!codec) return false;
   const c = codec.toLowerCase().trim();
+  if (samsung && /^(e?ac-?3|opus|pcm_s16le)$/.test(c)) return true;
   if (c === 'aac' || c === 'mp3') return true;
   if (c === 'opus' || c === 'vorbis') return isWebmContainer(container);
   return false;
@@ -284,10 +286,14 @@ export function likelyCompatibleAudio(s: Pick<StreamInfo, 'name' | 'title' | 'fi
   return false;
 }
 
+// a Samsung TV decodes Dolby Digital (Plus) itself; DTS and TrueHD stay silent on its 2024 models
+const SAMSUNG_SILENT_RE = /(?:^|[^a-z0-9])(truehd|dts(?:[\s._:-]?(?:hd|ma|x|es))*|mlp|flac)(?:[\s._-]*\d(?:\.\d)?)?(?=$|[^a-z0-9])/i;
+
 /** Likely carries E-AC3 / AC3 / TrueHD / DTS / FLAC / PCM (or Opus/Vorbis outside WebM) that browsers cannot decode directly. */
-export function likelyUnsupportedAudio(s: Pick<StreamInfo, 'name' | 'title' | 'filename' | 'url'>): boolean {
+export function likelyUnsupportedAudio(s: Pick<StreamInfo, 'name' | 'title' | 'filename' | 'url'>, samsung = isTizenApp()): boolean {
   if (likelyCompatibleAudio(s)) return false;
   const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
+  if (samsung) return SAMSUNG_SILENT_RE.test(text);
   if (UNSUPPORTED_AUDIO_RE.test(text)) return true;
   if (WEBM_AUDIO_NAME_RE.test(text) && !isWebmContainer({ url: s.url, filename: s.filename || s.title })) return true;
   return false;

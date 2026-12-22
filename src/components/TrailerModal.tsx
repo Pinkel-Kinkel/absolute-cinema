@@ -6,6 +6,8 @@ import { tFor, useT } from '../i18n';
 import { buildTrailerPlayerVars, nextTrailerTimeState, resolveTrailerRemoteAction, shouldSkipTrailer, trailerKeys } from '../lib/trailers';
 export { buildTrailerPlayerVars, nextTrailerTimeState, resolveTrailerRemoteAction, type TrailerRemoteAction } from '../lib/trailers';
 import { isFocusableControl, restoreTvFocus, setTvPlayerViewport } from '../lib/tvnav';
+import { isTizenApp } from '../lib/tizen';
+import { RelayPlayer } from '../lib/ytRelay';
 import type { Lang } from '../types';
 
 interface Player {
@@ -31,6 +33,7 @@ function fmtTime(sec: number): string {
 }
 
 function loadApi(): Promise<YoutubeApi> {
+  if (isTizenApp()) return Promise.resolve({ Player: RelayPlayer });
   const win = window as YoutubeWindow;
   if (win.YT?.Player) return Promise.resolve(win.YT);
   if (apiPromise) return apiPromise;

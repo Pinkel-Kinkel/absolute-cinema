@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}iframe{width:100%;height:100%;border:0}</style>
+<script>
+// Trailer frame for the Samsung TV app: YouTube needs a real web page around it. Messages pass both ways.
+(function () {
+  var YT = 'https://www.youtube-nocookie.com';
+  var q = new URLSearchParams(location.search);
+  var id = q.get('v') || '';
+  if (!/^[\w-]{6,20}$/.test(id)) return;
+  q.delete('v');
+  q.set('enablejsapi', '1');
+  q.set('origin', location.origin);
+  var f = document.createElement('iframe');
+  f.allow = 'autoplay; encrypted-media; fullscreen';
+  f.src = YT + '/embed/' + id + '?' + q.toString();
+  document.documentElement.appendChild(f);
+  addEventListener('message', function (e) {
+    if (e.source === f.contentWindow && e.origin === YT) parent.postMessage(e.data, '*');
+    else if (e.source === parent && parent !== window) f.contentWindow.postMessage(e.data, YT);
+  });
+})();
+</script>

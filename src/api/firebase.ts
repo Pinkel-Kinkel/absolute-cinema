@@ -38,6 +38,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { Capacitor } from '@capacitor/core';
+import { isTizenApp } from '../lib/tizen.ts';
 import { firebaseConfig } from './firebaseConfig.ts';
 import { isTV } from '../lib/tvnav.ts';
 import type { ProfileMeta } from '../types.ts';
@@ -369,7 +370,7 @@ export function getSignInUiCapabilities(): SignInUiCapabilities {
     isTv: safeIsTV(),
     isCapacitorNative: isCapacitorNative(),
     isNativePluginAvailable: isNativeFirebaseAuthAvailable(),
-    isEmbeddedWebView: isEmbeddedAndroidWebView(),
+    isEmbeddedWebView: isEmbeddedAndroidWebView() || isTizenApp(), // no Google popup on a Samsung TV: pair with a code
     userAgent: typeof navigator !== 'undefined' ? navigator.userAgent || '' : '',
   });
 }
@@ -415,6 +416,7 @@ export function isGoogleSignInCancelled(err: unknown): boolean {
 export function detectDeviceMeta(): { name: string; type: DevicePlatform } {
   if (typeof navigator === 'undefined') return { name: 'Device', type: 'web' };
   const ua = navigator.userAgent || '';
+  if (isTizenApp()) return { name: 'Samsung TV', type: 'tv' };
   if (safeIsTV()) return { name: 'Android TV', type: 'tv' };
   if (isCapacitorNative() || isEmbeddedAndroidWebView() || /Android/i.test(ua)) {
     const modelMatch = /;\s*([^;)]+)\s+Build\//i.exec(ua);

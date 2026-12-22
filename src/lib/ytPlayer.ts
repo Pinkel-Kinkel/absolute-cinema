@@ -2,6 +2,8 @@
 // shown only once YouTube reports it is really playing (no stutter while it buffers), looped by seeking
 // back instead of a 'playlist' (which adds previous/next buttons), and unmutable with a real button.
 import { useEffect, useRef, useState, type RefObject } from 'react';
+import { isTizenApp } from './tizen.ts';
+import { isTrailerOrigin, relayTrailerUrl } from './ytRelay.ts';
 
 export function backgroundTrailerUrl(videoId: string, opts: { start?: number; lang?: string } = {}): string {
   const p = new URLSearchParams({
@@ -11,6 +13,7 @@ export function backgroundTrailerUrl(videoId: string, opts: { start?: number; la
   if (opts.start) p.set('start', String(opts.start));
   if (opts.lang) p.set('hl', opts.lang);
   if (typeof location !== 'undefined' && /^https?:\/\//i.test(location.origin)) p.set('origin', location.origin);
+  if (isTizenApp()) return relayTrailerUrl(videoId, p);
   return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?${p.toString()}`;
 }
 
@@ -33,7 +36,7 @@ export function useBackgroundTrailer(frame: RefObject<HTMLIFrameElement>, key: s
     if (!key) return;
     let reveal = 0;
     const onMsg = (e: MessageEvent) => {
-      if (typeof e.data !== 'string' || !/youtube/.test(e.origin) || e.source !== frame.current?.contentWindow) return;
+      if (typeof e.data !== 'string' || !isTrailerOrigin(e.origin) || e.source !== frame.current?.contentWindow) return;
       let d: any;
       try { d = JSON.parse(e.data); } catch { return; }
       const state = d?.event === 'onStateChange' ? d.info : d?.event === 'infoDelivery' ? d.info?.playerState : undefined;

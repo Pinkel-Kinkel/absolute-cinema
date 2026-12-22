@@ -23,3 +23,6 @@ android/capacitor-cordova-android-plugins/build/
 desktop/bin/*.exe
 desktop/bin/*.pdb
 desktop/node/
+
+# Samsung TV package
+tizen/build/
