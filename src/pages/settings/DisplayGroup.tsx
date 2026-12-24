@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { updateSettings, useStore } from '../../store';
 import { useT } from '../../i18n';
+import { nativeHomeSupported, setNativeHome } from '../../lib/nativeHome';
+import { useNativeHomeOn } from '../../components/NativeHome';
 import {
   MAX_SPOTLIGHT_CATALOGS,
   SpotlightPicker,
@@ -43,6 +45,7 @@ export function DisplayGroup() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [addonsKey, s.lang]);
 
+  const nativeHome = useNativeHomeOn();
   const activeEntries = resolveActiveSpotlightEntries(s.spotlightCatalogs, entries);
 
   return (
@@ -74,6 +77,9 @@ export function DisplayGroup() {
       </SettingsCard>
 
       <SettingsCard title={t('secHome')}>
+        {nativeHomeSupported() ? (
+          <SettingsSwitchRow title={t('nativeHome')} description={t('nativeHomeHint')} checked={nativeHome} onChange={setNativeHome} />
+        ) : null}
         <SettingsSwitchRow
           title={t('spotlightShow')}
           description={t('spotlightShowHint')}

@@ -19,6 +19,9 @@ import { api } from '../api/backendClient';
 import { interleaveSpotlight, SPOTLIGHT_MAX_ITEMS, SPOTLIGHT_PER_CATALOG } from './SpotlightPicker';
 import { usePhoneLayout } from './MobileTabs';
 import { restoreTvFocus } from '../lib/tvnav';
+import { useInNativeHome } from './NativeHome';
+import { tvLogo, tvSized } from '../lib/tvRow';
+import { proxyTmdbImg } from '../api/tmdb';
 import './hero.css';
 
 const SLIDE_MS = 9000;
@@ -26,6 +29,8 @@ const MAX_FEATURED = 4;
 const HAS_HEBREW = /[\u0590-\u05FF]/;
 // longer than the pause between presses, so the banner is redrawn after the remote stops and not under the next press
 const TV_HERO_FOCUS_DEBOUNCE_MS = 550;
+// the APK's own banner is cheap to redraw
+const NATIVE_HERO_DEBOUNCE_MS = 200;
 
 interface HeroMeta {
   name?: string;
@@ -75,6 +80,8 @@ export function Hero({
   const [paused, setPaused] = useState(false);
   // TV (like Netflix TV): the banner shows the poster the remote is on in the rows below it
   const [tvItem, setTvItem] = useState<Item | null>(null);
+  const native = useInNativeHome();
+  const focusEvent = native ? 'nh-focus-item' : 'tv-focus-item';
   useEffect(() => {
     if (!document.documentElement.classList.contains('tv')) return;
     let t = 0;
@@ -82,11 +89,11 @@ export function Hero({
       const item = (e as CustomEvent<Item>).detail;
       window.clearTimeout(t);
       // settle first: running along a row does not repaint the banner on every press
-      t = window.setTimeout(() => startTransition(() => setTvItem((cur) => (cur && cur.id === item.id ? cur : item))), TV_HERO_FOCUS_DEBOUNCE_MS);
+      t = window.setTimeout(() => startTransition(() => setTvItem((cur) => (cur && cur.id === item.id ? cur : item))), native ? NATIVE_HERO_DEBOUNCE_MS : TV_HERO_FOCUS_DEBOUNCE_MS);
     };
-    window.addEventListener('tv-focus-item', onFocusItem);
-    return () => { window.removeEventListener('tv-focus-item', onFocusItem); window.clearTimeout(t); };
-  }, []);
+    window.addEventListener(focusEvent, onFocusItem);
+    return () => { window.removeEventListener(focusEvent, onFocusItem); window.clearTimeout(t); };
+  }, [focusEvent, native]);
   const [trailer, setTrailer] = useState<string[] | null>(null);
   const [failedLogos, setFailedLogos] = useState<Record<string, true>>({});
   const [failedPosters, setFailedPosters] = useState<Record<string, true>>({});
@@ -147,6 +154,7 @@ export function Hero({
   const rtl = lang === 'he';
   // arrow keys move the banner while the page is at the top
   useEffect(() => {
+    if (native) return;
     const onStep = (e: Event) => {
       setTvItem(null);
       go((e as CustomEvent<number>).detail);
@@ -155,7 +163,14 @@ export function Hero({
     };
     window.addEventListener('hero-step', onStep);
     return () => window.removeEventListener('hero-step', onStep);
-  }, [list.length]);
+  }, [list.length, native]);
+  const nativeAct = useRef<(type: string, value: unknown) => void>(() => {});
+  useEffect(() => {
+    if (!native) return;
+    const on = (e: Event) => { const d = (e as CustomEvent<{ type: string; value: unknown }>).detail; nativeAct.current(d.type, d.value); };
+    window.addEventListener('nh-hero', on);
+    return () => window.removeEventListener('nh-hero', on);
+  }, [native]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // the TV remote is handled by tvnav ('hero-step'); with a keyboard, only when nothing else has focus
@@ -248,6 +263,7 @@ export function Hero({
   }, [trailer]);
 
   if (!list.length) {
+    if (native) return null;
     if (isPhone) {
       return (
         <div className="hero-phone">
@@ -426,6 +442,43 @@ export function Hero({
   }
 
 
+  const openTrailer = () => {
+    setPaused(true);
+    getMeta(it.type, it.id).then((m) => { if (m.trailers?.length) setTrailer(m.trailers); else { setPaused(false); navigate(titleHref(it.type, it.id)); } }).catch(() => { setPaused(false); });
+  };
+  const facts = [it.year, curMeta?.runtime ? formatRuntime(curMeta.runtime, lang) : '', ...(it.genres || []).slice(0, 3).map((g) => genreLabel(g, lang))].filter(Boolean);
+
+  if (native) {
+    nativeAct.current = (type, value) => {
+      if (type === 'step') { setTvItem(null); go(Number(value) || 1); return; }
+      if (value === 'play') { if (!lockedText) navigate(titleHref(it.type, it.id) + '?play=1'); } else if (value === 'info') navigate(titleHref(it.type, it.id));
+      else if (value === 'trailer') openTrailer();
+    };
+    const state = {
+      id: it.id, title: displayName, logo: tvLogo(proxyTmdbImg(logoUrl || undefined), 528) || null, bg: tvSized(proxyTmdbImg(it.background), 1040) || null,
+      match: match ? `${match}% ${t('match')}` : null, imdb: heroImdb ? heroImdb.toFixed(1) : null, rt: heroRt !== undefined ? `${heroRt}%` : null,
+      facts: facts.join(' · '), desc: shownDesc || '',
+      buttons: [
+        { id: 'play', label: lockedText || t('play'), disabled: !!lockedText },
+        { id: 'info', label: t('moreInfo'), disabled: false },
+        { id: 'trailer', label: t('trailer'), disabled: false },
+      ],
+    };
+    return (
+      <>
+        <i hidden data-nh-hero={JSON.stringify(state)} />
+        {trailer ? (
+          <TrailerModal
+            videos={trailer}
+            lang={lang}
+            onClose={() => { setTrailer(null); setPaused(false); }}
+            onExhausted={() => { setTrailer(null); setPaused(false); toast(t('trailerUnavailable')); }}
+          />
+        ) : null}
+      </>
+    );
+  }
+
   const heroBody = (
     <>
       {logoUrl ? (
@@ -447,8 +500,7 @@ export function Hero({
       </div>
       {/* second line, plain text like a streaming service: 2026 · 2h 25m · Sci-Fi · Action */}
       <div className="hero-facts" dir="auto">
-        {[it.year, curMeta?.runtime ? formatRuntime(curMeta.runtime, lang) : '', ...(it.genres || []).slice(0, 3).map((g) => genreLabel(g, lang))]
-          .filter(Boolean).map((x, i) => <span key={i}>{x}</span>)}
+        {facts.map((x, i) => <span key={i}>{x}</span>)}
       </div>
       {shownDesc ? <p className="hero-desc" dir="auto">{shownDesc}</p> : null}
       <div className="hero-actions">
@@ -459,10 +511,7 @@ export function Hero({
         )}
         <button className="btn btn-glass" onClick={() => navigate(titleHref(it.type, it.id))}><IconInfo />{t('moreInfo')}</button>
         {/* the trailer comes from the title's details, fetched only when asked for */}
-        <button className="btn btn-glass" onClick={() => {
-          setPaused(true);
-          getMeta(it.type, it.id).then((m) => { if (m.trailers?.length) setTrailer(m.trailers); else { setPaused(false); navigate(titleHref(it.type, it.id)); } }).catch(() => { setPaused(false); });
-        }}><IconFilm />{t('trailer')}</button>
+        <button className="btn btn-glass" onClick={openTrailer}><IconFilm />{t('trailer')}</button>
       </div>
     </>
   );

@@ -223,7 +223,7 @@ function ContinueRow({ tab }: { tab: Tab }) {
     <ContinueCard key={h.item.id} entry={{ ...h, item: localized.lang === lang ? localized.items[h.item.id] || h.item : h.item }} index={i} onRemove={() => removeFromContinue(h.item.id)} />
   ));
   return (
-    <RowShell title={t('continueWatching')} count={list.length}>
+    <RowShell title={t('continueWatching')} count={list.length} kind="wide">
       {isTv ? cards : <AnimatePresence>{cards}</AnimatePresence>}
     </RowShell>
   );

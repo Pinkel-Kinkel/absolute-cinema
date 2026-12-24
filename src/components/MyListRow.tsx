@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import type { HistoryEntry, Item } from '../types';
-import { titleHref, watchHref } from '../router';
+import { navigate, titleHref, watchHref } from '../router';
 import { isItemWatched, useStore } from '../store';
 import { useLang, useT } from '../i18n';
 import { localizeSaved } from '../api/meta';
@@ -9,13 +9,15 @@ import { selectDisplayLogo } from '../api/tmdb';
 import { Img } from './ui';
 import { IconBack, IconFwd } from './Icons';
 import { whenRemoteQuiet } from '../lib/remoteQuiet';
-import { tvSized, TV_WIDE_PX } from '../lib/tvRow';
+import { tvLogo, tvSized, TV_WIDE_PX } from '../lib/tvRow';
 import { proxyTmdbImg } from '../api/tmdb';
 import { observeCard, useNameInLang } from './Cards';
 import { closeHoverPreview } from './HoverPreview';
 import { checkNewEpisode, episodeVideoId, findHistoryForItem } from '../lib/newEpisode';
 import { fetchMyListCardData, peekMyListCardData, type MyListCardData } from '../lib/newEpisodeFetch';
 import { dedupeSaved } from '../lib/savedDedupe';
+import { NhCardMark, useInNativeHome } from './NativeHome';
+import { NativeRow } from './Row';
 import './mylistRow.css';
 
 const MAX_ROW_ITEMS = 30;
@@ -36,7 +38,8 @@ const MyListCard = memo(function MyListCard({
   const lang = useLang();
   const tmdbKey = useStore((s) => s.settings.tmdbKey);
   const frameRef = useRef<HTMLDivElement>(null);
-  const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
+  const native = useInNativeHome();
+  const [near, setNear] = useState(() => native || typeof IntersectionObserver === 'undefined');
   const [failedLogos, setFailedLogos] = useState<Record<string, true>>({});
 
   useEffect(() => {
@@ -110,6 +113,17 @@ const MyListCard = memo(function MyListCard({
     const vid = episodeVideoId(item, epStatus.nextEpisode, data?.imdbId);
     return vid ? watchHref('series', item.id, vid) : `${titleHref('series', item.id)}?play=1`;
   }, [hasNewEp, epStatus.nextEpisode, item, data?.imdbId]);
+
+  if (native) return (
+    <NhCardMark
+      card={{
+        id: item.id, title: shownName, img: tvSized(proxyTmdbImg(primaryBg), TV_WIDE_PX), alt: bgCandidates, top: isPosterOnly || undefined,
+        logo: tvLogo(logoUrl, 260), newEp: hasNewEp ? t('newEpisode') : undefined,
+      }}
+      open={() => navigate(titleHref(item.type, item.id))}
+      focus={() => window.dispatchEvent(new CustomEvent('nh-focus-item', { detail: enrichedItem }))}
+    />
+  );
 
   const content = (
     <div className="mlcard-frame" ref={frameRef}>
@@ -241,7 +255,13 @@ export function MyListRow() {
     el.scrollBy({ left: amount, behavior: 'smooth' });
   };
 
+  const inNative = useInNativeHome();
   if (!list.length) return null;
+  if (inNative) return (
+    <NativeRow title={t('myList')} kind="list" count={list.length}>
+      {list.map((it, i) => <MyListCard key={it.id} item={it} localizedName={names[it.id]} history={history} index={i} />)}
+    </NativeRow>
+  );
 
   return (
     <section className="row mylist-row" aria-label={t('myList')}>

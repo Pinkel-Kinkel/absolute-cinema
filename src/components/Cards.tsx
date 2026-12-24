@@ -28,6 +28,7 @@ import {
   updateHoverPointer,
   useHoverPreviewActive,
 } from './HoverPreview';
+import { NhCardMark, useInNativeHome } from './NativeHome';
 import './preview.css';
 
 // ---------- the title's name in the app's language ----------
@@ -185,7 +186,8 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
   const instanceId = useId();
   const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
   const [isPreviewOpen, setPreviewOpen] = useState(false);
-  const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
+  const native = useInNativeHome();
+  const [near, setNear] = useState(() => native || typeof IntersectionObserver === 'undefined');
   useEffect(() => {
     if (near || !ref.current) return;
     return observeCard(ref.current, () => whenRemoteQuiet(() => setNear(true)));
@@ -208,6 +210,22 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
   const poster = heArt?.poster || basePoster;
   const hasRt = typeof r.rt === 'number' && !Number.isNaN(r.rt);
   const showTmdb = r.imdb === undefined && !hasRt && item.tmdbRating;
+
+  const finished = (h?.finished && item.type === 'movie' && !noStream && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid)))) || (h?.allWatched && item.type !== 'movie');
+  if (native) return (
+    <NhCardMark
+      card={{
+        id: item.id, title: shownName, sub: item.year ? String(item.year) : undefined,
+        img: tvSized(proxyTmdbImg(poster), TV_POSTER_PX), alt: [poster, basePoster].filter((x): x is string => !!x),
+        badge: match ? `${match}%` : undefined, low: !!match && match < 70,
+        imdb: r.imdb ? r.imdb.toFixed(1) : r.imdb === null ? t('imdbNew') : undefined,
+        star: showTmdb ? item.tmdbRating!.toFixed(1) : undefined,
+        progress: progress > 0.02 ? Math.round(progress * 100) / 100 : undefined, check: finished || undefined, note: noStream ? t(noStream) : undefined,
+      }}
+      open={() => navigate(titleHref(item.type, item.id))}
+      focus={() => window.dispatchEvent(new CustomEvent('nh-focus-item', { detail: item }))}
+    />
+  );
 
   const onEnter = isTv ? undefined : (e: PointerEvent) => {
     if (e.pointerType !== 'mouse') return;
@@ -252,7 +270,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
           ) : null}
           {noStream ? <span className="card-nostream">{t(noStream)}</span> : null}
           {progress > 0.02 ? <div className="card-progress"><span style={{ width: `${progress * 100}%` }} /></div> : null}
-          {(h?.finished && item.type === 'movie' && !noStream && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid)))) || (h?.allWatched && item.type !== 'movie') ? <span className="card-check"><IconCheck /></span> : null}
+          {finished ? <span className="card-check"><IconCheck /></span> : null}
         </div>
         <div className="card-label" dir="auto">{shownName}</div>
         {item.year ? <div className="card-year">{item.year}</div> : null}
@@ -295,6 +313,14 @@ export const ContinueCard = memo(function ContinueCard({ entry, onRemove, index 
     ? `${t('season')} ${entry.season} · ${t('episode')} ${entry.episode}${safeEpTitle ? ' · ' + safeEpTitle : ''}`
     : left ? `${left} ${t('minutesLeft')}` : '';
   const play = () => navigate(watchHref(it.type, it.id, entry.lastVideoId));
+  const native = useInNativeHome();
+  if (native) return (
+    <NhCardMark
+      card={{ id: it.id, title: name, sub: sub || undefined, img: bg, alt: wide ? [wide] : undefined, top: isPoster || undefined, progress: Math.max(0.02, Math.round(pct * 100) / 100) }}
+      open={play}
+      focus={() => window.dispatchEvent(new CustomEvent('nh-focus-item', { detail: it }))}
+    />
+  );
   const body = (
     <>
       <button className="wcard-inner" style={{ width: '100%' }} onClick={play} onFocus={isTv ? () => window.dispatchEvent(new CustomEvent('tv-focus-item', { detail: it })) : undefined} aria-label={name}>

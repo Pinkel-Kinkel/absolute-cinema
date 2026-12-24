@@ -1,6 +1,6 @@
 import { dropHypedObscure } from '../lib/obscure';
 import { getState } from '../store';
-import { startTransition, useEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react';
+import { startTransition, useEffect, useId, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 import type { Item } from '../types';
 import { PosterCard, SkeletonRow } from './Cards';
 import { IconBack, IconFwd } from './Icons';
@@ -9,12 +9,33 @@ import { closeHoverPreview } from './HoverPreview';
 import { TV_ROW_FIRST, tvRowLimit } from '../lib/tvRow';
 import { whenRemoteQuiet } from '../lib/remoteQuiet';
 import { idleSave } from '../lib/idleSave';
+import { useInNativeHome } from './NativeHome';
+import { watchRowNear } from '../lib/nativeHome';
 import './preview.css';
 
 // how far each row was opened, per screen: Back from a title page finds the same poster again
 const tvRowOpened = new Map<string, number>();
 
-export function RowShell({ title, sub, children, count }: { title: string; sub?: string; children: ReactNode; count: number }) {
+/** The row as the APK's Home reads it: hidden markers, more of them as the remote moves along the row. */
+export function NativeRow({ title, sub, kind, children, count }: { title: string; sub?: string; kind: 'poster' | 'wide' | 'list'; children: ReactNode; count: number }) {
+  const id = useId();
+  const ref = useRef<HTMLElement>(null);
+  const [limit, setLimit] = useState(TV_ROW_FIRST);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const on = (e: Event) => { const at = (e as CustomEvent<number>).detail; startTransition(() => setLimit((l) => tvRowLimit(l, at + 4, count))); };
+    el.addEventListener('nh-row-focus', on);
+    return () => el.removeEventListener('nh-row-focus', on);
+  }, [count]);
+  return <section hidden ref={ref} data-nh-row={id} data-nh-title={title} data-nh-sub={sub} data-nh-kind={kind}>{Array.isArray(children) ? children.slice(0, limit) : children}</section>;
+}
+
+export function RowShell(props: { title: string; sub?: string; children: ReactNode; count: number; kind?: 'poster' | 'wide' }) {
+  return useInNativeHome() ? <NativeRow {...props} kind={props.kind || 'poster'} /> : <WebRow {...props} />;
+}
+
+function WebRow({ title, sub, children, count }: { title: string; sub?: string; children: ReactNode; count: number }) {
   const track = useRef<HTMLDivElement>(null);
   const lang = useLang();
   const rtl = lang === 'he';
@@ -124,11 +145,13 @@ export function Row({ title, sub, load, deps = [], items: given }: { title: stri
   const [items, setItems] = useState<Item[] | null>(given || null);
   const [visible, setVisible] = useState(false);
   const [failed, setFailed] = useState(false);
+  const native = useInNativeHome();
 
   useEffect(() => {
     if (given) { setItems(given); return; }
     const el = ref.current;
     if (!el) return;
+    if (native) return watchRowNear(el, () => setVisible(true));
     const io = new IntersectionObserver((e) => { if (e[0].isIntersecting) { setVisible(true); io.disconnect(); } }, { rootMargin: document.documentElement.classList.contains('tv') ? '1000px 0px' : '600px 0px' });
     io.observe(el);
     return () => io.disconnect();
@@ -155,14 +178,14 @@ export function Row({ title, sub, load, deps = [], items: given }: { title: stri
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, ...deps]);
 
-  if (failed || (items && !items.length)) return <div ref={ref} />;
+  if (failed || (items && !items.length)) return <div ref={ref} data-nh-slot={native ? '' : undefined} />;
   return (
-    <div ref={ref}>
+    <div ref={ref} data-nh-slot={native ? '' : undefined}>
       {items ? (
         <RowShell title={title} sub={sub} count={items.length}>
           {items.map((it, i) => <PosterCard key={it.id} item={it} index={i} />)}
         </RowShell>
-      ) : (
+      ) : native ? null : (
         <section className="row">
           <div className="row-head"><h2 className="row-title">{title}</h2></div>
           <SkeletonRow />

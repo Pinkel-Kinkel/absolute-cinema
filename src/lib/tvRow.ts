@@ -21,3 +21,11 @@ export function tvSized(url: string | undefined, width: number): string | undefi
   if (!url || !url.startsWith('https://wsrv.nl/?url=') || /[?&]w=/.test(url) || /\.svg(?:$|[?&])/i.test(url)) return url;
   return `${url}&w=${width}`;
 }
+
+/** A title logo for Android's own views, which cannot draw SVG: the image proxy hands over a PNG. */
+export function tvLogo(url: string | undefined, width: number): string | undefined {
+  if (!url) return undefined;
+  if (!/\.svg(?:$|[?&])/i.test(url)) return tvSized(url, width);
+  const bare = url.replace(/^https:\/\/wsrv\.nl\/\?url=/, '').replace(/^https?:\/\//, '').replace(/&.*$/, '');
+  return `https://wsrv.nl/?url=${bare}&w=${width}&output=png`;
+}

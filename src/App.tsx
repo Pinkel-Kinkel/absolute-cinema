@@ -25,6 +25,7 @@ import { Detail } from './pages/Detail';
 import { Search } from './pages/Search';
 import { MyList } from './pages/MyList';
 import { AccountPrompt } from './components/AccountPrompt';
+import { NativeHomeHost, NativeHomeSlot, useNativeHomeOn } from './components/NativeHome';
 import type { Kind } from './types';
 
 // Heavy screens load the first time they are opened, so the app starts faster (TVs above all)
@@ -36,7 +37,19 @@ const Person = lazy(() => import('./pages/Person').then((m) => ({ default: m.Per
 const TorrentPlayerPage = lazy(() => import('./pages/TorrentPlayer').then((m) => ({ default: m.TorrentPlayerPage })));
 import { warmSearchIndex } from './warm';
 
+/** With the APK's own Home on, the hidden Home that feeds it stays mounted beside whatever screen is open. */
 export function App({ introActive = false }: { introActive?: boolean }) {
+  const native = useNativeHomeOn();
+  return (
+    <>
+      <Screens introActive={introActive} />
+      {native ? <NativeHomeHost /> : null}
+    </>
+  );
+}
+
+function Screens({ introActive }: { introActive: boolean }) {
+  const nativeHome = useNativeHomeOn();
   const t = useT();
   const route = useRoute();
   const { parts, query, path } = parseRoute(route);
@@ -201,7 +214,7 @@ export function App({ introActive = false }: { introActive?: boolean }) {
     case 'pair': page = <Pair initialCode={query.get('code') || ''} />; key = 'pair|' + lang; break;
     case 'torrent': page = <TorrentPlayerPage key={query.get('go') || 't'} />; key = 'torrent' + (query.get('go') || ''); break;
     case 'person': page = <Person name={parts[1] || ''} />; key = path + lang; break;
-    default: page = <Browse tab="home" />;
+    default: page = nativeHome ? <NativeHomeSlot /> : <Browse tab="home" />;
   }
 
   const showPhoneChips = isCategoryChipsRoute(path);
