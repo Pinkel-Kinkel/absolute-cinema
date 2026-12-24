@@ -1353,23 +1353,23 @@ export function canonicalStringify(value: unknown): string {
   if (t === 'number') return Number.isFinite(value as number) ? JSON.stringify(value) : '0';
   if (t === 'boolean' || t === 'string') return JSON.stringify(value);
   if (Array.isArray(value)) {
-    const parts: string[] = [];
+    let out = '';
     for (let i = 0; i < value.length; i++) {
-      if (value[i] !== undefined) parts.push(canonicalStringify(value[i]));
+      if (value[i] !== undefined) out += (out ? ',' : '') + canonicalStringify(value[i]);
     }
-    return '[' + parts.join(',') + ']';
+    return '[' + out + ']';
   }
   if (t === 'object') {
     const obj = value as Record<string, unknown>;
     const keys = Object.keys(obj).sort();
-    const parts: string[] = [];
+    let out = '';
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       const v = obj[k];
       if (v === undefined) continue;
-      parts.push(JSON.stringify(k) + ':' + canonicalStringify(v));
+      out += (out ? ',' : '') + JSON.stringify(k) + ':' + canonicalStringify(v);
     }
-    return '{' + parts.join(',') + '}';
+    return '{' + out + '}';
   }
   return 'null';
 }

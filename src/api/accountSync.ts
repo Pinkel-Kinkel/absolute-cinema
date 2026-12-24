@@ -1092,9 +1092,17 @@ function processRemoteSnapshot(
 
   const docsToPush = new Set<string>();
 
+  // canonicalStringify already leaves undefined out, so nothing is copied first; each cloud value is read once
+  const remoteCanon = new Map<ReassembledDoc, string>();
+  const canonOf = (doc: ReassembledDoc): string => {
+    let c = remoteCanon.get(doc);
+    if (c === undefined) { c = canonicalStringify(doc.envelope.value); remoteCanon.set(doc, c); }
+    return c;
+  };
+
   const considerDoc = (key: string, remDoc: ReassembledDoc | undefined) => {
     if (DEVICE_ONLY_DOCS.has(key)) return false; // this device's own look & sound
-    if (remDoc) lastRemoteCanon.set(key, canonicalStringify(stripUndefined(remDoc.envelope.value)));
+    if (remDoc) lastRemoteCanon.set(key, canonOf(remDoc));
     if (!isInitial) {
       if (touchedKeys && !touchedKeys.has(key)) return false;
       if (selfEchoKeys?.has(key)) return false;
@@ -1113,7 +1121,7 @@ function processRemoteSnapshot(
       return Boolean(isInitial && remDoc && hasStaleChunks(remDoc));
     }
     if (!remDoc) return true;
-    if (canonicalStringify(stripUndefined(mergedValue)) !== canonicalStringify(stripUndefined(remDoc.envelope.value))) {
+    if (canonicalStringify(mergedValue) !== canonOf(remDoc)) {
       return true;
     }
     // Migrate existing legacy single docs (e.g. history / items or any oversized map) to chunked docs on first run

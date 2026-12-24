@@ -4,6 +4,8 @@ import { skipRepeat, tvRowLimit, TV_ROW_AHEAD, TV_ROW_FIRST } from '../src/lib/t
 import { flushIdleSaves, idleSave } from '../src/lib/idleSave.ts';
 import { quietDelay, QUIET_MS } from '../src/lib/remoteQuiet.ts';
 import { HERO_KEEP_MS, readHero, writeHero } from '../src/lib/heroCache.ts';
+import { canAskDirectly } from '../src/lib/directHosts.ts';
+import { canonicalStringify, stripUndefined } from '../src/api/accountSyncCore.ts';
 
 test('a TV row draws the first posters, then stays ahead of the remote and never shrinks', () => {
   assert.equal(tvRowLimit(TV_ROW_FIRST, 0, 30), TV_ROW_FIRST);
@@ -56,4 +58,19 @@ test('the banner opens with saved films: kept for a visit when recent, only a st
   assert.equal(readHero('home', 1000 + HERO_KEEP_MS)?.keep, false);
   assert.equal(readHero('home', 1000 + 8 * 86400_000), null);
   assert.equal(readHero('another profile', 1000), null);
+});
+
+test('only plain reads from services that allow web pages skip the native bridge', () => {
+  assert.equal(canAskDirectly('https://api.themoviedb.org/3/movie/278?api_key=x'), true);
+  assert.equal(canAskDirectly('https://api.themoviedb.org/3/movie/278', 'POST'), false);
+  assert.equal(canAskDirectly('http://api.themoviedb.org/3'), false);
+  assert.equal(canAskDirectly('https://api.real-debrid.com/rest/1.0/user'), false);
+  assert.equal(canAskDirectly('https://api.themoviedb.org.evil.test/3'), false);
+  assert.equal(canAskDirectly('not a url'), false);
+});
+
+test('the sync comparison gives the same text with and without cleaning undefined values first', () => {
+  const v = { b: [1, undefined, null, NaN, { z: undefined, a: 'א"' }], a: { y: undefined, x: Infinity }, c: undefined, d: [], e: {}, f: '' };
+  assert.equal(canonicalStringify(v), canonicalStringify(stripUndefined(v)));
+  assert.equal(canonicalStringify(v), '{"a":{"x":0},"b":[1,null,0,{"a":"א\\""}],"d":[],"e":{},"f":""}');
 });

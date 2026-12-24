@@ -5,6 +5,7 @@
 //  - on iPhone (web app): the core runs in the page; requests go through a small online proxy
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { createBackend, type Resp } from '../core/backend';
+import { canAskDirectly } from '../lib/directHosts.ts';
 import { isTizenApp, siteFile } from '../lib/tizen.ts';
 
 const native = Capacitor.isNativePlatform();
@@ -62,6 +63,18 @@ async function directFetch(url: string, init: { method?: string; headers?: Recor
   }
 }
 
+/** The Android app: straight from the web view where the service allows it, through native HTTP for the rest. */
+async function appFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}, ms = 20000): Promise<Resp> {
+  if (canAskDirectly(url, init.method)) {
+    try {
+      return await directFetch(url, init, ms);
+    } catch (e) {
+      if ((e as Error)?.name === 'AbortError') throw e; // no answer in time: native HTTP would only wait again
+    }
+  }
+  return nativeFetch(url, init, ms);
+}
+
 async function proxyFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}, ms = 20000): Promise<Resp> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
@@ -81,7 +94,7 @@ async function proxyFetch(url: string, init: { method?: string; headers?: Record
 let local: ReturnType<typeof createBackend> | null = null;
 function localBackend() {
   return (local ??= createBackend({
-    fetch: native ? nativeFetch : tizen ? directFetch : proxyFetch,
+    fetch: native ? appFetch : tizen ? directFetch : proxyFetch,
     imdbBinUrl: tizen ? siteFile('imdb-ratings.bin') : undefined,
     load: async (name) => { try { return JSON.parse(localStorage.getItem('ac-core-' + name) || 'null'); } catch { return null; } },
     save: (name, value) => { try { localStorage.setItem('ac-core-' + name, JSON.stringify(value)); } catch { /* storage full: cache only */ } },
