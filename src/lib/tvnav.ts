@@ -599,12 +599,26 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope?: ParentN
   // only items within about two screens of here are candidates (measured once each)
   const margin = innerHeight * 1.5;
   const all: { el: HTMLElement; r: DOMRect }[] = [];
+  // up / down: a row is one stop (rowEntry picks the poster), so it is measured once. Measuring each poster made the
+  // browser lay out every row waiting off screen: 200 ms for the first press after the app opened
+  const curTrack = cur?.closest('.row-track') || null;
+  const rowsSeen = new Set<Element>();
   for (const el of effectiveScope.querySelectorAll<HTMLElement>(FOCUSABLE)) {
     if (el === cur || !isFocusableControl(el)) continue;
     if (el.tagName === 'BUTTON' && el.closest('.wcard, .card') && !el.classList.contains('wcard-inner')) continue;
     if (el.matches(TV_SKIP)) continue;
     // the update bar floats over the page: reached from the bottom of the side menu, never on the way between two controls
     if (el.closest('.native-update')) continue;
+    const track = dir === 'up' || dir === 'down' ? el.closest('.row-track') : null;
+    if (track && track !== curTrack && el.matches(ROW_ITEM_SEL)) {
+      if (rowsSeen.has(track)) continue;
+      rowsSeen.add(track);
+      const box = (track.closest('.row') || track).getBoundingClientRect();
+      if (box.height < 4 || box.bottom < -margin || box.top > innerHeight + margin) continue;
+      // off screen the row's own box is enough; its inside is not laid out yet
+      all.push({ el, r: box.bottom > 0 && box.top < innerHeight ? track.getBoundingClientRect() : box });
+      continue;
+    }
     const r = el.getBoundingClientRect();
     if (r.bottom < -margin || r.top > innerHeight + margin) continue;
     if (visible(el, r)) all.push({ el, r });
