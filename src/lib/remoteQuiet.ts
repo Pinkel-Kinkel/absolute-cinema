@@ -36,28 +36,3 @@ export function whenRemoteQuiet(job: () => void) {
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('keydown', () => { lastKeyAt = performance.now(); }, true);
 }
-
-/**
- * TV: rows further down are built ahead of time, one by one while the remote rests, so the first presses after the
- * app opens find them ready instead of building each one under the moving focus.
- */
-const WARM_START_MS = 1500;
-const WARM_GAP_MS = 350;
-let warm: (() => void)[] = [];
-let warmTimer: ReturnType<typeof setTimeout> | undefined;
-
-function warmNext() {
-  warmTimer = undefined;
-  if (!warm.length) return;
-  // the player owns the TV: nothing is built behind a film
-  if (performance.now() - lastKeyAt > QUIET_MS && !document.querySelector('.player')) warm.shift()!();
-  if (warm.length) warmTimer = setTimeout(warmNext, WARM_GAP_MS);
-}
-
-/** Runs `job` on its turn; the returned function takes it off the list. */
-export function warmLater(job: () => void): () => void {
-  if (typeof document === 'undefined' || !document.documentElement.classList.contains('tv')) return () => {};
-  warm.push(job);
-  warmTimer ??= setTimeout(warmNext, WARM_START_MS);
-  return () => { warm = warm.filter((j) => j !== job); };
-}

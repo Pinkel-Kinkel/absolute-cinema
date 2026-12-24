@@ -7,7 +7,7 @@ import { IconBack, IconFwd } from './Icons';
 import { useLang } from '../i18n';
 import { closeHoverPreview } from './HoverPreview';
 import { TV_ROW_FIRST, tvRowLimit } from '../lib/tvRow';
-import { warmLater, whenRemoteQuiet } from '../lib/remoteQuiet';
+import { whenRemoteQuiet } from '../lib/remoteQuiet';
 import { idleSave } from '../lib/idleSave';
 import './preview.css';
 
@@ -129,11 +129,9 @@ export function Row({ title, sub, load, deps = [], items: given }: { title: stri
     if (given) { setItems(given); return; }
     const el = ref.current;
     if (!el) return;
-    let cancelWarm = () => {};
-    const io = new IntersectionObserver((e) => { if (e[0].isIntersecting) { setVisible(true); io.disconnect(); cancelWarm(); } }, { rootMargin: document.documentElement.classList.contains('tv') ? '1000px 0px' : '600px 0px' });
+    const io = new IntersectionObserver((e) => { if (e[0].isIntersecting) { setVisible(true); io.disconnect(); } }, { rootMargin: document.documentElement.classList.contains('tv') ? '1000px 0px' : '600px 0px' });
     io.observe(el);
-    cancelWarm = warmLater(() => { startTransition(() => setVisible(true)); io.disconnect(); });
-    return () => { cancelWarm(); io.disconnect(); };
+    return () => io.disconnect();
   }, [given]);
 
   useEffect(() => {
