@@ -8,7 +8,8 @@ import { getState, removeFromContinue, useStore } from '../store';
 import { genreLabel, useLang, useT, type TKey } from '../i18n';
 import type { HistoryEntry, Item, Kind } from '../types';
 import { Hero } from '../components/Hero';
-import { Row, RowShell } from '../components/Row';
+import { Row, RowShell, rowCacheId } from '../components/Row';
+import { readHero, writeHero } from '../lib/heroCache';
 import { ContinueCard, useProfile } from '../components/Cards';
 import { MyListRow } from '../components/MyListRow';
 import { buildProfile, recommend, seedIsLiked, seedTitle, withRecommendationVotes } from '../lib/recommend';
@@ -93,6 +94,8 @@ export function Browse({ tab }: { tab: Tab }) {
   const addonsKey = addons.join('|');
   const spotKey = spotlightCatalogs.map(spotlightKeyStr).join('|');
   const isHome = tab === 'home';
+  const heroKey = rowCacheId('hero:' + tab, [lang, !!keys, isHome ? spotKey : '', isHome ? addonsKey : '']) || '';
+  const savedHero = useMemo(() => readHero(heroKey), [heroKey]);
 
   // Load chosen Spotlight catalogs for Home (used by Hero and optional Spotlight rows)
   useEffect(() => {
@@ -119,7 +122,7 @@ export function Browse({ tab }: { tab: Tab }) {
     let live = true;
     if (!isHome) {
       setHero(null);
-      fetchRow(heroSource(tab)).then((x) => live && setHero(x)).catch(() => live && setHero([]));
+      fetchRow(heroSource(tab)).then((x) => { if (live) { setHero(x); writeHero(heroKey, [x]); } }).catch(() => live && setHero([]));
       return () => { live = false; };
     }
     if (!spotlightOn) {
@@ -142,6 +145,7 @@ export function Browse({ tab }: { tab: Tab }) {
         if (!live) return;
         if (interleaveSpotlight(resolvedLists).length > 0) {
           setSpotHeroLists(resolvedLists);
+          writeHero(heroKey, resolvedLists);
           return;
         }
       }
@@ -159,9 +163,10 @@ export function Browse({ tab }: { tab: Tab }) {
     <div className={`page${showHero && document.documentElement.classList.contains('tv') ? ' tv-pinned-hero' : ''}`}>
       {showHero ? (
         isHome ? (
-          spotFallback ? <Hero items={spotFallback} /> : <Hero catalogs={spotHeroLists} />
+          savedHero?.keep ? <Hero catalogs={savedHero.lists} />
+            : spotFallback ? <Hero items={spotFallback} /> : <Hero catalogs={spotHeroLists || savedHero?.lists || null} />
         ) : (
-          <Hero items={hero} />
+          <Hero items={savedHero?.keep ? savedHero.lists[0] : hero || savedHero?.lists[0] || null} />
         )
       ) : null}
       <div className={`rows browse-rows${showHero ? '' : ' flat spotlight-off-rows'}`}>

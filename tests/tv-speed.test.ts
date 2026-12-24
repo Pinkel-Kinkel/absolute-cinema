@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { skipRepeat, tvRowLimit, TV_ROW_AHEAD, TV_ROW_FIRST } from '../src/lib/tvRow.ts';
 import { flushIdleSaves, idleSave } from '../src/lib/idleSave.ts';
 import { quietDelay, QUIET_MS } from '../src/lib/remoteQuiet.ts';
+import { HERO_KEEP_MS, readHero, writeHero } from '../src/lib/heroCache.ts';
 
 test('a TV row draws the first posters, then stays ahead of the remote and never shrinks', () => {
   assert.equal(tvRowLimit(TV_ROW_FIRST, 0, 30), TV_ROW_FIRST);
@@ -44,4 +45,15 @@ test('refresh work waits for the remote to rest, but never longer than three sec
   assert.equal(quietDelay(1100, 1000, 1000), QUIET_MS - 100);
   assert.equal(quietDelay(3900, 3890, 1000), 100);
   assert.equal(quietDelay(4000, 3999, 1000), 0);
+});
+
+test('the banner opens with saved films: kept for a visit when recent, only a stand-in when older, dropped after a week', () => {
+  const film = { id: 'x', type: 'movie', name: 'X' } as any;
+  writeHero('empty', [[]], 1000);
+  assert.equal(readHero('empty', 1000), null);
+  writeHero('home', [[film]], 1000);
+  assert.deepEqual(readHero('home', 1000 + HERO_KEEP_MS - 1), { lists: [[film]], keep: true });
+  assert.equal(readHero('home', 1000 + HERO_KEEP_MS)?.keep, false);
+  assert.equal(readHero('home', 1000 + 8 * 86400_000), null);
+  assert.equal(readHero('another profile', 1000), null);
 });

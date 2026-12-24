@@ -94,7 +94,7 @@ function hashStr(v: string): string {
   for (let i = 0; i < v.length; i++) { h ^= v.charCodeAt(i); h = Math.imul(h, 16777619); }
   return (h >>> 0).toString(36) + v.length.toString(36);
 }
-function rowCacheId(title: string, deps: unknown[]): string | null {
+export function rowCacheId(title: string, deps: unknown[]): string | null {
   // per profile: "For you" rows of one family member never show on another's screen
   // hashed: the deps can hold API keys, which do not belong in a cache key
   try { return `${getState().activeProfile}|${hashStr(`${title}|${JSON.stringify(deps)}`)}`; } catch { return null; }
