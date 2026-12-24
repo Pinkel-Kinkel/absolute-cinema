@@ -26,6 +26,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import androidx.core.content.ContextCompat;
 import androidx.activity.result.ActivityResult;
+import app.cinema.player.MainActivity;
 import app.cinema.player.NativePlayerActivity;
 import androidx.core.content.FileProvider;
 import androidx.core.view.WindowCompat;
@@ -171,6 +172,54 @@ public class CinemaNativePlugin extends Plugin {
             mediaServer = null;
         }
         ioExecutor.shutdownNow();
+    }
+
+    // ==================== Native TV Home ====================
+
+    @PluginMethod
+    public void homeState(PluginCall call) {
+        try {
+            if (isTvDevice(getContext())) {
+                String json = call.getString("json");
+                Activity a = getActivity();
+                if (a instanceof MainActivity && ((MainActivity) a).takeHomeCrash()) {
+                    call.reject("home-crashed");
+                    return;
+                }
+                if (a instanceof MainActivity && json != null) {
+                    ((MainActivity) a).onHomeState(json);
+                }
+            }
+        } catch (Throwable ignored) {}
+        try { call.resolve(); } catch (Throwable ignored) {}
+    }
+
+    @PluginMethod
+    public void homeVisible(PluginCall call) {
+        try {
+            if (isTvDevice(getContext())) {
+                boolean visible = Boolean.TRUE.equals(call.getBoolean("visible", false));
+                Activity a = getActivity();
+                if (a instanceof MainActivity) {
+                    ((MainActivity) a).onHomeVisible(visible);
+                }
+            }
+        } catch (Throwable ignored) {}
+        try { call.resolve(); } catch (Throwable ignored) {}
+    }
+
+    @PluginMethod
+    public void homeHero(PluginCall call) {
+        try {
+            if (isTvDevice(getContext())) {
+                String json = call.getString("json");
+                Activity a = getActivity();
+                if (a instanceof MainActivity) {
+                    ((MainActivity) a).onHomeHero(json);
+                }
+            }
+        } catch (Throwable ignored) {}
+        try { call.resolve(); } catch (Throwable ignored) {}
     }
 
     // ==================== App / Device Info ====================

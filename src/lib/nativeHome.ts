@@ -93,7 +93,10 @@ function publish() {
   if (rest !== lastRows) {
     lastRows = rest;
     lastHero = hero || '';
-    void plugin.homeState({ json: joinState(head, hero, rows) }).catch(() => {});
+    void plugin.homeState({ json: joinState(head, hero, rows) }).catch((e) => {
+      // the APK's Home crashed the last time it was on screen: back to the regular one
+      if (String(e?.message || e).includes('home-crashed')) setNativeHome(false);
+    });
   } else if (hero && hero !== lastHero) {
     lastHero = hero;
     void plugin.homeHero({ json: hero }).catch(() => {});

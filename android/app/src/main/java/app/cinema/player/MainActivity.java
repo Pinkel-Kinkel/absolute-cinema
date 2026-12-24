@@ -6,6 +6,8 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.KeyEvent;
+import android.view.ViewGroup;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
@@ -13,12 +15,15 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import app.cinema.player.home.HomeOverlay;
 import app.cinema.player.plugin.CinemaNativePlugin;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     private String insetsJs = null;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private HomeOverlay homeOverlay = null;
+    private boolean pendingHomeVisible = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -43,6 +48,10 @@ public class MainActivity extends BridgeActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
+                if (homeOverlay != null && homeOverlay.isOverlayVisible()) {
+                    homeOverlay.handleBackPressed();
+                    return;
+                }
                 WebView w = getBridge() != null ? getBridge().getWebView() : null;
                 if (w == null) { moveTaskToBack(true); return; }
                 // in-app screens are #hash routes: go back through them; from Home, leave the app
@@ -99,5 +108,85 @@ public class MainActivity extends BridgeActivity {
     private void pushInsets() {
         if (insetsJs == null || getBridge() == null || getBridge().getWebView() == null) return;
         getBridge().getWebView().evaluateJavascript(insetsJs, null);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (homeOverlay != null && homeOverlay.isOverlayVisible()) {
+            if (homeOverlay.dispatchKeyEvent(event)) return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public void onDestroy() {
+        if (homeOverlay != null) {
+            homeOverlay.destroy();
+            homeOverlay = null;
+        }
+        super.onDestroy();
+    }
+
+    // A crash while the native Home is on screen is remembered, so the next start falls back to the web Home
+    // instead of crashing again and again.
+    private static final String HOME_PREFS = "native_home", HOME_CRASHED = "crashed";
+
+    private void watchHomeCrashes() {
+        final Thread.UncaughtExceptionHandler next = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try {
+                if (homeOverlay != null && homeOverlay.isOverlayVisible()) {
+                    getSharedPreferences(HOME_PREFS, MODE_PRIVATE).edit().putBoolean(HOME_CRASHED, true).commit();
+                }
+            } catch (Throwable ignored) {}
+            if (next != null) next.uncaughtException(t, e);
+        });
+    }
+
+    /** True once after such a crash. */
+    public boolean takeHomeCrash() {
+        android.content.SharedPreferences p = getSharedPreferences(HOME_PREFS, MODE_PRIVATE);
+        if (!p.getBoolean(HOME_CRASHED, false)) return false;
+        p.edit().remove(HOME_CRASHED).commit();
+        return true;
+    }
+
+    public void onHomeState(String json) {
+        handler.post(() -> {
+            HomeOverlay overlay = ensureHomeOverlay();
+            if (overlay != null) overlay.postStateJson(json);
+        });
+    }
+
+    public void onHomeVisible(boolean visible) {
+        handler.post(() -> {
+            pendingHomeVisible = visible;
+            if (homeOverlay != null) homeOverlay.setRequestedVisible(visible);
+        });
+    }
+
+    public void onHomeHero(String json) {
+        handler.post(() -> {
+            if (homeOverlay != null) homeOverlay.postHeroJson(json);
+        });
+    }
+
+    private HomeOverlay ensureHomeOverlay() {
+        if (homeOverlay != null) return homeOverlay;
+        if (isFinishing() || isDestroyed()) return null;
+        WebView w = getBridge() != null ? getBridge().getWebView() : null;
+        if (w == null) return null;
+        ViewGroup content = findViewById(android.R.id.content);
+        if (content == null) return null;
+        homeOverlay = new HomeOverlay(this, w);
+        watchHomeCrashes();
+        content.addView(homeOverlay, new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        if (pendingHomeVisible) {
+            homeOverlay.setRequestedVisible(true);
+        }
+        return homeOverlay;
     }
 }
