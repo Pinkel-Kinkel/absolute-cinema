@@ -2108,6 +2108,7 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .card:focus .card-inner { transform: scale(1.05); outline: 3px solid #fff; outline-offset: 2px; box-shadow: none !important; }
 :root.tv .wcard:focus-within .wcard-inner { transform: scale(1.03); outline: 3px solid #fff; outline-offset: 2px; box-shadow: none !important; }
 :root.tv .card-label { margin-top: 13px; }
+:root.tv .native-update { inset-inline: 172px auto; bottom: 32px; max-width: 900px; }
 :root.tv::-webkit-scrollbar, :root.tv body::-webkit-scrollbar { display: none; }
 :root.tv .card-shine, :root.tv .hp-video-wrap { display: none !important; }
 :root.tv .nav { background: rgba(8, 8, 12, .94); }

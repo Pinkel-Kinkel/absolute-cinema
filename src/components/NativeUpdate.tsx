@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { useT } from '../i18n';
+import { activeOverlayScope, focusItem } from '../lib/tvnav';
 
 /** Raise this (and publish a new APK + public/native-version.json) only when the web app needs new native code. */
 export const MIN_NATIVE_VERSION = 5; // 5: black launch, no yellow TV focus frame (4: back gesture inside the app)
@@ -33,6 +34,22 @@ export function NativeUpdateBanner() {
     const min = document.documentElement.classList.contains('tv') ? MIN_NATIVE_VERSION_TV : MIN_NATIVE_VERSION;
     void installed.then((v) => setNeed(needsNativeUpdate(v, min)));
   }, []);
+  // TV: the remote starts on the update once per version (the bar is not between other controls); any arrow leaves it
+  useEffect(() => {
+    if (!need || !document.documentElement.classList.contains('tv')) return;
+    const seen = 'ac-native-update-seen';
+    if (localStorage.getItem(seen) === String(MIN_NATIVE_VERSION_TV)) return;
+    let used = false;
+    const onKey = () => { used = true; };
+    window.addEventListener('keydown', onKey, true);
+    const timer = window.setTimeout(() => {
+      const btn = document.querySelector<HTMLElement>('.native-update button');
+      if (used || !btn || activeOverlayScope() || document.querySelector('.player')) return;
+      focusItem(btn);
+      try { localStorage.setItem(seen, String(MIN_NATIVE_VERSION_TV)); } catch { /* asked again next time */ }
+    }, 2500);
+    return () => { window.clearTimeout(timer); window.removeEventListener('keydown', onKey, true); };
+  }, [need]);
   if (!need) return null;
   const update = async () => {
     setBusy(true);

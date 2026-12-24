@@ -527,7 +527,9 @@ function fastRailMove(cur: HTMLElement, dir: 'up' | 'down'): boolean {
     focusItem(fallback);
     return true;
   }
-  const next = items[idx + (dir === 'down' ? 1 : -1)];
+  const next = items[idx + (dir === 'down' ? 1 : -1)]
+    // below the side menu: the app update bar
+    || (dir === 'down' ? document.querySelector<HTMLElement>('.native-update button:not([disabled])') : null);
   if (!next) return false;
   focusItem(next);
   return true;
@@ -601,6 +603,8 @@ export function moveFocus(dir: 'up' | 'down' | 'left' | 'right', scope?: ParentN
     if (el === cur || !isFocusableControl(el)) continue;
     if (el.tagName === 'BUTTON' && el.closest('.wcard, .card') && !el.classList.contains('wcard-inner')) continue;
     if (el.matches(TV_SKIP)) continue;
+    // the update bar floats over the page: reached from the bottom of the side menu, never on the way between two controls
+    if (el.closest('.native-update')) continue;
     const r = el.getBoundingClientRect();
     if (r.bottom < -margin || r.top > innerHeight + margin) continue;
     if (visible(el, r)) all.push({ el, r });

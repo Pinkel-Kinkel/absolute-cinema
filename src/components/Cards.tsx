@@ -1,4 +1,5 @@
 import { memo, useEffect, useId, useRef, useState, type PointerEvent } from 'react';
+import { whenRemoteQuiet } from '../lib/remoteQuiet';
 import { motion } from 'framer-motion';
 import type { Item, HistoryEntry } from '../types';
 import { navigate, titleHref, watchHref } from '../router';
@@ -185,7 +186,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
   const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
   useEffect(() => {
     if (near || !ref.current) return;
-    return observeCard(ref.current, () => setNear(true));
+    return observeCard(ref.current, () => whenRemoteQuiet(() => setNear(true)));
   }, [near]);
   const profile = useProfile();
   const h = useStore((s) => s.history[item.id]);

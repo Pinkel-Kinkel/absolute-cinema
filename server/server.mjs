@@ -73,7 +73,14 @@ export function saveJson(target, value) {
   };
   fs.writeFile(tmp, JSON.stringify(value), (err) => {
     if (err) { console.error('save failed:', path.basename(target), err.code); return done(); }
-    fs.rename(tmp, target, done);
+    // Windows refuses to replace a file another program (an antivirus scan, a backup) holds open for a moment:
+    // try again, or the newest save is lost without a word
+    const swap = (tries) => fs.rename(tmp, target, (e) => {
+      if (!e) return done();
+      if (tries >= 20) { console.error('save failed:', path.basename(target), e.code); return done(); }
+      setTimeout(() => swap(tries + 1), 25 * (tries + 1));
+    });
+    swap(0);
   });
 }
 let cachedRdKey = null;

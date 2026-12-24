@@ -26,7 +26,7 @@ test('saves at the same moment never mix: the newest value ends up on disk', asy
   const f = path.join(dir, 'x.json');
   for (let i = 0; i < 30; i++) saveJson(f, { i, pad: 'z'.repeat((30 - i) * 50_000) });
   let last: { i: number } | null = null;
-  for (let n = 0; n < 100 && last?.i !== 29; n++) {
+  for (let n = 0; n < 400 && last?.i !== 29; n++) {
     await new Promise((r) => setTimeout(r, 30));
     try { last = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { assert.equal((e as NodeJS.ErrnoException).code, 'ENOENT'); }
   }

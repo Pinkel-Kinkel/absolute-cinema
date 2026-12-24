@@ -1,12 +1,13 @@
 import { dropHypedObscure } from '../lib/obscure';
 import { getState } from '../store';
-import { useEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react';
+import { startTransition, useEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 import type { Item } from '../types';
 import { PosterCard, SkeletonRow } from './Cards';
 import { IconBack, IconFwd } from './Icons';
 import { useLang } from '../i18n';
 import { closeHoverPreview } from './HoverPreview';
 import { TV_ROW_FIRST, tvRowLimit } from '../lib/tvRow';
+import { whenRemoteQuiet } from '../lib/remoteQuiet';
 import { idleSave } from '../lib/idleSave';
 import './preview.css';
 
@@ -138,13 +139,16 @@ export function Row({ title, sub, load, deps = [], items: given }: { title: stri
     let live = true;
     const cacheId = rowCacheId(title, deps);
     const cached = readRow(cacheId);
-    setItems(cached);
+    startTransition(() => setItems(cached));
     setFailed(false);
     load().then((x) => dropHypedObscure(x)).then((x) => {
       if (!live) return;
       // unchanged titles keep their object, so their posters are not drawn a second time
       const before = new Map((cached || []).map((it) => [it.id, it]));
-      setItems(x.map((it) => { const was = before.get(it.id); return was && JSON.stringify(was) === JSON.stringify(it) ? was : it; }));
+      const fresh = x.map((it) => { const was = before.get(it.id); return was && JSON.stringify(was) === JSON.stringify(it) ? was : it; });
+      // a row that already shows last time's titles is refreshed when the remote rests; an empty one fills right away
+      if (cached) whenRemoteQuiet(() => { if (live) setItems(fresh); });
+      else startTransition(() => setItems(fresh));
       writeRow(cacheId, x);
     }).catch(() => { if (live && !cached) setFailed(true); });
     return () => { live = false; };

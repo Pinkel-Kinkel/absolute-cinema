@@ -8,6 +8,7 @@ import { localizeSaved } from '../api/meta';
 import { selectDisplayLogo } from '../api/tmdb';
 import { Img } from './ui';
 import { IconBack, IconFwd } from './Icons';
+import { whenRemoteQuiet } from '../lib/remoteQuiet';
 import { observeCard, useNameInLang } from './Cards';
 import { closeHoverPreview } from './HoverPreview';
 import { checkNewEpisode, episodeVideoId, findHistoryForItem } from '../lib/newEpisode';
@@ -38,7 +39,7 @@ const MyListCard = memo(function MyListCard({
 
   useEffect(() => {
     if (near || !frameRef.current) return;
-    return observeCard(frameRef.current, () => setNear(true));
+    return observeCard(frameRef.current, () => whenRemoteQuiet(() => setNear(true)));
   }, [near]);
 
   const reqKey = `${tmdbKey ? tmdbKey.slice(-6) : 'none'}|${lang}|${item.type}|${item.id}`;
