@@ -1,5 +1,7 @@
 import { memo, useEffect, useId, useRef, useState, type PointerEvent } from 'react';
 import { whenRemoteQuiet } from '../lib/remoteQuiet';
+import { tvSized, TV_POSTER_PX, TV_WIDE_PX } from '../lib/tvRow';
+import { proxyTmdbImg } from '../api/tmdb';
 import { motion } from 'framer-motion';
 import type { Item, HistoryEntry } from '../types';
 import { navigate, titleHref, watchHref } from '../router';
@@ -236,7 +238,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
         onClick={isTv ? undefined : () => closeHoverPreview()}
       >
         <div className="card-inner" ref={ref}>
-          <Img src={poster} alt={shownName} loading="lazy" fallback={<div className="card-fallback">{shownName}</div>} />
+          <Img src={isTv ? tvSized(proxyTmdbImg(poster), TV_POSTER_PX) : poster} fallbacks={isTv ? [poster] : undefined} alt={shownName} loading="lazy" fallback={<div className="card-fallback">{shownName}</div>} />
           {!isTv ? <div className="card-shine" /> : null}
           {/* same match as on the title page; low matches in a quieter colour */}
           {match ? <span className={`card-badge${match < 70 ? ' low' : ''}`}>{match}%</span> : null}
@@ -283,7 +285,7 @@ export const ContinueCard = memo(function ContinueCard({ entry, onRemove, index 
   const name = useNameInLang(it);
   const wide = entry.epThumb || art.background || art.poster || it.background || it.poster;
   // a 330 px card on a TV: a 1280 px picture only costs memory and decoding time
-  const bg = isTv ? wide?.replace('/t/p/w1280/', '/t/p/w780/') : wide;
+  const bg = isTv ? tvSized(proxyTmdbImg(wide?.replace('/t/p/w1280/', '/t/p/w780/')), TV_WIDE_PX) : wide;
   const isPoster = !entry.epThumb && !!wide && !!art.poster && wide === art.poster;
   const pct = entry.duration ? entry.position / entry.duration : 0;
   const left = entry.duration ? Math.max(1, Math.round((entry.duration - entry.position) / 60)) : 0;
@@ -296,7 +298,7 @@ export const ContinueCard = memo(function ContinueCard({ entry, onRemove, index 
   const body = (
     <>
       <button className="wcard-inner" style={{ width: '100%' }} onClick={play} onFocus={isTv ? () => window.dispatchEvent(new CustomEvent('tv-focus-item', { detail: it })) : undefined} aria-label={name}>
-        <Img src={bg} alt="" loading="lazy" style={isPoster ? { objectPosition: 'center 22%' } : undefined} />
+        <Img src={bg} fallbacks={isTv ? [wide] : undefined} alt="" loading="lazy" style={isPoster ? { objectPosition: 'center 22%' } : undefined} />
         <div className="wcard-shade" />
         {!isTv ? <span className="wcard-play"><IconPlay /></span> : null}
         <div className="wcard-text" style={{ textAlign: 'start' }}>

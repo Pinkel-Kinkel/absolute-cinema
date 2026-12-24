@@ -13,3 +13,11 @@ export function skipRepeat(opts: { repeat: boolean; now: number; stamp: number; 
   if (!opts.repeat) return false;
   return opts.now - opts.lastMoveAt < TV_REPEAT_MS || opts.now - opts.stamp > 150;
 }
+
+/** A picture no larger than it is drawn (a TV decodes slowly): the image proxy resizes it. Other addresses stay as they are. */
+export const TV_POSTER_PX = 230;
+export const TV_WIDE_PX = 430;
+export function tvSized(url: string | undefined, width: number): string | undefined {
+  if (!url || !url.startsWith('https://wsrv.nl/?url=') || /[?&]w=/.test(url) || /\.svg(?:$|[?&])/i.test(url)) return url;
+  return `${url}&w=${width}`;
+}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { skipRepeat, tvRowLimit, TV_ROW_AHEAD, TV_ROW_FIRST } from '../src/lib/tvRow.ts';
+import { skipRepeat, tvRowLimit, tvSized, TV_ROW_AHEAD, TV_ROW_FIRST } from '../src/lib/tvRow.ts';
 import { flushIdleSaves, idleSave } from '../src/lib/idleSave.ts';
 import { quietDelay, QUIET_MS } from '../src/lib/remoteQuiet.ts';
 import { HERO_KEEP_MS, readHero, writeHero } from '../src/lib/heroCache.ts';
@@ -73,4 +73,13 @@ test('the sync comparison gives the same text with and without cleaning undefine
   const v = { b: [1, undefined, null, NaN, { z: undefined, a: 'א"' }], a: { y: undefined, x: Infinity }, c: undefined, d: [], e: {}, f: '' };
   assert.equal(canonicalStringify(v), canonicalStringify(stripUndefined(v)));
   assert.equal(canonicalStringify(v), '{"a":{"x":0},"b":[1,null,0,{"a":"א\\""}],"d":[],"e":{},"f":""}');
+});
+
+test('TV pictures are asked for at the size they are drawn, once, and only through the image proxy', () => {
+  const p = 'https://wsrv.nl/?url=image.tmdb.org/t/p/w342/a.jpg&output=webp';
+  assert.equal(tvSized(p, 230), p + '&w=230');
+  assert.equal(tvSized(p + '&w=230', 430), p + '&w=230');
+  assert.equal(tvSized('https://images.metahub.space/poster/medium/tt1/img', 230), 'https://images.metahub.space/poster/medium/tt1/img');
+  assert.equal(tvSized('https://wsrv.nl/?url=image.tmdb.org/t/p/w342/a.svg', 230), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w342/a.svg');
+  assert.equal(tvSized(undefined, 230), undefined);
 });
