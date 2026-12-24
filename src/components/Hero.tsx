@@ -1,5 +1,5 @@
 import { dropHypedObscure } from '../lib/obscure';
-import { useMemo, useEffect, useRef, useState } from 'react';
+import { startTransition, useMemo, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import type { Item } from '../types';
 import { navigate, titleHref } from '../router';
@@ -24,7 +24,8 @@ import './hero.css';
 const SLIDE_MS = 9000;
 const MAX_FEATURED = 4;
 const HAS_HEBREW = /[\u0590-\u05FF]/;
-const TV_HERO_FOCUS_DEBOUNCE_MS = 300;
+// longer than the pause between presses, so the banner is redrawn after the remote stops and not under the next press
+const TV_HERO_FOCUS_DEBOUNCE_MS = 550;
 
 interface HeroMeta {
   name?: string;
@@ -81,7 +82,7 @@ export function Hero({
       const item = (e as CustomEvent<Item>).detail;
       window.clearTimeout(t);
       // settle first: running along a row does not repaint the banner on every press
-      t = window.setTimeout(() => setTvItem((cur) => (cur && cur.id === item.id ? cur : item)), TV_HERO_FOCUS_DEBOUNCE_MS);
+      t = window.setTimeout(() => startTransition(() => setTvItem((cur) => (cur && cur.id === item.id ? cur : item))), TV_HERO_FOCUS_DEBOUNCE_MS);
     };
     window.addEventListener('tv-focus-item', onFocusItem);
     return () => { window.removeEventListener('tv-focus-item', onFocusItem); window.clearTimeout(t); };

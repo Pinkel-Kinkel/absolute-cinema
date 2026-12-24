@@ -61,7 +61,7 @@ import { api, runMode } from '../api/backendClient';
 import { getFranchise, fItemName, type FItem } from '../api/franchise';
 import { useAutoTranslate } from '../lib/autoTranslate';
 import { isTV, restoreTvFocus, setTvPlayerViewport } from '../lib/tvnav';
-import { cuesToVtt, nativeErrorPositionSec, nativePlayerSupported, playNative, unloadWebVideo } from '../lib/nativePlayer';
+import { cuesToVtt, isNativeNetworkError, nativeErrorPositionSec, nativePlayerSupported, playNative, unloadWebVideo } from '../lib/nativePlayer';
 
 type Menu = null | 'subs' | 'audio' | 'quality' | 'speed' | 'party' | 'engine' | 'episodes' | 'more';
 
@@ -4390,6 +4390,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const nativeStartedRef = useRef('');
   // one failure (e.g. a format this TV cannot decode) and the web player keeps this title
   const nativeFailedRef = useRef(false);
+  const nativeNetRetries = useRef(0);
   const nativeLastPosRef = useRef(0);
   const [subsWaitOver, setSubsWaitOver] = useState(false);
   useEffect(() => {
@@ -4466,13 +4467,18 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       else navigate(titleHref(type, id), true);
     }).catch((err: unknown) => {
       // the native player could not play it: restore the web player from the native position
-      nativeFailedRef.current = true;
+      // a dropped connection is not a format problem: back to the TV's own player (twice at most), because the
+      // web player drops frames on a TV and used to keep the rest of the film
+      const again = isNativeNetworkError(String((err as Error)?.message || err)) && nativeNetRetries.current < 2;
+      if (again) nativeNetRetries.current++;
+      nativeFailedRef.current = !again;
       const data = (err as { data?: { positionMs?: number; diag?: string } })?.data;
       report(`FAILED ${(err as Error)?.message || ''} ${data?.diag || ''}`);
       const at = nativeErrorPositionSec(err, nativeLastPosRef.current);
       try { localStorage.setItem('ac-native-error', String((err as Error)?.message || err)); } catch { /* ignore */ }
-      nativeModeRef.current = 'off';
-      setNativeMode('off');
+      if (again) { nativeStartedRef.current = ''; setFirstFrame(false); }
+      nativeModeRef.current = again ? 'wait' : 'off';
+      setNativeMode(again ? 'wait' : 'off');
       startAt.current = at > 1 ? at : 0;
       setRetryNonce((n) => n + 1);
     });

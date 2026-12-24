@@ -1,5 +1,6 @@
 // TMDB: localized titles, descriptions, posters and logos (needs the owner's free key).
 import { getJson } from './http';
+import { idleSave } from '../lib/idleSave.ts';
 import { rankTrailerVideos } from '../lib/trailers.ts';
 import { DAILY_TV_GENRES, isNicheLocal } from '../lib/nicheLocal.ts';
 import { isGenericEpisodeTitle, pickEpisodeTitle } from './seasons';
@@ -120,10 +121,8 @@ function loadLogoUrls(lang: Lang): Set<string> {
 const heLogoUrls = loadLogoUrls('he');
 const enLogoUrls = loadLogoUrls('en');
 function persistLogoLanguages() {
-  try {
-    localStorage.setItem('tmdb-logo-language-he', JSON.stringify([...heLogoUrls]));
-    localStorage.setItem('tmdb-logo-language-en', JSON.stringify([...enLogoUrls]));
-  } catch { /* storage unavailable: fetched logos still carry in-memory tags */ }
+  idleSave('tmdb-logo-language-he', () => JSON.stringify([...heLogoUrls]));
+  idleSave('tmdb-logo-language-en', () => JSON.stringify([...enLogoUrls]));
 }
 const HAS_HEB = /[\u0590-\u05FF]/;
 const HAS_LATIN = /[A-Za-z]/;
@@ -694,7 +693,7 @@ export function rememberImdbTmdb(imdbId: string | undefined, type: Kind, tmdbId:
   if (imdbTmdbMap.get(imdbId) === val) return;
   if (imdbTmdbMap.size >= 800) imdbTmdbMap.delete(imdbTmdbMap.keys().next().value!);
   imdbTmdbMap.set(imdbId, val);
-  try { localStorage.setItem(IMDB_TMDB_KEY, JSON.stringify(Object.fromEntries(imdbTmdbMap))); } catch { /* full */ }
+  idleSave(IMDB_TMDB_KEY, () => JSON.stringify(Object.fromEntries(imdbTmdbMap)));
 }
 /** Learned IMDb -> 'tmdb:type:id' pairs, used to match IMDb-only history against TMDB recommendations. */
 export function peekImdbTmdbMap(): ReadonlyMap<string, string> {
@@ -781,8 +780,13 @@ export function earliestDigital(results: any[] | undefined, today = new Date().t
 }
 const DIGITAL_KEY = 'ac-digital-v1';
 const DIGITAL_TTL = 12 * 3600e3;
-function digitalStore(): Record<string, { d: string | null; at: number }> {
-  try { return JSON.parse(localStorage.getItem(DIGITAL_KEY) || '{}') || {}; } catch { return {}; }
+type DigitalStore = Record<string, { d: string | null; at: number }>;
+let digitalMem: DigitalStore | null = null; // every poster asks on every draw: parse it once
+function digitalStore(): DigitalStore {
+  if (!digitalMem) {
+    try { digitalMem = (JSON.parse(localStorage.getItem(DIGITAL_KEY) || '{}') || {}) as DigitalStore; } catch { digitalMem = {}; }
+  }
+  return digitalMem;
 }
 export function rememberDigital(tmdbId: number, date: string | undefined) {
   try {
@@ -790,7 +794,7 @@ export function rememberDigital(tmdbId: number, date: string | undefined) {
     s[tmdbId] = { d: date || null, at: Date.now() };
     const keys = Object.keys(s);
     if (keys.length > 400) for (const k of keys.sort((a, b) => s[a].at - s[b].at).slice(0, keys.length - 400)) delete s[k];
-    localStorage.setItem(DIGITAL_KEY, JSON.stringify(s));
+    idleSave(DIGITAL_KEY, () => JSON.stringify(digitalStore()));
   } catch { /* storage unavailable */ }
 }
 /** true/false when known (checked in the last 12h, or already out), undefined when it needs a look. */

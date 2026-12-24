@@ -208,5 +208,5 @@ test('Part D regression guards: TV menus, MotionConfig, CSS overrides, overscan,
 
   // Item 8: Hero follow-focus debounce ~300ms
   const hero = read('src/components/Hero.tsx');
-  assert.match(hero, /TV_HERO_FOCUS_DEBOUNCE_MS = 300/);
+  assert.match(hero, /TV_HERO_FOCUS_DEBOUNCE_MS = 550/);
 });

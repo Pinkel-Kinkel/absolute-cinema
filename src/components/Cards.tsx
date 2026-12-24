@@ -280,8 +280,10 @@ export const ContinueCard = memo(function ContinueCard({ entry, onRemove, index 
   })() : undefined);
   const art = useSeasonArt(it, it.type === 'series' ? season : undefined, entry.episode);
   const name = useNameInLang(it);
-  const bg = entry.epThumb || art.background || art.poster || it.background || it.poster;
-  const isPoster = !entry.epThumb && !!bg && !!art.poster && bg === art.poster;
+  const wide = entry.epThumb || art.background || art.poster || it.background || it.poster;
+  // a 330 px card on a TV: a 1280 px picture only costs memory and decoding time
+  const bg = isTv ? wide?.replace('/t/p/w1280/', '/t/p/w780/') : wide;
+  const isPoster = !entry.epThumb && !!wide && !!art.poster && wide === art.poster;
   const pct = entry.duration ? entry.position / entry.duration : 0;
   const left = entry.duration ? Math.max(1, Math.round((entry.duration - entry.position) / 60)) : 0;
   const lang = useLang();

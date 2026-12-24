@@ -1,6 +1,7 @@
 // Remote-control navigation for Android TV: arrow keys move focus cleanly (fast O(1) inside rows/rail,
 // spatial across sections, trapped inside open modals/menus), OK presses, Back closes overlays or steps back.
 import { exitTizenApp, isTizenApp } from './tizen.ts';
+import { skipRepeat } from './tvRow.ts';
 
 const TV_UA = /\b(Android TV|GoogleTV|Google TV|AFT\w*|BRAVIA|SmartTV|SMART-TV|Tizen|WebOS|HbbTV|Chromecast)\b/i;
 
@@ -306,7 +307,15 @@ function pickVertical(dir: 'up' | 'down', a: DOMRect, ca: { x: number; y: number
   if (dir === 'down' && !document.activeElement?.closest('.hero')) {
     ahead = ahead.filter(({ el }) => !el.closest('.hero'));
   }
+  // Settings: the group list is a column of its own, never the next stop below or above a setting
+  const list = document.activeElement?.closest('.set-nav-list') || null;
+  ahead = ahead.filter(({ el }) => el.closest('.set-nav-list') === list);
   if (!ahead.length) return null;
+  // series page: down from the buttons goes to the open season, not to 'mark season as watched' (one OK marks it all)
+  if (dir === 'down' && document.activeElement?.closest('.detail-actions')) {
+    const tab = ahead.find(({ el }) => el.matches('.season-tabs .active'));
+    if (tab) return tab.el;
+  }
   const nearest = Math.min(...ahead.map(({ r }) => Math.max(0, gapOf(r))));
   // the next line: everything starting within a short distance of the nearest item
   const line = ahead.filter(({ r }) => Math.max(0, gapOf(r)) <= nearest + 40);
@@ -320,6 +329,12 @@ function pickVertical(dir: 'up' | 'down', a: DOMRect, ca: { x: number; y: number
   // coming up into the banner from the rows: its main button (Play), like Netflix TV
   if (best && dir === 'up' && best.closest('.hero') && !document.activeElement?.closest('.hero')) {
     return best.closest('.hero')!.querySelector<HTMLElement>('.btn-primary:not([disabled])') || best;
+  }
+  // entering the seasons line lands on the open season
+  const tabs = best?.closest('.season-tabs');
+  if (best && tabs && !tabs.contains(document.activeElement)) {
+    const open = ahead.find(({ el }) => tabs.contains(el) && el.classList.contains('active'));
+    if (open) return open.el;
   }
   return best ? rowEntry(best) : best;
 }
@@ -526,6 +541,7 @@ export function pickMainFocusTarget(root: ParentNode = document, allowRowFallbac
     '.hero .btn-primary:not([disabled])',
     '.hero .hero-actions button:not([disabled])',
     '.set-nav-btn.on',
+    '.diary-today-btn',
     '.tv-search-bar input',
     '.grid a.card, .discover-grid a.card, .discover-pill',
   ];
@@ -823,6 +839,7 @@ export function startTvNav() {
     restoreTvFocus(null, { useLastFocus: !hash.startsWith('#/title/') });
   };
   let lastExitBackAt = 0;
+  let lastMoveAt = 0;
   const onRouteChange = () => {
     lastExitBackAt = 0;
     focusMain();
@@ -902,6 +919,11 @@ export function startTvNav() {
 
     const dir = e.key === 'ArrowUp' ? 'up' : e.key === 'ArrowDown' ? 'down' : e.key === 'ArrowLeft' ? 'left' : e.key === 'ArrowRight' ? 'right' : null;
     if (!dir) return;
+    if (!document.querySelector('.player, .tv-trailer-modal')) {
+      const now = performance.now();
+      if (skipRepeat({ repeat: e.repeat, now, stamp: e.timeStamp, lastMoveAt })) { e.preventDefault(); e.stopPropagation(); return; }
+      lastMoveAt = now;
+    }
 
     // Web player: trap focus inside open player overlays (.pl-menu / .sheet / .quality-gate);
     // otherwise let Player.tsx own TV remote controls (OK play/pause, Left/Right seek, Up/Down controls & tracks).

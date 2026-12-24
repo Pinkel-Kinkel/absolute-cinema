@@ -1,12 +1,17 @@
 import { dropHypedObscure } from '../lib/obscure';
 import { getState } from '../store';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 import type { Item } from '../types';
 import { PosterCard, SkeletonRow } from './Cards';
 import { IconBack, IconFwd } from './Icons';
 import { useLang } from '../i18n';
 import { closeHoverPreview } from './HoverPreview';
+import { TV_ROW_FIRST, tvRowLimit } from '../lib/tvRow';
+import { idleSave } from '../lib/idleSave';
 import './preview.css';
+
+// how far each row was opened, per screen: Back from a title page finds the same poster again
+const tvRowOpened = new Map<string, number>();
 
 export function RowShell({ title, sub, children, count }: { title: string; sub?: string; children: ReactNode; count: number }) {
   const track = useRef<HTMLDivElement>(null);
@@ -14,6 +19,17 @@ export function RowShell({ title, sub, children, count }: { title: string; sub?:
   const rtl = lang === 'he';
   const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
   const [edges, setEdges] = useState({ start: true, end: false });
+
+  const openKey = `${typeof location !== 'undefined' ? location.hash : ''}|${title}`;
+  const [limit, setLimit] = useState(() => tvRowOpened.get(openKey) || TV_ROW_FIRST);
+  const shown = isTv && Array.isArray(children) && children.length > limit ? children.slice(0, limit) : children;
+  const onTvFocus = (e: FocusEvent<HTMLDivElement>) => {
+    let card = e.target as HTMLElement | null;
+    while (card && card.parentElement !== e.currentTarget) card = card.parentElement;
+    if (!card) return;
+    const next = tvRowLimit(limit, Array.prototype.indexOf.call(e.currentTarget.children, card), count);
+    if (next > limit) { tvRowOpened.set(openKey, next); setLimit(next); }
+  };
 
   const prevLang = useRef(lang);
   const update = () => {
@@ -59,7 +75,7 @@ export function RowShell({ title, sub, children, count }: { title: string; sub?:
           {rtl ? <IconFwd /> : <IconBack />}
         </button>
       ) : null}
-      <div className="row-track" ref={track} onScroll={isTv ? undefined : update}>{children}</div>
+      <div className="row-track" ref={track} onScroll={isTv ? undefined : update} onFocus={isTv ? onTvFocus : undefined}>{shown}</div>
       {!isTv ? (
         <button className="row-arrow end" hidden={edges.end} onClick={() => scroll(1)} aria-label="next">
           {rtl ? <IconBack /> : <IconFwd />}
@@ -82,8 +98,12 @@ function rowCacheId(title: string, deps: unknown[]): string | null {
   // hashed: the deps can hold API keys, which do not belong in a cache key
   try { return `${getState().activeProfile}|${hashStr(`${title}|${JSON.stringify(deps)}`)}`; } catch { return null; }
 }
+let rowCache: RowCache | null = null; // parsed once: it is hundreds of KB
 function readRowCache(): RowCache {
-  try { return JSON.parse(localStorage.getItem(ROW_CACHE_KEY) || '{}') as RowCache; } catch { return {}; }
+  if (!rowCache) {
+    try { rowCache = (JSON.parse(localStorage.getItem(ROW_CACHE_KEY) || '{}') || {}) as RowCache; } catch { rowCache = {}; }
+  }
+  return rowCache;
 }
 function readRow(id: string | null): Item[] | null {
   if (!id) return null;
@@ -92,12 +112,10 @@ function readRow(id: string | null): Item[] | null {
 }
 function writeRow(id: string | null, items: Item[]) {
   if (!id || !items.length) return;
-  try {
-    const all = readRowCache();
-    all[id] = { at: Date.now(), items: items.slice(0, 20) };
-    const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 30);
-    localStorage.setItem(ROW_CACHE_KEY, JSON.stringify(Object.fromEntries(keep)));
-  } catch { /* storage full: no cache */ }
+  const all = readRowCache();
+  all[id] = { at: Date.now(), items: items.slice(0, 20) };
+  rowCache = Object.fromEntries(Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 30));
+  idleSave(ROW_CACHE_KEY, () => JSON.stringify(rowCache));
 }
 
 export function Row({ title, sub, load, deps = [], items: given }: { title: string; sub?: string; load?: () => Promise<Item[]>; deps?: unknown[]; items?: Item[] }) {
@@ -124,7 +142,9 @@ export function Row({ title, sub, load, deps = [], items: given }: { title: stri
     setFailed(false);
     load().then((x) => dropHypedObscure(x)).then((x) => {
       if (!live) return;
-      setItems(x);
+      // unchanged titles keep their object, so their posters are not drawn a second time
+      const before = new Map((cached || []).map((it) => [it.id, it]));
+      setItems(x.map((it) => { const was = before.get(it.id); return was && JSON.stringify(was) === JSON.stringify(it) ? was : it; }));
       writeRow(cacheId, x);
     }).catch(() => { if (live && !cached) setFailed(true); });
     return () => { live = false; };

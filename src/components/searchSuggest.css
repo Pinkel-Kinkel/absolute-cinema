@@ -211,7 +211,7 @@
 :root.tv .search-suggest-item:focus-visible,
 :root.tv .search-suggest-dym:focus-visible,
 :root.tv .search-suggest-all:focus-visible {
-  outline: 3px solid var(--accent-2);
+  outline: 3px solid #fff;
   outline-offset: -2px;
   background: rgba(255, 255, 255, 0.16);
 }

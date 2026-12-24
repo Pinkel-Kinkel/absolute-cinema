@@ -28,6 +28,11 @@ interface CinemaNativePlayer {
   addListener(ev: 'nativeProgress', cb: (p: { positionMs: number; durationMs: number; diag?: string }) => void): Promise<PluginListenerHandle>;
 }
 
+/** A network failure (not a refused link or a format the TV cannot play): the same player can try again. */
+export function isNativeNetworkError(message: string): boolean {
+  return /ERROR_CODE_(?:IO_UNSPECIFIED|IO_NETWORK_CONNECTION_(?:FAILED|TIMEOUT)|TIMEOUT)(?!_\d)/.test(message);
+}
+
 const CinemaNative = registerPlugin<CinemaNativePlayer>('CinemaNative');
 export const NATIVE_PLAYER_VERSION = 6;
 

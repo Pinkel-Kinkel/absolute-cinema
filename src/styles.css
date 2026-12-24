@@ -2107,6 +2107,8 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .card, :root.tv .wcard, :root.tv .mlcard { contain: layout style; }
 :root.tv .card:focus .card-inner { transform: scale(1.05); outline: 3px solid #fff; outline-offset: 2px; box-shadow: none !important; }
 :root.tv .wcard:focus-within .wcard-inner { transform: scale(1.03); outline: 3px solid #fff; outline-offset: 2px; box-shadow: none !important; }
+:root.tv .card-label { margin-top: 13px; }
+:root.tv::-webkit-scrollbar, :root.tv body::-webkit-scrollbar { display: none; }
 :root.tv .card-shine, :root.tv .hp-video-wrap { display: none !important; }
 :root.tv .nav { background: rgba(8, 8, 12, .94); }
 /* the top bar keeps its labels on one line */
@@ -2139,6 +2141,7 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 :root.tv .tv-rail-profile .profile-dropdown { top: auto; bottom: 64px; inset-inline-start: 76px; inset-inline-end: auto; }
 .tv-search-bar { position: sticky; top: 0; z-index: 50; padding: 40px var(--gutter) 18px; background: #0a0a0f; }
 .tv-search-bar .nav-search-wrap { max-width: 760px; }
+:root.tv .nav-search input:focus { outline: none; }
 :root.tv .tv-search-bar .nav-search:focus-within { border-color: #fff; outline: 3px solid #fff; outline-offset: 3px; }
 /* TV: flat and quiet like Stremio — no pills, glows or glass; one clear white focus everywhere */
 :root.tv .hero { min-height: 0; height: 64vh; }
