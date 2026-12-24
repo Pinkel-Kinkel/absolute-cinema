@@ -2,6 +2,7 @@
 // spatial across sections, trapped inside open modals/menus), OK presses, Back closes overlays or steps back.
 import { exitTizenApp, isTizenApp } from './tizen.ts';
 import { skipRepeat } from './tvRow.ts';
+import { startDecodeAhead } from './decodeAhead.ts';
 
 const TV_UA = /\b(Android TV|GoogleTV|Google TV|AFT\w*|BRAVIA|SmartTV|SMART-TV|Tizen|WebOS|HbbTV|Chromecast)\b/i;
 
@@ -796,6 +797,7 @@ export function startTvNav() {
     return;
   }
   document.documentElement.classList.add('tv');
+  startDecodeAhead();
   // APK 1.6+: lay the page out 1600 px wide through the viewport (no CSS zoom needed). Older APKs
   // ignore it and keep innerWidth small, so fitTvScreen zooms only after checking layout width.
   if (window.innerWidth < 1500) {

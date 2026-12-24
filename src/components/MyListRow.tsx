@@ -9,6 +9,8 @@ import { selectDisplayLogo } from '../api/tmdb';
 import { Img } from './ui';
 import { IconBack, IconFwd } from './Icons';
 import { whenRemoteQuiet } from '../lib/remoteQuiet';
+import { tvSized, TV_WIDE_PX } from '../lib/tvRow';
+import { proxyTmdbImg } from '../api/tmdb';
 import { observeCard, useNameInLang } from './Cards';
 import { closeHoverPreview } from './HoverPreview';
 import { checkNewEpisode, episodeVideoId, findHistoryForItem } from '../lib/newEpisode';
@@ -119,8 +121,8 @@ const MyListCard = memo(function MyListCard({
       >
         <Img
           className={`mlcard-bg${isPosterOnly ? ' is-poster' : ''}`}
-          src={primaryBg}
-          fallbacks={fallbackBgs}
+          src={isTv ? tvSized(proxyTmdbImg(primaryBg), TV_WIDE_PX) : primaryBg}
+          fallbacks={isTv ? bgCandidates : fallbackBgs}
           mediaType={item.type}
           alt=""
           loading="lazy"

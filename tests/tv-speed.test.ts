@@ -6,6 +6,7 @@ import { quietDelay, QUIET_MS } from '../src/lib/remoteQuiet.ts';
 import { HERO_KEEP_MS, readHero, writeHero } from '../src/lib/heroCache.ts';
 import { canAskDirectly } from '../src/lib/directHosts.ts';
 import { canonicalStringify, stripUndefined } from '../src/api/accountSyncCore.ts';
+import { rowsAhead } from '../src/lib/decodeAhead.ts';
 
 test('a TV row draws the first posters, then stays ahead of the remote and never shrinks', () => {
   assert.equal(tvRowLimit(TV_ROW_FIRST, 0, 30), TV_ROW_FIRST);
@@ -82,4 +83,11 @@ test('TV pictures are asked for at the size they are drawn, once, and only throu
   assert.equal(tvSized('https://images.metahub.space/poster/medium/tt1/img', 230), 'https://images.metahub.space/poster/medium/tt1/img');
   assert.equal(tvSized('https://wsrv.nl/?url=image.tmdb.org/t/p/w342/a.svg', 230), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w342/a.svg');
   assert.equal(tvSized(undefined, 230), undefined);
+});
+
+test('pictures are prepared for the rows right after the current one, and for the first rows from the banner', () => {
+  const rows = ['a', 'b', 'c', 'd', 'e'];
+  assert.deepEqual(rowsAhead(rows, null), ['a', 'b', 'c']);
+  assert.deepEqual(rowsAhead(rows, 'b'), ['c', 'd', 'e']);
+  assert.deepEqual(rowsAhead(rows, 'e'), []);
 });
