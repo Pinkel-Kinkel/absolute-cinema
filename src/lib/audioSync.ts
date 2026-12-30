@@ -33,8 +33,26 @@ function tap(el: HTMLMediaElement): { ctx: AudioContext; analyser: AnalyserNode;
   }
 }
 
+/** True when `el` is already routed through WebAudio (switching it to a non-CORS URL would silence it). */
+export function isAudioTapped(el: HTMLMediaElement | null | undefined): boolean {
+  return !!el && sources.has(el);
+}
+
+/** Closes and detaches any WebAudio graph created for `el` (call on unmount or before remounting `<video>`). */
+export function releaseAudioTap(el: HTMLMediaElement | null | undefined): void {
+  if (!el) return;
+  const node = sources.get(el);
+  if (!node) return;
+  sources.delete(el);
+  try { node.gain.disconnect(); } catch { /* ignore */ }
+  try { node.analyser.disconnect(); } catch { /* ignore */ }
+  void node.ctx.close().catch(() => {});
+}
+
 /** Sound on the speakers on / off while the analyser keeps hearing it (phone: sync behind the loading screen). */
 export function setHeard(el: HTMLMediaElement, heard: boolean): boolean {
+  // never listened to: it is already heard, and tapping a stream from another site would silence it for good
+  if (heard && !sources.has(el)) return true;
   const node = tap(el);
   if (!node) return false;
   node.gain.gain.value = heard ? 1 : 0;
@@ -50,7 +68,7 @@ export function setHeard(el: HTMLMediaElement, heard: boolean): boolean {
 export let lastSpeechDebug: Record<string, number> | null = null;
 
 export function bestSpeechShift(samples: EnergySample[], cues: Cue[], maxShift = 25, candidates: number[] = []): { offset: number; strength: number } | null {
-  if (samples.length < 300) return null;
+  if (samples.length < 60) return null;
   const sorted = [...samples].sort((x, y) => x.t - y.t);
   const t0 = sorted[0].t, t1 = sorted[sorted.length - 1].t;
   if (t1 - t0 < 55) return null; // ~60 s of the film's sound (heard faster while it loads)
@@ -65,6 +83,8 @@ export function bestSpeechShift(samples: EnergySample[], cues: Cue[], maxShift =
   const ps = new Float64Array(n + 1), pc = new Float64Array(n + 1);
   for (let i = 0; i < n; i++) { ps[i + 1] = ps[i] + (has[i] ? val[i] : 0); pc[i + 1] = pc[i] + has[i]; }
   const totS = ps[n], totC = pc[n];
+  // ~6 s of talk and of quiet at whatever sample density we actually collected (e.g. 4/s at 2.5x vs 10/s at 1x)
+  const minBins = Math.max(15, Math.round(6 * (totC / (t1 - t0))));
   const validCands = candidates.filter((c) => Number.isFinite(c));
   const minShift = Math.min(-maxShift, ...validCands.map((c) => c - 0.6));
   const maxPosShift = Math.max(maxShift, ...validCands.map((c) => c + 0.6));
@@ -81,7 +101,7 @@ export function bestSpeechShift(samples: EnergySample[], cues: Cue[], maxShift =
       s += ps[ib] - ps[ia]; c += pc[ib] - pc[ia];
     }
     const outC = totC - c;
-    if (c < 80 || outC < 80) return null; // need ~8 s of talk and of quiet inside the window
+    if (c < minBins || outC < minBins) return null;
     return s / c - (totS - s) / outC;
   };
   const curve: { o: number; v: number }[] = [];
@@ -119,6 +139,13 @@ export function bestSpeechShift(samples: EnergySample[], cues: Cue[], maxShift =
   return { offset: best.o, strength: best.v - rival.v };
 }
 
+/** True when playback jumped instead of advancing continuously (scaled by playbackRate). */
+export function isSpeechSeekJump(prevT: number, nextT: number, playbackRate = 1): boolean {
+  if (prevT < 0) return false;
+  const rate = playbackRate > 0 ? playbackRate : 1;
+  return nextT < prevT - 0.05 || nextT > prevT + 1.5 * rate;
+}
+
 /**
  * Samples the video's speech energy while it plays. `onReady` gets the samples once `minSeconds`
  * of continuous playback (no seeks) were heard; call the returned function to stop.
@@ -130,11 +157,19 @@ export function listenForSpeech(el: HTMLVideoElement, minSeconds: number, onRead
   let samples: EnergySample[] = [];
   let lastT = -1;
   let done = false;
+  // Reset cleanly on any seek (including releasing the silent phone hold back to the start point)
+  const onSeeking = () => { samples = []; lastT = -1; };
+  el.addEventListener('seeking', onSeeking);
+  const stop = () => {
+    done = true;
+    window.clearInterval(timer);
+    el.removeEventListener('seeking', onSeeking);
+  };
   const timer = window.setInterval(() => {
     if (done || el.paused || el.seeking || el.readyState < 3) return;
     if (node.ctx.state === 'suspended') void node.ctx.resume();
     const t = el.currentTime;
-    if (lastT >= 0 && (t < lastT - 0.05 || t > lastT + 1.5)) samples = []; // a seek: start over
+    if (isSpeechSeekJump(lastT, t, el.playbackRate)) samples = []; // a seek: start over
     lastT = t;
     node.analyser.getFloatFrequencyData(spec);
     const hz = node.ctx.sampleRate / node.analyser.fftSize;
@@ -150,12 +185,11 @@ export function listenForSpeech(el: HTMLVideoElement, minSeconds: number, onRead
     // checked against a copy's own subtitle track: this picks the right timing, plain loudness did not
     samples.push({ t, e: all > 0 ? Math.sqrt(voice) * (voice / all) : 0 });
     if (samples.length && samples[samples.length - 1].t - samples[0].t >= minSeconds) {
-      done = true;
-      window.clearInterval(timer);
+      stop();
       onReady(samples);
     }
   }, 100);
-  return () => { done = true; window.clearInterval(timer); };
+  return stop;
 }
 
 // ---------- the phone's local relay (new APK) ----------

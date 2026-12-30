@@ -13,7 +13,7 @@ import { isLazyRdUrl, resolveSingleLazyStream, resolveTopCandidates } from '../a
 import { useSeasonArt } from '../api/seasonArt';
 import {
   debridPlaceholderKind, isDebridPlaceholder, isDebridPlaceholderUrl,
-  isHardVideoProbe, isLikelyHardVideo, isUndecodableCodec, likelyUnsupportedAudio,
+  isHardVideoProbe, isLikelyHardVideo, isRdCached, isUncachedRd, isUndecodableCodec, likelyUnsupportedAudio,
   parseStream, pickAltAudioStreams, rankStreams, shouldTranscodeVideoToH264,
   type AltAudioOption, type AudioContainerHint, type VideoProbeInfo,
 } from '../lib/streams';
@@ -52,7 +52,7 @@ import { PartyPanel, Reactions, IconPeople } from '../components/Party';
 import { EngineStats } from '../components/EngineStats';
 import { LoadingScreen } from '../components/LoadingScreen';
 import { enterImmersive, exitImmersive } from '../lib/immersive';
-import { bestSpeechShift, canHear, lastSpeechDebug, listenForSpeech, relayUrl, setHeard } from '../lib/audioSync';
+import { bestSpeechShift, canHear, isAudioTapped, lastSpeechDebug, listenForSpeech, relayUrl, releaseAudioTap, setHeard } from '../lib/audioSync';
 import { SubtitleMenu } from '../components/SubtitleMenu';
 import { getProgress, openTorrent, saveProgress, sourceOf } from '../lib/torrents';
 import { broadcast, onPartyMessage, partyName, useParty, getParty } from '../lib/party';
@@ -288,7 +288,10 @@ export function isPhoneDevice(env?: {
   return (coarse || touchPts > 0) && Number.isFinite(shortSide) && shortSide > 0 && shortSide <= 600;
 }
 
-/** True on phones (portrait or landscape) and compact non-TV viewports, never on Android TV or standard desktop. */
+const isRdLink = (s: Pick<StreamInfo, 'name' | 'title' | 'url' | 'torrentId'>): boolean =>
+  !s.torrentId && (isRdCached(s) || isUncachedRd(s) || /real-debrid\.com/i.test(s.url || ''));
+
+/** True on phones, coarse-pointer tablets, and compact non-TV viewports; never on TV or standard desktop. */
 export function isPhonePlayer(env?: {
   isTv?: boolean;
   userAgent?: string;
@@ -301,6 +304,8 @@ export function isPhonePlayer(env?: {
   const tv = env?.isTv ?? (typeof document !== 'undefined' && (document.documentElement.classList.contains('tv') || isTV()));
   if (tv) return false;
   if (isPhoneDevice(env)) return true;
+  const coarse = env?.coarsePointer ?? (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+  if (coarse) return true;
   const w = env?.width ?? (typeof window !== 'undefined' ? window.innerWidth : Infinity);
   const h = env?.height ?? (typeof window !== 'undefined' ? window.innerHeight : Infinity);
   if (w > 0 && w <= 760) return true;
@@ -560,7 +565,7 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
       vv?.removeEventListener('scroll', measure);
       orient?.removeEventListener?.('change', scheduleSettle);
     };
-  }, [videoRef, fill]);
+  }, [videoRef, fill, remuxGen]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -598,7 +603,10 @@ const SubtitleOverlay = memo(function SubtitleOverlay({
 
   if (!cueText && !dragging) return null;
   const effectiveRtl = rtl && (!autoTranslated || hasHebrew(cueText));
-  const viewportStyle = picture.width > 0 && picture.height > 0 ? picture : { inset: 0 };
+  const viewportStyle: CSSProperties = {
+    ...(picture.width > 0 && picture.height > 0 ? picture : { inset: 0 }),
+    ['--sub-bottom' as any]: `${position}%`,
+  };
   return (
     <div className="subtitle-viewport" style={viewportStyle}>
     <div className={`subtitle-layer ${dragging ? 'sub-dragging' : ''}`} dir={effectiveRtl ? 'rtl' : 'ltr'}>
@@ -764,7 +772,7 @@ export function shouldOfferPlayerStartOver(opts: { autoResumedSec: number; force
 
 /** Isolated progress bar driven by DOM refs + GPU transforms (zero Player re-renders on timeupdate). */
 const ProgressBar = memo(function ProgressBar({
-  videoRef, dur, idle, remuxStartRef, remuxGen, getTime, onSeek, onDragPreview, chapters,
+  videoRef, dur, idle, remuxStartRef, remuxGen, getTime, onSeek, onDragPreview, onDragChange, chapters,
 }: {
   videoRef: RefObject<HTMLVideoElement>;
   dur: number;
@@ -774,6 +782,7 @@ const ProgressBar = memo(function ProgressBar({
   getTime: () => number;
   onSeek: (t: number) => void;
   onDragPreview: (t: number | null) => void;
+  onDragChange?: (active: boolean) => void;
   chapters?: Chapter[];
 }) {
   const bar = useRef<HTMLDivElement>(null);
@@ -825,7 +834,7 @@ const ProgressBar = memo(function ProgressBar({
       el.removeEventListener('loadedmetadata', sync);
       el.removeEventListener('durationchange', sync);
     };
-  }, [videoRef, sync]);
+  }, [videoRef, sync, remuxGen]);
 
   useEffect(() => {
     if (!idle) sync();
@@ -842,6 +851,7 @@ const ProgressBar = memo(function ProgressBar({
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     draggingRef.current = true;
     setDragging(true);
+    onDragChange?.(true);
     const p = posFromEvent(e.clientX);
     setHover({ x: p.x, w: p.w, t: p.t });
     paintRatio(p.r);
@@ -859,6 +869,7 @@ const ProgressBar = memo(function ProgressBar({
     if (!draggingRef.current) return;
     draggingRef.current = false;
     setDragging(false);
+    onDragChange?.(false);
     if (e.pointerType === 'touch') setHover(null);
     onDragPreview(null);
     const p = posFromEvent(e.clientX);
@@ -869,6 +880,7 @@ const ProgressBar = memo(function ProgressBar({
     if (!draggingRef.current) return;
     draggingRef.current = false;
     setDragging(false);
+    onDragChange?.(false);
     setHover(null);
     onDragPreview(null);
   };
@@ -961,7 +973,7 @@ const TimeDisplay = memo(function TimeDisplay({
       el.removeEventListener('loadedmetadata', sync);
       el.removeEventListener('durationchange', sync);
     };
-  }, [videoRef, sync]);
+  }, [videoRef, sync, remuxGen]);
 
   useEffect(() => {
     if (!idle) sync();
@@ -1031,13 +1043,20 @@ const EpisodePanel = memo(function EpisodePanel({ meta, videoId, season, onChoos
   </section>;
 });
 
+/** Subscribes to subtitle position only while the menu is open, keeping Player off the drag hot path. */
+function SubtitleMenuWithPos(props: Omit<Parameters<typeof SubtitleMenu>[0], 'position'>) {
+  const position = useSubPos();
+  return <SubtitleMenu {...props} position={position} />;
+}
+
 export function Player({ type, id, videoId, direct }: { type: Kind; id: string; videoId: string; direct?: DirectPlay }) {
   const t = useT();
   const lang = useLang();
   const settings = useStore((s) => s.settings);
-  const subPos = useSubPos();
   const wrap = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const [videoKey, setVideoKey] = useState(0);
+  const pendingVideoSrcRef = useRef<{ url: string; time: number; paused?: boolean } | null>(null);
   const hlsRef = useRef<Hls | null>(null);
 
   const [meta, setMeta] = useState<Meta | null>(null);
@@ -1071,19 +1090,23 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   };
   const failedUrlsRef = useRef<string[]>([]);
   const playbackFailuresRef = useRef(new Set<string>());
+  // Keys that failed only as Real-Debrid links in this visit: engineFallback still tries them as torrents.
+  const rdFailedKeysRef = useRef(new Set<string>());
+  const rdPlaybackFailuresRef = useRef(new Set<string>());
   // Last resort before giving up (PC): play the best remaining torrent with the app's own engine, so a
   // copy Real-Debrid does not store never stops playback. Ranked order = most peers / best copy first.
-  const engineFallback = (list: StreamInfo[] | null | undefined, failed: string[]): StreamInfo | null => {
+  const engineFallback = useCallback((list: StreamInfo[] | null | undefined, failed: string[]): StreamInfo | null => {
     const bad = badStreams(id);
     // well-shared copies first: the engine is only as fast as the people sharing the file
     const byPeers = [...(list || [])].sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0));
     for (const s of byPeers) {
-      if (!s.infoHash || s.torrentId || bad.includes(streamKey(s)) || qualityGateReason(s, meta?.name || '', list || [])) continue;
+      const k = streamKey(s);
+      if (!s.infoHash || s.torrentId || (bad.includes(k) && !rdFailedKeysRef.current.has(k)) || qualityGateReason(s, meta?.name || '', list || [])) continue;
       const e = engineStreamFor(s);
       if (e?.url && !failed.includes(e.url)) return e;
     }
     return null;
-  };
+  }, [id, meta?.name]);
   // wrong copies (foreign audio, tiny picture, wrong length) skipped by themselves, at most 5 times per video
   const autoSwitchRef = useRef(0);
   const manualUrlRef = useRef<string | null>(null);
@@ -1118,6 +1141,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   rateRef.current = rate;
   const [idle, setIdle] = useState(false);
   const [subtitleDragging, setSubtitleDragging] = useState(false);
+  const [barDragging, setBarDragging] = useState(false);
   const [menu, setMenu] = useState<Menu>(null);
   const menuClosedAt = useRef(0);
   const [osd, setOsd] = useState<string | null>(null);
@@ -1236,7 +1260,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const pool = scoreSubtitlesForRelease(
       (allSubTracksRef.current || []).filter((x) => !x.embedded && !isSignsSub(x) && x.id !== excludeId
         && !failedSubsRef.current.has(x.id) && (x.lang === 'eng' || x.lang === 'heb')),
-      { releaseName: currentReleaseName },
+      { releaseName: currentReleaseName, fps: probedVideo?.fps, quality: current?.quality },
     ).slice(0, 4);
     const cands: { cues: Cue[]; release: number; alignment?: Alignment | null }[] = [];
     // A text subtitle inside the file itself (PC: extracted by the local server) matches this copy by
@@ -1426,11 +1450,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const el = video.current;
     if (!el) return;
     if (silentListen) {
-      // back to the start point, normal speed, sound on
+      // back to the start point, normal speed, sound on; listening keeps running while it plays
       el.playbackRate = rateRef.current;
       setHeard(el, true);
-      if (holdFromRef.current !== null) el.currentTime = holdFromRef.current;
+      if (holdFromRef.current !== null) {
+        el.currentTime = holdFromRef.current;
+        holdFromRef.current = null;
+      }
     }
+    startedAt.current = startedAt.current || Date.now();
     if (el.paused) el.play().catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -1440,16 +1468,16 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     setSyncDoneId(null);
     setHolding(true);
   }, [videoId]); // eslint-disable-line react-hooks/exhaustive-deps
-  // never stuck: at most a minute after the picture is ready (or at once on an error)
+  // never stuck: cap phone silent-listen hold at 12 s after first frame; listening continues live
   useEffect(() => {
     if (!holding) return;
     if (fatal) { releaseHold(); return; }
     if (!firstFrame) return;
-    const id = window.setTimeout(releaseHold, silentListen ? 100000 : 60000);
+    const id = window.setTimeout(releaseHold, silentListen ? 12000 : 60000);
     return () => window.clearTimeout(id);
   }, [holding, firstFrame, fatal, releaseHold]);
   const [loadP, setLoadP] = useState(0.25);
-  useEffect(() => { setFirstFrame(false); setLoadP(0.25); }, [current?.url]);
+  useEffect(() => { setFirstFrame(false); setLoadP(0.25); holdFromRef.current = null; }, [current?.url]);
   const bumpLoad = (el: HTMLVideoElement) => {
     if (firstFrame) return;
     let p = el.readyState >= 1 ? 0.6 : 0.3;
@@ -1798,6 +1826,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     placeholderHitRef.current = false;
     failedUrlsRef.current = [];
     playbackFailuresRef.current.clear();
+    rdFailedKeysRef.current.clear();
+    rdPlaybackFailuresRef.current.clear();
     autoSwitchRef.current = 0;
     manualUrlRef.current = null;
     setDebridPreparing(false);
@@ -1909,19 +1939,29 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         setCurrent(playable[0]);
         return;
       }
-      // Lazily resolve only the top candidates (in parallel, max 3) via device-local Real-Debrid.
+      // Lazily resolve only the top 4 candidates (1 batch, capped at 7 s) via device-local Real-Debrid.
       const rdKey = activeRdKey();
       let activePlayable = playable;
       let rdAttempted = 0;
       if (rdKey && playable.some((s) => isLazyRdUrl(s.url))) {
-        const res = await resolveTopCandidates(playable, {
-          rdKey,
-          maxParallel: 3,
-          maxBatches: 2,
-          needSmoothCheck: hasFfmpeg && playable.length > 1 && isLikelyHardVideo(playable[0]),
-          skipUrls: failedUrlsRef.current,
-          signal: pickCtrl.signal,
-        });
+        const rdCtrl = new AbortController();
+        const onPickAbort = () => rdCtrl.abort();
+        pickCtrl.signal.addEventListener('abort', onPickAbort, { once: true });
+        const rdCap = setTimeout(() => rdCtrl.abort(), 7000);
+        let res: Awaited<ReturnType<typeof resolveTopCandidates>>;
+        try {
+          res = await resolveTopCandidates(playable, {
+            rdKey,
+            maxParallel: 4,
+            maxBatches: 1,
+            needSmoothCheck: hasFfmpeg && playable.length > 1 && isLikelyHardVideo(playable[0]),
+            skipUrls: failedUrlsRef.current,
+            signal: rdCtrl.signal,
+          });
+        } finally {
+          clearTimeout(rdCap);
+          pickCtrl.signal.removeEventListener('abort', onPickAbort);
+        }
         if (!live) return;
         rdAttempted = res.attempted;
         if (res.uncachedUrls.length) {
@@ -2118,6 +2158,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     resumeAfterLoad.current = resume;
     setWaiting(true);
     setAudioTrack(targetIdx);
+    if (isAudioTapped(el)) {
+      releaseAudioTap(el);
+      pendingVideoSrcRef.current = { url: sourceUrl, time: Math.max(0, startSec), paused: !resume };
+      setVideoKey((k) => k + 1);
+      return;
+    }
     el.src = sourceUrl;
     el.load();
     el.playbackRate = rateRef.current;
@@ -2212,8 +2258,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       : failedUrlsRef.current;
     failedUrlsRef.current = failed;
 
-    const next = nextBetter(source, streams || [], failed, badStreams(id), { preferCached: true });
+    const next = nextBetter(source, streams || [], failed, badStreams(id), { preferCached: true })
+      || engineFallback(streams, failed);
     if (next) {
+      if (next.torrentId) setDebridPreparing(false);
       setCurrent(next);
       return;
     }
@@ -2225,7 +2273,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       setSourcesOpen(true);
       setFatal(true);
     }
-  }, [streams, id, scheduleDebridRetry]);
+  }, [streams, id, scheduleDebridRetry, engineFallback]);
 
   const onSourceError = useCallback((reason: 'error' | 'slow' = 'error') => {
     if (placeholderHitRef.current || debridSleepingRef.current) return;
@@ -2248,6 +2296,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       return;
     }
     capturePlayedRanges();
+    const curIsRd = isRdLink(current);
+    const curKey = streamKey(current);
+    if (curIsRd) {
+      rdFailedKeysRef.current.add(curKey);
+      rdPlaybackFailuresRef.current.add(current.url);
+    } else {
+      rdFailedKeysRef.current.delete(curKey);
+    }
     // remembered for next time too: re-entering the title must not go back to a copy that failed
     // only a copy that really failed; a slow start (a 4K transcode warming up) is not proof
     if (reason === 'error') markBad(id, current);
@@ -2258,20 +2314,27 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     // only copies that really played and failed count toward the limit (uncached RD skips do not)
     playbackFailuresRef.current.add(current.url);
     const next = nextBetter(current, streams, failed, badStreams(id), { preferCached: debridPreparing });
-    if (next && playbackFailuresRef.current.size < 6) {
+    const engineNext = engineFallback(streams, failed);
+    // After 2 RD playback failures, prefer the torrent engine over another RD copy.
+    if (rdPlaybackFailuresRef.current.size >= 2 && engineNext && (!next || isRdLink(next))) {
+      const at = getRealTime();
+      startAt.current = at > 1 ? at : startAt.current;
+      if (!debridPreparing) toast(reason === 'slow' ? t('slowSource') : t('playError'));
+      setCurrent(engineNext);
+    } else if (next && playbackFailuresRef.current.size < 6) {
       const at = getRealTime();
       startAt.current = at > 1 ? at : startAt.current;
       if (!debridPreparing) toast(reason === 'slow' ? t('slowSource') : t('playError'));
       setCurrent(next);
-    } else if (engineFallback(streams, failed)) {
-      setCurrent(engineFallback(streams, failed)!);
+    } else if (engineNext) {
+      setCurrent(engineNext);
     } else if (debridCandidateRef.current) {
       scheduleDebridRetry(debridCandidateRef.current);
     } else {
       setDebridPreparing(false);
       setFatal(true);
     }
-  }, [current, streams, id, debridPreparing, t, getRealTime, startRemux, stopRemuxToDirect, capturePlayedRanges, scheduleDebridRetry]);
+  }, [current, streams, id, debridPreparing, t, getRealTime, startRemux, stopRemuxToDirect, capturePlayedRanges, scheduleDebridRetry, engineFallback]);
 
   // the copy opened but is the wrong one (no original/English audio, under 480p, wrong length, missing anime subs, or silent):
   // remember it for this title and move to the next-best copy without asking; false when there is nothing better to try
@@ -2359,7 +2422,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       Promise.race([
         resolveSingleLazyStream(current, rdKey, probeCtrl.signal),
         new Promise<never>((_, reject) => {
-          lazyTimer = setTimeout(() => { probeCtrl.abort(); reject(new Error('RD resolution timeout')); }, 30000);
+          lazyTimer = setTimeout(() => { probeCtrl.abort(); reject(new Error('RD resolution timeout')); }, 9000);
         }),
       ]).then((res) => {
         clearTimeout(lazyTimer);
@@ -2387,9 +2450,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           setFatal(true);
         }
       }).catch(() => {
+        clearTimeout(lazyTimer);
         if (!cancelled) onSourceError('error');
       });
-      return () => { cancelled = true; probeCtrl.abort(); };
+      return () => { cancelled = true; clearTimeout(lazyTimer); probeCtrl.abort(); };
     }
 
     const wantSeriesLang = anime ? seriesAudio(id) : (type === 'series' ? seriesAudioLang(id) : undefined);
@@ -2401,6 +2465,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       }
       const go = (u: string, viaRelay: boolean) => {
         relayRef.current = viaRelay ? sourceUrl : null;
+        if (!viaRelay && isAudioTapped(el)) {
+          // A WebAudio-tapped <video> outputs silence on a non-CORS URL: remount a fresh element.
+          releaseAudioTap(el);
+          pendingVideoSrcRef.current = { url: u, time: keepTime };
+          setVideoKey((k) => k + 1);
+          setRemuxGen((n) => n + 1);
+          return;
+        }
         if (viaRelay) el.crossOrigin = 'anonymous'; else el.removeAttribute('crossorigin');
         el.src = u;
         el.currentTime = keepTime;
@@ -2858,9 +2930,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     return videoId;
   }, [imdbId, type, videoId, seasonNum, epNum]);
 
-  // Reset subtitle state on new stream / video.
+  // Reset online subtitle state only when changing title / episode (not on copy failover).
   useEffect(() => {
-    if (!current?.url) return;
     setSubTracks(null);
     setOrigOnlineSubs([]);
     setSubSel(null);
@@ -2878,7 +2949,23 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     autoFallbackCountRef.current = 0;
     autoSubKey.current = '';
     setSubErr(null);
-  }, [current?.url, videoId]);
+  }, [videoId]);
+
+  // On copy switch within the same videoId, keep fetched online subs so they re-score for the new file.
+  useEffect(() => {
+    if (!current?.url) return;
+    setSubTracks((prev) => (prev ? prev.map((x) => (x.synced ? { ...x, synced: false } : x)) : prev));
+    setSubSel((prev) => (prev?.embedded ? null : prev ? (prev.synced ? { ...prev, synced: false } : prev) : prev));
+    if (subSelRef.current?.embedded) {
+      setCues([]);
+      cuesTrackIdRef.current = null;
+      cueLanguage.current = '';
+    }
+    embeddedCuesCacheRef.current.clear();
+    autoFallbackCountRef.current = 0;
+    autoSubKey.current = '';
+    setSubErr(null);
+  }, [current?.url]);
 
   // Start ONLINE subtitles immediately (by IMDb id via addons + Wizdom + OpenSubtitles v3 fallback).
   useEffect(() => {
@@ -3094,7 +3181,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   useEffect(() => {
     if (!allSubTracks || autoTrEnabledRef.current) return;
     const key = (current?.url || '') + '|' + subAudioLang + '|' + (subTracks !== null ? '1' : '0')
-      + '|' + (probedVideo?.fps || 0) + '|' + allSubTracks.map((s) => `${s.id}:${s.score}`).join(',');
+      + '|' + (onlineSubsDoneUrl === current?.url ? '1' : '0')
+      + '|' + (probedVideo?.fps || 0) + '|' + allSubTracks.map((s) => `${s.id}:${s.score}:${s.synced ? 1 : 0}`).join(',');
     if (autoSubKey.current === key) return;
     autoSubKey.current = key;
     autoFallbackCountRef.current = 0;
@@ -3128,7 +3216,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       return;
     }
     if (picked || subTracks !== null) setSubSel(picked);
-  }, [allSubTracks, subTracks, audioLang, subAudioLang, probedVideo?.fps]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [allSubTracks, subTracks, audioLang, subAudioLang, probedVideo?.fps, current?.url, onlineSubsDoneUrl, autoTrEnabled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Background embedded extraction: upgrade to embedded when better (dub match, embedded <-> embedded on audio switch, or embedded Hebrew).
   useEffect(() => {
@@ -3605,21 +3693,30 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       stopListening?.();
     };
     const got: { t: number; e: number }[] = [];
+    let liveStarted = false;
     // the file could not be read ahead in time (e.g. a slow torrent): start with the subtitle files' own
     // timing and keep listening while it plays; a confident result is applied quietly
     const listenLive = () => {
+      if (liveStarted || cancelled || settled) return;
+      liveStarted = true;
       request.abort();
       setSyncDoneId(soundTrack.id);
       setSubSyncPending(false);
+      if (autoTrEnabled) setAutoTrSoundReady(true);
       stopListening = listenForSpeech(el, 120, (samples) => { void finish(samples); });
     };
     const giveUp = window.setTimeout(() => {
       if (viaServer && !got.length && !cancelled && canHear(el)) { listenLive(); return; }
       void finish(got.length ? got : null);
-    }, viaServer ? 30000 : 150000);
+    }, viaServer ? 30000 : 180000);
     // phone/TV listen for about two minutes: the lines are not held back that long; they show after
     // 20 s with the best timing known so far, and the sound result still corrects them when it arrives
-    const softReveal = viaServer ? 0 : window.setTimeout(() => { if (audioSyncKey.current === key) setSubSyncPending(false); }, 20000);
+    const softReveal = viaServer ? 0 : window.setTimeout(() => {
+      if (audioSyncKey.current === key) {
+        setSubSyncPending(false);
+        if (autoTrEnabled) setAutoTrSoundReady(true);
+      }
+    }, 20000);
     let stopListening: (() => void) | undefined;
     audioStopRef.current = () => { cancelled = true; request.abort(); stopListening?.(); window.clearTimeout(giveUp); window.clearTimeout(softReveal); };
     if (viaServer) {
@@ -3635,6 +3732,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         .catch(() => null)))
         .then(() => {
           window.clearTimeout(giveUp);
+          if (liveStarted) return;
           if (!got.length && !cancelled && canHear(el)) { listenLive(); return; }
           void finish(got.length ? got : null);
         });
@@ -3651,7 +3749,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       return () => window.clearTimeout(id);
     }
     // none chosen: the file's own (embedded) subtitles may still come from the probe
-    const id = window.setTimeout(releaseHold, probeDoneRef.current ? 2500 : 12000);
+    const id = window.setTimeout(releaseHold, probeDoneRef.current ? 1500 : 4000);
     return () => window.clearTimeout(id);
   }, [holding, current?.url, onlineSubsDoneUrl, soundTrack, syncDoneId, probeDoneGen, releaseHold]);
 
@@ -3802,15 +3900,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     idleTimer.current = setTimeout(() => setIdle(true), delay);
   }, []);
   useEffect(() => { poke(); return () => clearTimeout(idleTimer.current); }, [poke]);
-  useEffect(() => { if (!playing || menu) { setIdle(false); clearTimeout(idleTimer.current); } else poke(); }, [playing, menu, poke]);
+  useEffect(() => { if (!playing || menu || barDragging) { setIdle(false); clearTimeout(idleTimer.current); } else poke(); }, [playing, menu, barDragging, poke]);
   // When controls auto-hide on TV, blur any hidden control so pressing OK never clicks an invisible button
   useEffect(() => {
-    if (!idle || !playing || subtitleDragging) return;
+    if (!idle || !playing || subtitleDragging || barDragging) return;
     const active = document.activeElement as HTMLElement | null;
     if (active && active.closest('.pl-layer') && !active.closest('.pl-menu')) {
       active.blur();
     }
-  }, [idle, playing, subtitleDragging]);
+  }, [idle, playing, subtitleDragging, barDragging]);
 
   // ---------- actions ----------
   const togglePlay = useCallback(() => {
@@ -3881,6 +3979,25 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     localStorage.setItem('ac-vol', String(volume));
   }, [volume, muted]);
   useEffect(() => { if (video.current) video.current.playbackRate = rate; }, [rate]);
+  // Attach any pending non-CORS fallback URL on a fresh <video>, and close AudioContext on unmount/remount.
+  useEffect(() => {
+    const el = video.current;
+    if (el) {
+      el.volume = volume;
+      el.muted = muted;
+      el.playbackRate = rateRef.current;
+      const pending = pendingVideoSrcRef.current;
+      if (pending) {
+        pendingVideoSrcRef.current = null;
+        el.removeAttribute('crossorigin');
+        el.src = pending.url;
+        if (pending.time > 0) el.currentTime = pending.time;
+        // a film the viewer paused stays paused (the element itself is set to start on its own)
+        if (pending.paused) { el.autoplay = false; el.pause(); } else el.play().catch(() => {});
+      }
+    }
+    return () => { releaseAudioTap(el); };
+  }, [videoKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const switchStream = (s: StreamInfo) => {
     if (!s.url) { setMenu(null); return; }
@@ -4399,19 +4516,33 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const t = window.setTimeout(() => setSubsWaitOver(true), 12000);
     return () => window.clearTimeout(t);
   }, [current?.url, firstFrame]);
+  // Never wait longer than 6 s for subtitle alignment after the online subtitle search answered.
+  const [subsAfterOnlineOver, setSubsAfterOnlineOver] = useState(false);
   useEffect(() => {
+    setSubsAfterOnlineOver(false);
+    if (!current?.url || onlineSubsDoneUrl !== current.url) return;
+    const t = window.setTimeout(() => setSubsAfterOnlineOver(true), 6000);
+    return () => window.clearTimeout(t);
+  }, [current?.url, onlineSubsDoneUrl]);
+  useEffect(() => {
+    nativeFailedRef.current = false;
+    nativeNetRetries.current = 0;
+    nativeStartedRef.current = '';
     if (direct || !document.documentElement.classList.contains('tv')) return;
     let live = true;
     void nativePlayerSupported().then((ok) => { if (ok && live && !nativeFailedRef.current) setNativeMode('wait'); });
     return () => { live = false; };
-  }, [direct]);
+  }, [direct, videoId]);
   useEffect(() => {
     const url = current?.url;
     if (nativeMode !== 'wait' || !url || !url.startsWith('http') || !meta || !firstFrame || nativeStartedRef.current === url) return;
     // a real film or episode, not a 30-second placeholder clip
     if (getEffDuration() < 300 || placeholderHitRef.current) return;
     // start with everything in place: the subtitles found and (when one is chosen) loaded and synced
-    const subsReady = onlineSubsDoneUrl === url && (!subSel || !!cues?.length) && (!autoTrEnabled || !!autoTr.cues?.length);
+    const subsReady = onlineSubsDoneUrl === url
+      && (subsAfterOnlineOver
+        || ((!subSel || (!!cues?.length && (subSel.synced || subSel.embedded || familyReady)))
+          && (!autoTrEnabled || !!autoTr.cues?.length)));
     if (!subsReady && !subsWaitOver) return;
     if (!skipsSettled && !subsWaitOver) return;
     nativeStartedRef.current = url;
@@ -4482,7 +4613,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       startAt.current = at > 1 ? at : 0;
       setRetryNonce((n) => n + 1);
     });
-  }, [nativeMode, current?.url, meta, firstFrame, onlineSubsDoneUrl, subSel, cues, autoTrEnabled, autoTr.cues, subsWaitOver, skipsSettled]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [nativeMode, current?.url, meta, firstFrame, onlineSubsDoneUrl, subSel, cues, familyReady, autoTrEnabled, autoTr.cues, subsWaitOver, subsAfterOnlineOver, skipsSettled]); // eslint-disable-line react-hooks/exhaustive-deps
   const rtlSub = autoTrEnabled ? autoTrTarget === 'he' : subSel?.lang === 'heb';
   const loadBg = seasonArt.background || episode?.thumbnail || meta?.background;
   const loadIsPoster = !!loadBg && !!seasonArt.poster && loadBg === seasonArt.poster;
@@ -4523,13 +4654,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   return (
     <div
       ref={wrap}
-      className={`player${phoneUi ? ' pl-phone' : ''}${idle && playing && !subtitleDragging ? ' idle' : ''}`}
+      className={`player${phoneUi ? ' pl-phone' : ''}${idle && playing && !subtitleDragging && !barDragging ? ' idle' : ''}`}
       // Touch works like YouTube: a tap on an empty spot shows the controls, the next tap hides them.
       // Touches also fire emulated mouse events, which must not count as 'show'.
       onMouseMove={() => { if (Date.now() - lastTouchAt.current > 1000) poke(); }}
       onTouchStart={() => { lastTouchAt.current = Date.now(); }}
       onPointerUp={(e) => {
         if (e.pointerType !== 'touch') return;
+        if (Date.now() - menuClosedAt.current < 500) return;
         const el = e.target as Element;
         if (el.closest('button, a, input, select, [role="slider"], .pl-progress, .pl-top, .pl-bottom, .sm-menu, .pl-menu, .quality-gate, .subtitle-layer')) { poke(); return; }
         if (menu) return;
@@ -4537,20 +4669,20 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       }}
       style={{
         ['--sub-scale' as any]: settings.subtitleSize,
-        ['--sub-bottom' as any]: `${subPos}%`,
         ['--sub-color' as any]: settings.subColor === 'yellow' ? '#ffe14d' : '#fff',
         ['--sub-bg' as any]: subBgOpacity > 0 ? `rgba(0,0,0,${subBgOpacity})` : 'transparent',
         ['--sub-pad' as any]: subBgOpacity > 0 ? '0.08em 0.35em' : '0',
       }}
     >
       <video
+        key={videoKey}
         ref={video}
         poster={BLANK_VIDEO_POSTER}
         playsInline
         autoPlay
         style={{ objectFit: fill ? 'cover' : 'contain' }}
         onPointerUp={(e) => {
-          if (menu) { setMenu(null); return; }
+          if (menu) { e.stopPropagation(); setMenu(null); return; }
           if (Date.now() - menuClosedAt.current < 500) return;
           if (e.pointerType !== 'touch') { togglePlay(); return; }
           if (isPhoneDevice() && !userExitedFsRef.current && !phoneImmersiveGestureRef.current && !document.fullscreenElement) {
@@ -4677,6 +4809,13 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           if (relayRef.current) {
             const orig = relayRef.current;
             relayRef.current = null;
+            if (isAudioTapped(e.currentTarget)) {
+              releaseAudioTap(e.currentTarget);
+              pendingVideoSrcRef.current = { url: orig, time: e.currentTarget.currentTime || startAt.current || 0 };
+              setVideoKey((k) => k + 1);
+              setRemuxGen((n) => n + 1);
+              return;
+            }
             e.currentTarget.removeAttribute('crossorigin');
             e.currentTarget.src = orig;
             e.currentTarget.play().catch(() => {});
@@ -4834,7 +4973,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             <>
               <div className="pl-seek-row">
                 <TimeDisplay mode="current" videoRef={video} dur={dur} idle={idle && playing} getTime={getShownTime} remuxGen={remuxGen} previewSetterRef={previewSetterRef} />
-                <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getShownTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} chapters={chapters} />
+                <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getShownTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} onDragChange={setBarDragging} chapters={chapters} />
                 <span className="pl-time pl-time-dur">{fmt(dur)}</span>
               </div>
               <div className="pl-phone-row">
@@ -4870,7 +5009,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
             </>
           ) : (
             <>
-              <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getShownTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} chapters={chapters} />
+              <ProgressBar videoRef={video} dur={dur} idle={idle && playing} remuxStartRef={remuxStartRef} getTime={getShownTime} remuxGen={remuxGen} onSeek={(pos) => seekTo(pos, true)} onDragPreview={onDragPreview} onDragChange={setBarDragging} chapters={chapters} />
               <div className="pl-controls">
                 <button className="icon-btn" onClick={togglePlay} aria-label={t('play')}>{playing ? <IconPause /> : <IconPlay />}</button>
                 <button className="icon-btn pl-seek" onClick={() => seekBy(-10)} aria-label="-10"><IconRewind /></button>
@@ -4955,7 +5094,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                     );
                   })}
 
-                  <SubtitleMenu
+                  <SubtitleMenuWithPos
                     timingOptions={timingOptions}
                     tracks={allSubTracks}
                     selected={subSel}
@@ -4983,7 +5122,6 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
                     setOffset={setOffset}
                     size={settings.subtitleSize}
                     setSize={(v) => updateSettings({ subtitleSize: v })}
-                    position={subPos}
                     setPosition={setSubPos}
                     onLocalFile={loadLocalSub}
                   />

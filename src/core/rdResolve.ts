@@ -233,7 +233,7 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 function errorStatus(r: RdHttpResponse): number {
-  if (r.status === 401 || r.status === 403 || r.status === 429) return r.status;
+  if (r.status === 401 || r.status === 403 || r.status === 429 || r.status === 451) return r.status;
   return 502;
 }
 
@@ -297,8 +297,10 @@ export async function resolveRdHash(
     const add = await rdCall('/torrents/addMagnet', 'POST', `magnet=${encodeURIComponent(magnet)}`);
     if (!add.ok || !add.json?.id) {
       const code = errorStatus(add);
-      if (code === 401 || code === 403 || code === 429) {
-        return { cached: null, error: String(add.json?.error || `rd ${add.status}`), httpStatus: code, rdCode: add.json?.error_code };
+      const errText = String(add.json?.error || `rd ${add.status}`);
+      if (code === 401 || code === 403 || code === 429 || code === 451 || /infringing/i.test(errText)) {
+        const httpStatus = code === 502 && /infringing/i.test(errText) ? 451 : code;
+        return { cached: null, error: errText, httpStatus, rdCode: add.json?.error_code };
       }
       return { cached: false, reason: 'torrent_error', status: String(add.json?.error || `http_${add.status}`) };
     }
@@ -347,8 +349,10 @@ export async function resolveRdHash(
       if (!sel.ok) {
         dropTorrent();
         const code = errorStatus(sel);
-        if (code === 401 || code === 403 || code === 429) {
-          return { cached: null, error: String(sel.json?.error || `rd ${sel.status}`), httpStatus: code, rdCode: sel.json?.error_code };
+        const errText = String(sel.json?.error || `rd ${sel.status}`);
+        if (code === 401 || code === 403 || code === 429 || code === 451 || /infringing/i.test(errText)) {
+          const httpStatus = code === 502 && /infringing/i.test(errText) ? 451 : code;
+          return { cached: null, error: errText, httpStatus, rdCode: sel.json?.error_code };
         }
         return { cached: false, reason: 'torrent_error', status: String(sel.json?.error || 'select_failed') };
       }

@@ -10,6 +10,8 @@ import { Img } from './ui';
 import { IconCheck, IconInfo, IconMute, IconPlay, IconPlus } from './Icons';
 import { backgroundTrailerUrl, useBackgroundTrailer } from '../lib/ytPlayer';
 import { lockedPlayText } from '../lib/release';
+import { sameTitle } from '../lib/historyIndex';
+import { readQualityGate } from '../lib/qualityGate';
 import './preview.css';
 
 const HOVER_DELAY_MS = 900;
@@ -358,7 +360,7 @@ function HoverPreviewCard({
   const t = useT();
   const lang = useLang();
   const reduced = useReducedMotion();
-  const inList = useStore((s) => s.myList.some((x) => x.id === item.id));
+  const inList = useStore((s) => s.myList.some((x) => sameTitle(x, item)));
   // Live store subscription ensures the iframe unmounts synchronously on leave, even during exit animation.
   const isLive = !!useHoverPreviewActive(instanceId);
 
@@ -451,7 +453,7 @@ function HoverPreviewCard({
   const usingPoster = !meta?.background && !item.background && !!poster;
   const year = meta?.year || item.year;
   const runtime = meta?.runtime ? formatRuntime(meta.runtime, lang) : '';
-  const lockedPlay = item.type === 'movie' ? lockedPlayText(meta?.releaseDate || item.released, lang, new Date(), meta?.digitalDate) : null;
+  const lockedPlay = item.type === 'movie' ? lockedPlayText(meta?.releaseDate || item.released, lang, new Date(), meta?.digitalDate, readQualityGate('movie', item.imdbId || item.id)) : null;
   const seasonCount = item.type === 'series' ? (meta?.seasons || []).filter((n) => n > 0).length : 0;
   const durationLabel = runtime || (seasonCount > 0 ? `${seasonCount} ${seasonCount === 1 ? t('season') : t('seasons')}` : '');
   const genres = (meta?.genres?.length ? meta.genres : item.genres || []).slice(0, 3);

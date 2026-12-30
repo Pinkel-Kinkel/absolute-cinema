@@ -74,6 +74,9 @@ export function TrailerModal({ videos, lang, onClose, onExhausted }: {
   onCloseRef.current = onClose;
   const candidates = trailerKeys(videos).join(',');
   const [status, setStatus] = useState<'next' | 'unavailable' | null>(null);
+  // YouTube's frame is a white box until its player loads: keep the black one until then
+  const [shown, setShown] = useState(false);
+  useEffect(() => { const id = window.setTimeout(() => setShown(true), 6000); return () => window.clearTimeout(id); }, []);
   const [playing, setPlaying] = useState(true);
   const playingRef = useRef(true);
   playingRef.current = playing;
@@ -181,6 +184,7 @@ export function TrailerModal({ videos, lang, onClose, onExhausted }: {
         events: {
           onReady: () => {
             if (cancelled || !player) return;
+            setShown(true);
             const iframe = player.getIframe?.();
             if (iframe) {
               iframe.setAttribute('title', titleLabel);
@@ -338,7 +342,7 @@ export function TrailerModal({ videos, lang, onClose, onExhausted }: {
     <div className="modal">
       <motion.div className="scrim" onClick={onClose} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
       <motion.div className="modal-frame" role="dialog" aria-label={t('trailer')} aria-modal="true" initial={{ opacity: 0, scale: 0.9, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95 }}>
-        <div ref={host} style={{ width: '100%', height: '100%', position: 'absolute', inset: 0 }} />
+        <div ref={host} style={{ width: '100%', height: '100%', position: 'absolute', inset: 0, opacity: shown ? 1 : 0, transition: 'opacity .25s' }} />
         {status && <div role="status" style={{ position: 'absolute', bottom: 12, insetInline: 12, background: '#111', padding: 8, textAlign: 'center' }}>{t(status === 'next' ? 'trailerTryingNext' : 'trailerUnavailable')}</div>}
       </motion.div>
       {/* in the corner of the screen: inside the frame it covered YouTube's own settings button */}

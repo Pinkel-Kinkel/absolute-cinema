@@ -14,12 +14,14 @@ import {
   tmdbSimilar,
 } from './tmdb';
 import { isNicheLocal } from '../lib/nicheLocal.ts';
+import { idleSave } from '../lib/idleSave.ts';
 import {
   buildProfile,
   mergeSeedCandidates,
   prefersType,
   recommend,
   selectSeeds,
+  setTasteEvidence,
   topGenres,
   withRecommendationVotes,
   type SeedCandidateList,
@@ -44,7 +46,18 @@ export interface ForYouResult {
 }
 
 const TMDB_API = 'https://api.themoviedb.org/3';
-const SEEDS_PER_PAGE = 12;
+const SEEDS_PER_PAGE = 18;
+const EVIDENCE_KEY = 'ac-taste-v1';
+let evidence = new Map<string, number>();
+try { evidence = new Map(JSON.parse(localStorage.getItem(EVIDENCE_KEY) || '[]')); setTasteEvidence(evidence); } catch { /* first run */ }
+/** Remembered between visits, so a percentage does not change between opening the app and the row's refresh. */
+function keepEvidence(co: ReadonlyMap<string, { hits: number }>) {
+  const next = new Map(evidence);
+  for (const [k, c] of co) { if (k.startsWith('ty:')) continue; const hits = Math.max(c.hits, next.get(k) || 0); next.delete(k); next.set(k, hits); }
+  evidence = new Map([...next].slice(-1500));
+  setTasteEvidence(evidence);
+  idleSave(EVIDENCE_KEY, () => JSON.stringify([...evidence]));
+}
 
 const VALID_GENRES: Record<Exclude<ForYouType, 'all'>, readonly string[]> = {
   movie: [
@@ -196,12 +209,14 @@ export async function fetchForYouRecommendations(opts: ForYouOptions): Promise<F
     }
 
     const { pool: rawPool, co } = mergeSeedCandidates(seedLists, secondary, itemMatches);
+    keepEvidence(co);
     const ttIds = rawPool.map((it) => it.imdbId || it.id).filter((id) => /^tt\d+$/.test(id));
     const votes = ttIds.length ? await imdbVotes(ttIds).catch(() => new Map<string, number>()) : new Map<string, number>();
     const pool = ttIds.length ? withRecommendationVotes(rawPool, votes) : rawPool;
 
     const ranked = recommend(profile, pool, limit, {
       co,
+      tasteFirst: true,
       isDigitalOut: (it) => Boolean(it.tmdbId && peekDigitalOut(it.tmdbId)),
     });
     addToSearchIndex(ranked);

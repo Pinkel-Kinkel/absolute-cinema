@@ -306,6 +306,8 @@ export interface LazyResolveBatchOpts {
   maxParallel?: number;
   maxBatches?: number;
   needSmoothCheck?: boolean;
+  /** Cap wait (ms) once a lower-ranked copy is cached while a higher one is pending (default 2000). */
+  earlyWinWaitMs?: number;
   skipUrls?: string[];
   signal?: AbortSignal;
   cache: RdCache;
@@ -327,7 +329,7 @@ export async function resolveTopRdCandidates(
   ranked: StreamInfo[],
   opts: LazyResolveBatchOpts,
 ): Promise<LazyResolveBatchResult> {
-  const maxParallel = Math.max(1, Math.min(3, opts.maxParallel ?? 3));
+  const maxParallel = Math.max(1, Math.min(4, opts.maxParallel ?? 3));
   const maxBatches = Math.max(1, opts.maxBatches ?? 2);
   const skipSet = new Set(opts.skipUrls || []);
   const working = [...ranked];
@@ -433,12 +435,14 @@ async function runParallelBatch(
 ): Promise<boolean> {
   const ctrls = targets.map(() => new AbortController());
   const abortAll = () => ctrls.forEach((c) => c.abort());
-  opts.signal?.addEventListener('abort', abortAll, { once: true });
 
   const state: Array<'pending' | 'cached' | 'uncached' | 'error'> = targets.map(() => 'pending');
   let finished = false;
   let foundAnyCached = false;
+  let refused = 0;
   let capTimer: ReturnType<typeof setTimeout> | undefined;
+  let onOuterAbort: (() => void) | undefined;
+  const earlyWaitMs = opts.earlyWinWaitMs ?? SMOOTH_CHECK_CAP_MS;
 
   try {
     await new Promise<void>((resolveAll) => {
@@ -449,13 +453,22 @@ async function runParallelBatch(
         abortAll();
         resolveAll();
       };
+      onOuterAbort = done;
+      if (opts.signal?.aborted) { done(); return; }
+      opts.signal?.addEventListener('abort', onOuterAbort, { once: true });
 
       const checkEarlyWin = () => {
         if (!hooks.earlyWin || finished) return;
         // Walk from highest-ranked target in this batch; as soon as all higher targets failed/uncached
         // and the first surviving target is cached (and smooth if needSmoothCheck), start immediately.
         for (let k = 0; k < targets.length; k++) {
-          if (state[k] === 'pending') return;
+          if (state[k] === 'pending') {
+            // Once a lower-ranked candidate is cached while #0/higher is still pending, wait only 2 s more.
+            if (state.slice(k + 1).includes('cached') && !capTimer) {
+              capTimer = setTimeout(done, earlyWaitMs);
+            }
+            return;
+          }
           if (state[k] === 'cached') {
             if (!opts.needSmoothCheck || !isLikelyHardVideo(working[targets[k].idx])) {
               for (let j = k + 1; j < targets.length; j++) ctrls[j].abort();
@@ -464,19 +477,20 @@ async function runParallelBatch(
             }
             // Top cached copy is HEVC/10-bit on PC: wait for a smooth alternative in this batch if one is still pending,
             // but only a couple of seconds: a ready copy beats a slow alternative
-            if (!capTimer) capTimer = setTimeout(done, SMOOTH_CHECK_CAP_MS);
+            if (!capTimer) capTimer = setTimeout(done, earlyWaitMs);
           }
         }
       };
 
       // the top copy is already playable (direct link): the smooth-copy check gets a short window only
-      if (hooks.capFromStart) capTimer = setTimeout(done, SMOOTH_CHECK_CAP_MS);
+      if (hooks.capFromStart) capTimer = setTimeout(done, earlyWaitMs);
       targets.forEach((t, k) => {
         hooks.onAttempt();
         Promise.resolve()
           .then(() => opts.resolve(t.params, ctrls[k].signal))
           .catch((e): RdResolveResult => ({ cached: null, error: String(e?.message || 'rd error'), httpStatus: 502 }))
           .then((res) => {
+            if (finished) return;
             if (res.cached === true) {
               opts.cache.setStatus(t.params.hash, true);
               opts.cache.setLink(rdLinkCacheKey(t.params), res);
@@ -495,6 +509,11 @@ async function runParallelBatch(
               state[k] = 'uncached';
             } else {
               state[k] = 'error';
+              // 451 blocks this one file, the others may still play; only when every copy is refused is it the account
+              if (res.httpStatus === 451 || /infringing/i.test(res.error || '')) {
+                refused++;
+                if (refused >= 2 && refused === targets.length) hooks.onRdError();
+              }
               if (res.httpStatus === 401 || res.httpStatus === 403 || res.httpStatus === 429) {
                 hooks.onRdError();
                 done();
@@ -508,7 +527,7 @@ async function runParallelBatch(
     });
   } finally {
     clearTimeout(capTimer);
-    opts.signal?.removeEventListener('abort', abortAll);
+    if (onOuterAbort) opts.signal?.removeEventListener('abort', onOuterAbort);
   }
   return foundAnyCached;
 }

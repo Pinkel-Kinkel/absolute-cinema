@@ -21,7 +21,9 @@ import { usePhoneLayout } from './MobileTabs';
 import { restoreTvFocus } from '../lib/tvnav';
 import { useInNativeHome } from './NativeHome';
 import { tvLogo, tvSized } from '../lib/tvRow';
-import { proxyTmdbImg } from '../api/tmdb';
+import { peekDigitalOut, proxyTmdbImg } from '../api/tmdb';
+import { sameTitle } from '../lib/historyIndex';
+import { readQualityGate } from '../lib/qualityGate';
 import './hero.css';
 
 const SLIDE_MS = 9000;
@@ -41,7 +43,12 @@ interface HeroMeta {
   description?: string;
   runtime: string;
   release: string | null;
+  background?: string;
 }
+
+// kept while the app is open: coming back to Home shows the logo at once
+const heroMeta = new Map<string, HeroMeta>();
+const TITLE_WAIT_MS = 3500;
 
 const heDesc = new Map<string, string | null>();
 /** In Hebrew without a TMDB key, catalog descriptions are English: use Hebrew Wikipedia's. */
@@ -59,6 +66,16 @@ function useHebrewDescription(it: Item | undefined, lang: string) {
     return () => { live = false; };
   }, [it?.id, lang]); // eslint-disable-line react-hooks/exhaustive-deps
   return d;
+}
+
+/** The banner's picture: when one address fails it is asked for once more, then the next one is used. */
+function HeroBackdrop({ sources }: { sources: (string | undefined)[] }) {
+  const urls = [...new Set(sources.map(viaProxy).filter((u): u is string => !!u))];
+  const [failed, setFailed] = useState<Record<string, number>>({});
+  const src = urls.find((u) => (failed[u] || 0) < 2);
+  if (!src) return null;
+  const n = failed[src] || 0;
+  return <img key={src + n} src={src} alt="" decoding="async" onError={() => setTimeout(() => setFailed((m) => ({ ...m, [src]: n + 1 })), n ? 0 : 1200)} />;
 }
 
 export function Hero({
@@ -186,7 +203,7 @@ export function Hero({
   }, [list.length, rtl]); // eslint-disable-line react-hooks/exhaustive-deps
   const idx = list.length ? (i < list.length ? i : 0) : 0;
   const cur = tvItem || list[idx];
-  const inList = useStore((s) => !!cur && s.myList.some((x) => x.id === cur.id));
+  const inList = useStore((s) => !!cur && s.myList.some((x) => sameTitle(x, cur)));
   // The same IMDb + Rotten Tomatoes lookup as the cards (OMDb, through the core's cache).
   const heroRatings = useCardRatings(cur || ({ id: '' } as Item), !!cur);
   const heroImdb = heroRatings.imdb || undefined;
@@ -194,21 +211,22 @@ export function Hero({
   const heroRt = typeof heroRatings.rt === 'number' && isFinite(heroRatings.rt) ? heroRatings.rt : undefined;
   const desc = useHebrewDescription(cur, lang);
   // catalog/addon items carry no runtime and only English metahub logos: fetch localized meta (TMDB he logo/title/desc + runtime)
-  const [metaMap, setMetaMap] = useState<Record<string, HeroMeta>>({});
+  const [metaMap, setMetaMap] = useState<Record<string, HeroMeta>>(() => Object.fromEntries(heroMeta));
+  const [metaTry, setMetaTry] = useState(0);
+  const triesRef = useRef<Record<string, number>>({});
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const inflightRef = useRef(new Set<string>());
   useEffect(() => {
     const targets = [cur, list.length > 1 ? list[(idx + 1) % list.length] : undefined].filter(Boolean) as Item[];
-    let live = true;
     for (const slide of targets) {
       const k = `${lang}|${tmdbKey ? 1 : 0}|${slide.type}|${slide.id}`;
       if (metaMap[k] !== undefined || inflightRef.current.has(k)) continue;
       inflightRef.current.add(k);
       getMeta(slide.type, slide.id).then((m) => {
         inflightRef.current.delete(k);
-        if (!live) return;
-        setMetaMap((prev) => ({
-          ...prev,
-          [k]: {
+        // an answer is kept even when the banner has moved on meanwhile (dropping it left the plain title there for good)
+        const got: HeroMeta = {
             name: m.name,
             originalName: m.originalName,
             logo: m.logo,
@@ -216,20 +234,32 @@ export function Hero({
             genres: m.genres,
             description: m.description,
             runtime: m.runtime || '',
-            release: slide.type === 'movie' ? lockedPlayText(m.releaseDate || m.released, lang, new Date(), m.digitalDate) : null,
-          },
-        }));
+            release: slide.type === 'movie' ? lockedPlayText(m.releaseDate || m.released, lang, new Date(), m.digitalDate, readQualityGate('movie', m.imdbId || slide.id)) : null,
+            background: m.background,
+        };
+        heroMeta.set(k, got);
+        if (mounted.current) setMetaMap((prev) => ({ ...prev, [k]: got }));
       }).catch(() => {
         inflightRef.current.delete(k);
+        // a dropped request at start-up: ask again instead of staying without a logo
+        const n = (triesRef.current[k] = (triesRef.current[k] || 0) + 1);
+        if (n < 4) setTimeout(() => { if (mounted.current) setMetaTry((x) => x + 1); }, 2000 * n);
       });
     }
-    return () => { live = false; };
-  }, [cur?.id, cur?.type, idx, list, lang, tmdbKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cur?.id, cur?.type, idx, list, lang, tmdbKey, metaTry]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const curMetaKey = cur ? `${lang}|${tmdbKey ? 1 : 0}|${cur.type}|${cur.id}` : '';
   const curMeta = curMetaKey ? metaMap[curMetaKey] : undefined;
   // until the details load, the list item's own date already says whether the film is only in cinemas
-  const lockedFull = curMeta ? curMeta.release : (cur?.type === 'movie' ? lockedPlayText(cur.released, lang) : null);
+  const lockedFull = curMeta ? curMeta.release : (cur?.type === 'movie' ? lockedPlayText(cur.released, lang, new Date(), cur.tmdbId && peekDigitalOut(cur.tmdbId) ? cur.released : undefined, readQualityGate('movie', cur.imdbId || cur.id)) : null);
+  // the title's own logo is on its way: hold its place for a moment instead of flashing plain text
+  const [waited, setWaited] = useState('');
+  useEffect(() => {
+    if (!curMetaKey || curMeta) return;
+    const id = setTimeout(() => setWaited(curMetaKey), TITLE_WAIT_MS);
+    return () => clearTimeout(id);
+  }, [curMetaKey, curMeta]);
+  const titleHeld = !!cur && !curMeta && waited !== curMetaKey;
   // short on the button ('In cinemas now'), the whole sentence as its tooltip
   const lockedText = lockedFull && /cinemas|בקולנוע/.test(lockedFull) ? lockedFull.split(' · ')[0] : lockedFull;
   const heroItem = useMemo<Item>(() => {
@@ -358,7 +388,7 @@ export function Hero({
                   onError={() => setFailedLogos((m) => (m[logoUrl] ? m : { ...m, [logoUrl]: true }))}
                 />
               ) : (
-                <h1 className="hero-phone-title" dir="auto">{displayName}</h1>
+                <h1 className="hero-phone-title" dir="auto" style={titleHeld ? { visibility: 'hidden' } : undefined}>{displayName}</h1>
               )}
               {phoneTags.length ? (
                 <div className="hero-phone-tags" aria-label={t('genres')}>
@@ -490,7 +520,7 @@ export function Hero({
           onError={() => setFailedLogos((m) => (m[logoUrl] ? m : { ...m, [logoUrl]: true }))}
         />
       ) : (
-        <h1 className="hero-title" dir="auto">{displayName}</h1>
+        <h1 className="hero-title" dir="auto" style={titleHeld ? { visibility: 'hidden' } : undefined}>{displayName}</h1>
       )}
       <div className="hero-meta">
         {match ? <span className="hero-match">{match}% {t('match')}</span> : null}
@@ -532,7 +562,7 @@ export function Hero({
     >
       {isTv ? (
         <div className="hero-bg">
-          {it.background ? <img src={viaProxy(it.background)} alt="" decoding="async" /> : null}
+          <HeroBackdrop key={it.id} sources={[it.background, curMeta?.background, it.poster]} />
         </div>
       ) : (
         <AnimatePresence mode="sync">
@@ -544,10 +574,7 @@ export function Hero({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.35, ease: 'easeInOut' }}
           >
-            <img
-              src={viaProxy(it.background)}
-              alt=""
-            />
+            <HeroBackdrop sources={[it.background, curMeta?.background, it.poster]} />
           </motion.div>
         </AnimatePresence>
       )}

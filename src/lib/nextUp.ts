@@ -1,0 +1,114 @@
+// What a series the viewer follows needs next: an episode that is out, one that is still to come, or nothing.
+import type { HistoryEntry } from '../types';
+import { compareEpisodes, normalizeAirDate, parseVideoIdEpisode, pickLatestAiredEpisode, toDateKey, type EpisodeRef, type SeriesAirInfo } from './newEpisode.ts';
+
+type Ep = { season: number; episode: number };
+export type NextUp =
+  | { kind: 'episode'; season: number; episode: number; airDate?: string } // out now, not watched yet
+  | { kind: 'soon'; season: number; episode: number; airDate?: string } // everything out was watched, more is coming
+  | { kind: 'done' }; // nothing left (a later season makes it 'soon' or 'episode' again)
+
+const key = (e: Ep) => `${e.season}:${e.episode}`;
+
+/** Regular episodes (never specials) watched to the end. */
+export function finishedEpisodes(h: HistoryEntry): Set<string> {
+  const out = new Set<string>();
+  for (const [vid, p] of Object.entries(h.videos || {})) {
+    const e = p?.finished ? parseVideoIdEpisode(vid) : null;
+    if (e && e.season > 0) out.add(key(e));
+  }
+  return out;
+}
+
+function after(e: Ep, air: SeriesAirInfo): Ep {
+  const count = air.seasons?.find((s) => s.season === e.season)?.episodeCount || 0;
+  if (count && e.episode >= count && air.seasons?.some((s) => s.season === e.season + 1)) return { season: e.season + 1, episode: 1 };
+  return { season: e.season, episode: e.episode + 1 };
+}
+
+/** The first announced episode that has not aired. */
+function upcoming(air: SeriesAirInfo, latest: EpisodeRef | null, today: string): EpisodeRef | null {
+  const n = air.nextEpisodeToAir;
+  if (n && n.season > 0 && n.episode > 0) return { ...n, airDate: normalizeAirDate(n.airDate) };
+  const listed = (air.episodes || [])
+    .filter((e) => e.season > 0 && e.episode > 0 && (normalizeAirDate(e.released) || '') > today)
+    .sort(compareEpisodes)[0];
+  if (listed) return { season: listed.season, episode: listed.episode, airDate: normalizeAirDate(listed.released) };
+  // the season is announced with more episodes than have aired, dates still unknown
+  if (latest && !air.ended) {
+    const count = air.seasons?.find((s) => s.season === latest.season)?.episodeCount || 0;
+    if (count > latest.episode) return { season: latest.season, episode: latest.episode + 1 };
+  }
+  return null;
+}
+
+/** null = not enough is known (nothing finished yet, or no air dates). */
+export function nextUp(h: HistoryEntry | undefined, air: SeriesAirInfo | null | undefined, now = new Date()): NextUp | null {
+  if (!h || !air) return null;
+  const done = finishedEpisodes(h);
+  if (!done.size) return null;
+  const today = toDateKey(now);
+  const latest = pickLatestAiredEpisode(air, today);
+  if (!latest) return null;
+
+  // go on from the episode played last; when that one was left in the middle, from the furthest finished one
+  const last = parseVideoIdEpisode(h.lastVideoId);
+  const furthest = [...done].map((k) => k.split(':').map(Number)).map(([season, episode]) => ({ season, episode })).sort(compareEpisodes)[done.size - 1];
+  let cur: Ep = last && done.has(key(last)) ? last : furthest;
+
+  const aired = (air.episodes || [])
+    .filter((e) => e.season > 0 && e.episode > 0 && normalizeAirDate(e.released) && normalizeAirDate(e.released)! <= today)
+    .sort(compareEpisodes);
+  if (aired.length) {
+    const next = aired.find((e) => compareEpisodes(e, cur) > 0 && !done.has(key(e)));
+    if (next) return { kind: 'episode', season: next.season, episode: next.episode, airDate: normalizeAirDate(next.released) };
+  } else {
+    for (let i = 0; i < 3000; i++) {
+      cur = after(cur, air);
+      if (compareEpisodes(cur, latest) > 0) break;
+      if (!done.has(key(cur))) return { kind: 'episode', ...cur, airDate: compareEpisodes(cur, latest) === 0 ? latest.airDate : undefined };
+    }
+  }
+  const soon = upcoming(air, latest, today);
+  return soon ? { kind: 'soon', ...soon } : { kind: 'done' };
+}
+
+/** The id of another episode of the same series: "tt1:1:2" -> "tt1:1:3". */
+export function siblingVideoId(videoId: string, e: Ep): string | null {
+  const parts = videoId.split(':');
+  return parseVideoIdEpisode(videoId) ? [...parts.slice(0, -2), e.season, e.episode].join(':') : null;
+}
+
+/** Series played longer ago than this do not come back to Continue Watching by themselves, unless something new aired since. */
+export const FOLLOW_DAYS = 120;
+export function stillFollowed(h: HistoryEntry, now = Date.now()): boolean {
+  return !h.hiddenAt && h.item.type === 'series' && now - h.updatedAt < FOLLOW_DAYS * 864e5;
+}
+
+export interface ContinueEntry { entry: HistoryEntry; next?: Exclude<NextUp, { kind: 'done' }> }
+/**
+ * Continue Watching: what was left in the middle, then the next episode of a series whose last one was finished.
+ * A series waiting for its next episode stays at the end of the row and says when it comes out.
+ */
+export function continueList(entries: HistoryEntry[], next: ReadonlyMap<string, NextUp>, now = Date.now()): ContinueEntry[] {
+  const out: (ContinueEntry & { at: number; wait: boolean })[] = [];
+  for (const h of entries) {
+    // (a series entry carries `finished` from the last episode played, so only a film ends here)
+    if (h.hiddenAt || (h.finished && h.item.type === 'movie')) continue;
+    const cur = h.videos?.[h.lastVideoId];
+    if (!h.finished && !cur?.finished && h.position > 30 && (!h.duration || h.position / h.duration < 0.95)) {
+      out.push({ entry: h, at: h.updatedAt, wait: false });
+      continue;
+    }
+    const n = next.get(h.item.id);
+    if (!n || n.kind === 'done') continue;
+    const videoId = siblingVideoId(h.lastVideoId, n);
+    if (!videoId) continue;
+    const aired = n.kind === 'episode' && n.airDate ? Date.parse(n.airDate + 'T12:00:00Z') : 0;
+    out.push({
+      entry: { ...h, lastVideoId: videoId, season: n.season, episode: n.episode, epTitle: undefined, epThumb: undefined, position: 0, duration: 0 },
+      next: n, at: Math.max(h.updatedAt, aired <= now ? aired : 0), wait: n.kind === 'soon',
+    });
+  }
+  return out.sort((a, b) => Number(a.wait) - Number(b.wait) || b.at - a.at).map(({ entry, next: n }) => (n ? { entry, next: n } : { entry }));
+}

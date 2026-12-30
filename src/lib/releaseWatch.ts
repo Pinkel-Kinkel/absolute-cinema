@@ -19,6 +19,7 @@ import {
   qualityGateDecision,
   qualityGateReason,
   readQualityGate,
+  SCARCE_DAYS,
   tooEarlyForDigital,
   type QualityGateCache,
 } from './qualityGate.ts';
@@ -764,7 +765,8 @@ export async function runReleaseCheckSweep(
       let displayTitle = item.name || watch.title;
 
       // Resolve IMDb id / release date / digital date if missing (e.g. saved from TMDB-only catalog or day-1 streaming release)
-      const needDigital = !digitalDate && !!releaseDate && tooEarlyForDigital(releaseDate, nowDate);
+      const age = releaseDate ? (nowMs - Date.parse(releaseDate + 'T00:00:00Z')) / 864e5 : NaN;
+      const needDigital = !digitalDate && age >= 0 && age < SCARCE_DAYS;
       if ((!imdbId || !releaseDate || needDigital) && deps.fetchMovieMeta) {
         try {
           const meta = await deps.fetchMovieMeta(item);
@@ -817,7 +819,9 @@ export async function runReleaseCheckSweep(
       }
       const streams = await deps.fetchStreams('movie', videoId, { originalLang, anime, imdbId }).catch(() => [] as StreamInfo[]);
       // a 'copy' within three weeks of the cinema release is fake or a relabelled recording: never 'out now'
-      const reliable = early ? null : pickReliableCopy(streams, { type: 'movie', title: displayTitle, anime });
+      // and later on the player's own rules decide (a lone unlabelled '1080p' during the cinema run is a recording)
+      const gate = qualityGateDecision(streams, displayTitle, streams, releaseDate, digitalDate, nowDate);
+      const reliable = early ? null : pickReliableCopy(streams.filter(gate.ok), { type: 'movie', title: displayTitle, anime });
 
       const updatedWatch: WatchedReleaseEntry = {
         ...watch,

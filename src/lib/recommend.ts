@@ -19,7 +19,13 @@ export interface RecommendOptions {
   co?: ReadonlyMap<string, CoOccurrence>;
   now?: Date;
   isDigitalOut?: (it: Item) => boolean;
+  /** Titles nobody's taste points at (all-time lists) only fill the places the viewer's own titles leave empty. */
+  tasteFirst?: boolean;
 }
+
+/** How many of the viewer's own titles lead to each title (key -> count), from the last Top Picks. */
+let evidence: ReadonlyMap<string, number> = new Map();
+export function setTasteEvidence(m: ReadonlyMap<string, number>) { evidence = m; }
 
 function genreKey(g: string) {
   const key = g.trim().toLowerCase().replace(/[ -]/g, '');
@@ -274,8 +280,15 @@ export function matchPercent(p: Profile, it: Item) {
   const pct = Math.round(raw);
   const lang = languageOf(it);
   const unfamiliar = lang && p.languageTotal > 0 && (p.languages.get(lang) || 0) / p.languageTotal < 0.03;
-  return Math.max(40, Math.min(unfamiliar ? 72 : 98, pct));
+  // two films can share every genre and nothing else: with genres alone to go by, a high number needs
+  // the viewer's own titles to lead to this one
+  const hits = Math.max(0, ...itemKeys(it).map((k) => evidence.get(k) || 0));
+  const top = unfamiliar ? 72 : it.cast?.length || hits >= 2 ? 98 : hits ? 93 : GENRES_ONLY_TOP;
+  // squeezed into the room below the ceiling rather than cut off there, so the titles still differ from one another
+  const at = pct <= 68 ? pct : 68 + (pct - 68) * (top - 68) / 30;
+  return Math.max(40, Math.min(top, Math.round(at)));
 }
+const GENRES_ONLY_TOP = 88;
 // The more titles a profile has, the closer its nearest ones get, so the same film scores higher on a big profile.
 // [titles in the profile, score of an ordinary popular title, score of the top 3%], measured on random parts of a large one.
 // Without this every title showed ~40% until a profile had about a hundred titles.
@@ -389,7 +402,7 @@ export function recommend(p: Profile, pool: Item[], limit = 24, opts: RecommendO
     for (const k of keys) alias.set(k, canon);
   }
 
-  const scored: { it: Item; s: number }[] = [];
+  const scored: { it: Item; s: number; own: boolean }[] = [];
   for (const { it, keys } of deduped.values()) {
     if (keys.some((k) => p.seen.has(k) || p.disliked.has(k))) continue;
     if (isUnwatchable(it, now, opts.isDigitalOut?.(it) ?? false)) continue;
@@ -410,9 +423,9 @@ export function recommend(p: Profile, pool: Item[], limit = 24, opts: RecommendO
     const s = p.sigs.length
       ? coBoost + onRichScale(onFullScale(p, tasteScore(p, it) * 10 + rating * 0.2, it), it) * 0.8 + rating * 0.7 + vb * 1.5 - (unfamiliar ? 3 : 0)
       : coBoost + affinity(p, it) + rating * (p.total ? (p.total / Math.max(1, p.signals)) * 0.12 : 1) + vb * 1.2 - penalty;
-    scored.push({ it, s });
+    scored.push({ it, s, own: !!co && co.score > 0 });
   }
-  return scored.sort((a, b) => b.s - a.s).slice(0, limit).map((x) => x.it);
+  return scored.sort((a, b) => (opts.tasteFirst ? Number(b.own) - Number(a.own) : 0) || b.s - a.s).slice(0, limit).map((x) => x.it);
 }
 
 /**

@@ -1,5 +1,6 @@
 // Pure new-episode detection logic for series in My List.
 import type { Episode, HistoryEntry, Item } from '../types';
+import { historyFor } from './historyIndex.ts';
 
 export interface EpisodeRef {
   season: number;
@@ -19,6 +20,10 @@ export interface SeriesAirInfo {
   episodes?: Pick<Episode, 'season' | 'episode' | 'released'>[];
   /** Season episode counts (from TMDB tv details) for rolling over to S+1 E1 accurately. */
   seasons?: SeasonEpisodeCount[];
+  /** The next announced episode (TMDB next_episode_to_air). */
+  nextEpisodeToAir?: EpisodeRef | null;
+  /** The series is over (TMDB status Ended / Canceled). */
+  ended?: boolean;
 }
 
 export interface NewEpisodeResult {
@@ -75,7 +80,9 @@ export function findHistoryForItem(
   item: Pick<Item, 'id' | 'imdbId' | 'tmdbId'>,
 ): HistoryEntry | undefined {
   if (!history) return undefined;
-  if (history[item.id]) return history[item.id];
+  const type = (item as Item).type;
+  const known = type ? historyFor(history, item as Item) : history[item.id];
+  if (known) return known;
   const imdb = item.imdbId || (/^tt\d+$/.test(item.id) ? item.id : undefined);
   if (imdb && history[imdb]) return history[imdb];
   const tmdb = item.tmdbId ?? (item.id.startsWith('tmdb:series:') ? Number(item.id.split(':')[2]) || undefined : undefined);

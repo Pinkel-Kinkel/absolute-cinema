@@ -1077,8 +1077,7 @@
 /* trailer playing muted inside the phone hero (Netflix-like) */
 .dp-media { position: relative; overflow: hidden; }
 .dp-media-trailer {
-  position: absolute; left: 50%; top: 50%; width: 177.78%; height: 100%; min-width: 100%;
-  transform: translate(-50%, -50%) scale(1.9); border: 0; pointer-events: none; /* crops YouTube's title bar and end-card */
+  position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; /* the whole 16:9 picture: zooming in to hide YouTube's title cut half of the trailer away */
   background: #000; transition: opacity .6s ease;
 }
 @keyframes dp-trailer-in { to { opacity: 1; } }

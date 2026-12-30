@@ -782,7 +782,9 @@ export function shouldKeepCurrentSub(
   if (current.id === picked.id && current.url === picked.url) return true;
 
   const dubMismatch = isSubDubMismatch(current, picked, opts.audio, allTracks);
-  if (!dubMismatch && opts.playbackStarted && current.lang === picked.lang && !opts.curFailedOrSparse) {
+  // A late hash-matched track may upgrade an unsynced auto-picked track even after playback started.
+  const syncedUpgrade = !opts.sameStreamManual && !!picked.synced && !opts.curLatestSynced;
+  if (!dubMismatch && opts.playbackStarted && current.lang === picked.lang && !syncedUpgrade && !opts.curFailedOrSparse) {
     return true;
   }
 

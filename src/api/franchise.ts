@@ -12,8 +12,14 @@ export function getFranchise(imdb: string, type: Kind): Promise<Franchise> {
   const { lang, tmdbKey } = getState().settings;
   const k = `${lang}|${tmdbKey}|${type}|${imdb}`;
   if (!cache.has(k)) {
-    const p = api(`/api/franchise?imdb=${imdb}&type=${type}`).then((r) => r.json()).then((j) => ({ collection: [], related: [], next: null, prev: null, ...j }))
-      .then((f: Franchise) => (type === 'movie' ? withTmdbCollection(f, imdb, tmdbKey, lang) : f));
+    const none: Franchise = { collection: [], related: [], next: null, prev: null };
+    const wiki: Promise<Franchise> = api(`/api/franchise?imdb=${imdb}&type=${type}`).then((r) => r.json()).then((j) => ({ ...none, ...j }));
+    // Wikidata can take a minute; TMDB alone already knows a film's series
+    const p = type !== 'movie' || !tmdbKey ? wiki : tmdbCollectionByImdb(tmdbKey, lang, imdb).catch(() => []).then(async (parts) => {
+      if (parts.length < 2) return wiki;
+      const extra = await Promise.race([wiki.catch(() => none), new Promise<Franchise>((r) => setTimeout(() => r(none), 2500))]);
+      return withTmdbCollection(extra, imdb, parts, lang);
+    });
     cache.set(k, p);
     p.then((f: any) => { if (f.error) setTimeout(() => cache.delete(k), 60000); }, () => cache.delete(k));
   }
@@ -21,10 +27,7 @@ export function getFranchise(imdb: string, type: Kind): Promise<Franchise> {
 }
 
 /** With a TMDB key, a movie's film series is its TMDB collection; Wikidata's answer stays only when TMDB has none. */
-async function withTmdbCollection(f: Franchise, imdb: string, tmdbKey: string, lang: Lang): Promise<Franchise> {
-  if (!tmdbKey) return f;
-  const parts = await tmdbCollectionByImdb(tmdbKey, lang, imdb).catch(() => []);
-  if (parts.length < 2) return f;
+function withTmdbCollection(f: Franchise, imdb: string, parts: Awaited<ReturnType<typeof tmdbCollectionByImdb>>, lang: Lang): Franchise {
   const collection: FItem[] = parts.map((p) => ({
     imdb: p.imdb, type: 'movie' as Kind, date: p.date, year: p.date.slice(0, 4) || null,
     he: lang === 'he' ? p.title : null, en: lang === 'he' ? p.original : p.title,
@@ -36,6 +39,7 @@ async function withTmdbCollection(f: Franchise, imdb: string, tmdbKey: string, l
 export function fItemName(f: FItem, lang: Lang) { return (lang === 'he' ? f.he || f.en : f.en) || f.imdb; }
 
 export function fToItem(f: FItem, lang: Lang): Item {
+  if (f.imdb.startsWith('tmdb:')) return { id: f.imdb, tmdbId: Number(f.imdb.split(':')[2]), type: f.type, name: fItemName(f, lang), year: f.year || undefined };
   return {
     id: f.imdb, imdbId: f.imdb, type: f.type, name: fItemName(f, lang), year: f.year || undefined,
     originalName: lang === 'he' && f.he && f.en && f.he !== f.en ? f.en : undefined,

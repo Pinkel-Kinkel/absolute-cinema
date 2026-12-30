@@ -43,6 +43,13 @@ function req(path: string, key: string, params: Record<string, string | number |
   return getJson(`${API}${path}?${qs}`, { auth: bearer ? `Bearer ${key}` : undefined, ttl });
 }
 
+/** 'The Hunger Games (Prequel) Collection' -> 'hunger games': two collections of one series share it. */
+export function collectionBase(name?: string): string {
+  return (name || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/\(?\b(?:prequels?|sequels?|original|collection|saga|trilogy|series|the)\b\)?/g, ' ')
+    .replace(/[^\p{L}\p{N}()]+/gu, ' ').trim();
+}
+
 /**
  * The film series a movie belongs to on TMDB ("The Avengers Collection"), oldest first. TMDB's collections are the
  * series people mean, where Wikidata's smallest group can be a studio "phase" that mixes unrelated films.
@@ -54,26 +61,34 @@ export async function tmdbCollectionByImdb(key: string, lang: Lang, imdbId: stri
   const full = await req(`/movie/${movie.id}`, key, { language: tmdbLang(lang) });
   const cid = full?.belongs_to_collection?.id;
   if (!cid) return [];
-  const col = await req(`/collection/${cid}`, key, { language: tmdbLang(lang) });
-  const parts: any[] = (col?.parts || []).filter((p: any) => p?.id);
+  // TMDB sometimes keeps one series in two collections ('The Hunger Games' and its 'Prequel Collection'): join them
+  const enName = lang === 'en' ? full.belongs_to_collection.name : (await req(`/collection/${cid}`, key, { language: 'en-US' }).catch(() => null))?.name;
+  const base = collectionBase(enName);
+  const twins: number[] = base.length < 4 ? [] : await req('/search/collection', key, { query: base, language: 'en-US' })
+    .then((j: any) => (j?.results || []).filter((c: any) => c?.id !== cid && collectionBase(c?.name) === base).slice(0, 3).map((c: any) => c.id))
+    .catch(() => []);
+  const cols = await Promise.all([cid, ...twins].map((c) => req(`/collection/${c}`, key, { language: tmdbLang(lang) }).catch((e) => { if (c === cid) throw e; return null; })));
+  const partIds = new Set<number>();
+  const parts: any[] = cols.flatMap((c: any) => c?.parts || []).filter((p: any) => p?.id && !partIds.has(p.id) && partIds.add(p.id));
   let enById: Map<number, any> | null = null;
   if (lang === 'he' && parts.some((p) => hasCjk(p.title || p.original_title))) {
-    const enCol = await req(`/collection/${cid}`, key, { language: 'en-US' }).catch(() => null);
-    if (Array.isArray(enCol?.parts)) enById = new Map(enCol.parts.map((p: any) => [p.id, p]));
+    const enCols = await Promise.all([cid, ...twins].map((c) => req(`/collection/${c}`, key, { language: 'en-US' }).catch(() => null)));
+    enById = new Map(enCols.flatMap((c: any) => c?.parts || []).map((p: any) => [p.id, p]));
   }
   const withIds = await Promise.all(parts.map(async (p) => {
-    const ext = await req(`/movie/${p.id}/external_ids`, key).catch(() => null);
+    // one lost answer must not drop a film from its series: ask again, then go by its TMDB id
+    const ext = await req(`/movie/${p.id}/external_ids`, key).catch(() => req(`/movie/${p.id}/external_ids`, key)).catch(() => null);
     const enP = enById?.get(p.id);
     const title = pickReadableTitle({ primary: p.title || p.original_title, en: enP?.title || enP?.original_title, lang }) || p.title || p.original_title || '';
     const rawOrig = p.original_title || p.title || '';
     const original = isReadableText(rawOrig, 'en')
       ? rawOrig
       : (pickReadableTitle({ primary: enP?.title, en: enP?.original_title, lang: 'en' }) || title);
-    return { imdb: String(ext?.imdb_id || ''), title, original, date: p.release_date || '' };
+    return { imdb: String(ext?.imdb_id || (p.release_date || !ext ? `tmdb:movie:${p.id}` : '')), title, original, date: p.release_date || '' };
   }));
   const seen = new Set<string>();
   return withIds
-    .filter((p) => /^tt\d+$/.test(p.imdb) && !seen.has(p.imdb) && seen.add(p.imdb))
+    .filter((p) => /^(tt\d+|tmdb:movie:\d+)$/.test(p.imdb) && !seen.has(p.imdb) && seen.add(p.imdb))
     .sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
 }
 
@@ -774,11 +789,19 @@ export function earliestDigital(results: any[] | undefined, today = new Date().t
   let out: string | undefined;
   for (const c of results || []) for (const x of c?.release_dates || []) {
     const day = String(x?.release_date || '').slice(0, 10);
-    if (x?.type === 4 && /^\d{4}-\d{2}-\d{2}$/.test(day) && day <= today && (!out || day < out)) out = day;
+    if ((x?.type === 4 || x?.type === 5) && /^\d{4}-\d{2}-\d{2}$/.test(day) && day <= today && (!out || day < out)) out = day;
   }
   return out;
 }
-const DIGITAL_KEY = 'ac-digital-v1';
+/** TMDB often has no digital date for weeks while shops already rent the film: that is a real copy too ('buy' alone can be a pre-order). */
+export function digitalEvidence(releaseDates: any[] | undefined, providers: any, released?: string, today = new Date().toISOString().slice(0, 10)): string | undefined {
+  const dated = earliestDigital(releaseDates, today);
+  if (dated) return dated;
+  if (!released || released > today) return undefined;
+  const homes = Object.values(providers?.results || {}) as any[];
+  return homes.some((c) => c?.rent?.length || c?.flatrate?.length || c?.free?.length || c?.ads?.length) ? today : undefined;
+}
+const DIGITAL_KEY = 'ac-digital-v2';
 const DIGITAL_TTL = 12 * 3600e3;
 type DigitalStore = Record<string, { d: string | null; at: number }>;
 let digitalMem: DigitalStore | null = null; // every poster asks on every draw: parse it once
@@ -809,8 +832,8 @@ export function fetchDigitalOut(key: string, tmdbId: number): Promise<boolean> {
   const known = peekDigitalOut(tmdbId);
   if (known !== undefined) return Promise.resolve(known);
   if (!digitalInFlight.has(tmdbId)) {
-    digitalInFlight.set(tmdbId, req(`/movie/${tmdbId}/release_dates`, key).then((j: any) => {
-      const d = earliestDigital(j?.results);
+    digitalInFlight.set(tmdbId, req(`/movie/${tmdbId}`, key, { append_to_response: 'release_dates,watch/providers' }).then((j: any) => {
+      const d = digitalEvidence(j?.release_dates?.results, j?.['watch/providers'], j?.release_date);
       rememberDigital(tmdbId, d);
       return !!d;
     }).catch(() => false).finally(() => digitalInFlight.delete(tmdbId)));
@@ -823,7 +846,7 @@ export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: numb
   const t = tv(type);
   const d = await req(`/${t}/${tmdbId}`, key, {
     language,
-    append_to_response: `external_ids,credits,videos,images,recommendations,${type === 'movie' ? 'release_dates' : 'content_ratings'}`,
+    append_to_response: `external_ids,credits,videos,images,recommendations,${type === 'movie' ? 'release_dates,watch/providers' : 'content_ratings'}`,
     include_image_language: lang === 'he' ? 'he,en,null' : 'en,null',
     include_video_language: lang === 'he' ? 'he,en' : 'en',
   });
@@ -952,7 +975,7 @@ export async function tmdbMeta(key: string, lang: Lang, type: Kind, tmdbId: numb
   let digitalDate: string | undefined;
   if (type === 'movie') {
     // a streaming film (Netflix...) is out digitally from day one: its earliest digital release date
-    digitalDate = earliestDigital(d.release_dates?.results);
+    digitalDate = digitalEvidence(d.release_dates?.results, d['watch/providers'], d.release_date);
     rememberDigital(tmdbId, digitalDate);
     const us = (d.release_dates?.results || []).find((r: any) => r.iso_3166_1 === 'US');
     certification = us?.release_dates?.find((x: any) => x.certification)?.certification;

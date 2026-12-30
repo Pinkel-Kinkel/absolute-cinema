@@ -7,9 +7,13 @@ import { getMeta, getRatings, searchTitles, seasonEpisodes } from '../api/meta';
 import { cinemetaMeta } from '../api/cinemeta';
 import { getJson } from '../api/http';
 import { cleanCjkText, hasCjk, isHebrewPosterUrl, resolveDetailTitles, sanitizePeopleNames, selectDisplayLogo } from '../api/tmdb';
+import { historyFor, sameTitle } from '../lib/historyIndex';
+import { nextUp } from '../lib/nextUp';
+import { peekAir } from '../lib/airStore';
 import { markManyWatched, markWatched, rate, rememberItem, setSeriesAllWatched, setSeriesAudio, toggleMyList, useStore } from '../store';
 import { formatRuntime, genreLabel, useLang, useT, type TKey } from '../i18n';
-import { inCinemaLabel, lockedPlayText, noDigitalYet, releaseLabel } from '../lib/release';
+import { warmStreams } from '../api/addons';
+import { cinemaNow, inCinemaLabel, lockedPlayText, noDigitalYet, onlyInCinemas, releaseLabel } from '../lib/release';
 import { useLocalDescription } from '../api/translate';
 import type { Episode, HistoryEntry, Item, Kind, Lang, Meta, Ratings, StreamInfo } from '../types';
 import { navigate, titleHref, watchHref } from '../router';
@@ -237,9 +241,9 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     return () => { live = false; window.removeEventListener('ac-imdb-ready', onReady); };
   }, [meta, spin, ratings.imdb, spinRatings.imdb]);
 
-  const history = useStore((s) => s.history[id]);
+  const history = useStore((s) => historyFor(s.history, { id, type, imdbId: meta?.imdbId, tmdbId: meta?.tmdbId }));
   const spinHistory = useStore((s) => (spin ? s.history[spin.id] : undefined));
-  const inList = useStore((s) => s.myList.some((x) => x.id === id));
+  const inList = useStore((s) => s.myList.some((x) => sameTitle(x, meta || { id, type })));
   const myRating = useStore((s) => s.ratings[id]);
   const profile = useProfile();
   const match = meta ? matchPercent(profile, meta) : null;
@@ -328,7 +332,11 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const seriesAllDone = useMemo(() => {
     if (type !== 'series' || !meta?.episodes?.length || !history) return undefined;
     const allEps = meta.episodes.filter((e) => e.season > 0);
-    return allEps.length ? pickSeasonTarget(allEps, history, id, lang, t)?.label === t('watchAgain') : undefined;
+    if (!allEps.length) return undefined;
+    // every episode that is out was watched, but the series goes on: not a watched series yet
+    const today = new Date().toISOString().slice(0, 10);
+    if (allEps.some((e) => e.released && e.released.slice(0, 10) > today) || nextUp(history, peekAir(id))?.kind === 'soon') return false;
+    return pickSeasonTarget(allEps, history, id, lang, t)?.label === t('watchAgain');
   }, [type, meta, history, id, lang, t]);
   useEffect(() => {
     if (seriesAllDone !== undefined) setSeriesAllWatched(id, seriesAllDone);
@@ -388,7 +396,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   // Netflix-like: resting at the top of the page plays the trailer muted inside the picture
   const inlineRef = useRef<HTMLIFrameElement>(null);
   const [inlineKey, setInlineKey] = useState<string | null>(null);
-  const inlineState = useBackgroundTrailer(inlineRef, inlineKey, { revealDelayMs: 2800 });
+  const inlineState = useBackgroundTrailer(inlineRef, trailer ? null : inlineKey, { revealDelayMs: 2800 });
   const inlinePlaying = inlineState.playing && !inlineState.error;
   const resolvedTrailers = resolveDetailTrailerKeys({
     spinTrailers: spin?.trailers,
@@ -414,6 +422,14 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     document.addEventListener('visibilitychange', check);
     return () => { window.clearTimeout(timer); window.removeEventListener('scroll', check); document.removeEventListener('visibilitychange', check); };
   }, [isPhone, firstInline, inlineScope]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // someone who stays on the page is about to press play: ask for its copies now, so they are ready at the press
+  const warmId = target?.videoId;
+  useEffect(() => {
+    if (!warmId || !/^tt\d+/.test(warmId)) return;
+    const timer = window.setTimeout(() => { void warmStreams(type, warmId); }, 700);
+    return () => window.clearTimeout(timer);
+  }, [type, warmId]);
 
   // Background CAM/TS detection after first render for recent movies without a fresh cached gate
   const movieUpcoming = type === 'movie' && !!meta && !!releaseLabel(meta.releaseDate, lang);
@@ -454,6 +470,10 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   // opened in cinemas under three weeks ago: any copy is fake, so the play button is locked too
   const inCinema = type === 'movie' && !upcoming ? inCinemaLabel(meta.releaseDate || meta.released, lang, new Date(), meta.digitalDate) : null;
   const locked = !!(upcoming || inCinema);
+  // three weeks and more, still nothing real found: the same words as on its poster; the button still opens the list of copies
+  const cinemaOnly = type === 'movie' && !locked && onlyInCinemas(meta.releaseDate || meta.released, meta.digitalDate,
+    probedGate && probedGate.videoId === movieVideoId ? probedGate : readQualityGate('movie', movieVideoId || meta.imdbId || id));
+  const waitText = cinemaOnly ? `${cinemaNow(lang)} · ${noDigitalYet(lang)}` : t('qualityGateLooking');
 
   const cur = spin || meta;
   const sInfo = !spin && activeSeason != null ? seasonInfo?.[activeSeason] : undefined;
@@ -551,7 +571,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     markManyWatched(meta, eps, true);
     toast(t('markedAllWatched'));
   };
-  const watchedOn = type === 'movie' ? !!history?.finished : seriesDone;
+  const watchedOn = type === 'movie' ? !!history?.finished : seriesDone && seriesAllDone !== false;
   const onWatchedClick = () => {
     if (type === 'movie') markWatched(meta, meta.imdbId || id, undefined, undefined, !history?.finished);
     else void toggleSeriesWatched();
@@ -699,7 +719,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               alt=""
             />
           ) : null}
-          {inlineKey ? (
+          {/* one YouTube player at a time: the one in the picture stops when the trailer is opened */}
+          {inlineKey && !trailer ? (
             <>
               <iframe
                 ref={inlineRef}
@@ -749,12 +770,12 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               </button>
             ) : (
               <button
-                className={`btn btn-primary dp-play${gateBlocked ? ' quality-gate-muted' : ''}`}
+                className={`btn btn-primary dp-play${gateBlocked || cinemaOnly ? ' quality-gate-muted' : ''}`}
                 disabled={!target}
                 onClick={() => target && navigate(watchHref(type, target.showId, target.videoId))}
               >
                 <IconPlay />
-                <span>{gateBlocked ? t('qualityGateLooking') : (target?.label || t('play'))}</span>
+                <span>{gateBlocked || cinemaOnly ? waitText : (target?.label || t('play'))}</span>
                 {target?.sub ? <span className="detail-play-sub">{target.sub}</span> : null}
               </button>
             )}
@@ -1073,8 +1094,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   {upcoming ? (lang === 'he' ? 'עוד לא יצא' : 'Not out yet') : inCinema}<span className="detail-play-sub">{upcoming || noDigitalYet(lang)}</span>
                 </button>
               ) : (
-                <button type="button" className={`btn btn-primary ${gateBlocked ? 'quality-gate-muted' : ''}`} disabled={!target} onClick={() => target && navigate(watchHref(type, target.showId, target.videoId))}>
-                  <IconPlay />{gateBlocked ? t('qualityGateLooking') : target?.label || t('play')}{target?.sub ? <span className="detail-play-sub">{target.sub}</span> : null}
+                <button type="button" className={`btn btn-primary ${gateBlocked || cinemaOnly ? 'quality-gate-muted' : ''}`} disabled={!target} onClick={() => target && navigate(watchHref(type, target.showId, target.videoId))}>
+                  <IconPlay />{gateBlocked || cinemaOnly ? waitText : target?.label || t('play')}{target?.sub ? <span className="detail-play-sub">{target.sub}</span> : null}
                 </button>
               )}
               {canStartOver && target ? (

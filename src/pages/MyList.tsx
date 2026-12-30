@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { isItemWatched, useStore } from '../store';
+import { useStore } from '../store';
+import { useListWatched } from '../lib/listWatched';
 import { useLang, useT } from '../i18n';
 import { PosterCard } from '../components/Cards';
 import { localizeSaved } from '../api/meta';
@@ -12,7 +13,7 @@ export function MyList() {
   const t = useT();
   const lang = useLang();
   const list = useStore((s) => s.myList);
-  const history = useStore((s) => s.history);
+  const isWatched = useListWatched(list);
   const [items, setItems] = useState<Item[]>(list);
   useEffect(() => {
     setItems(list);
@@ -22,9 +23,9 @@ export function MyList() {
   }, [list, lang]);
   const [toWatch, watched] = useMemo(() => {
     const a: Item[] = [], b: Item[] = [];
-    for (const it of dedupeSaved(items)) (isItemWatched({ history }, it.id) ? b : a).push(it);
+    for (const it of dedupeSaved(items)) (isWatched(it) ? b : a).push(it);
     return [a, b];
-  }, [items, history]);
+  }, [items, isWatched]);
   return (
     <div className="page-pad">
       <h1 className="page-title">{t('myList')}</h1>

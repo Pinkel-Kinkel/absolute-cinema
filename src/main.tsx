@@ -8,10 +8,13 @@ import { App } from './App';
 import { IntroSplash, shouldPlayIntro } from './components/IntroSplash';
 import { UpdateToast } from './components/UpdateToast';
 import { getState, loadFromServer, useStore } from './store';
+import { peekImdbTmdbMap } from './api/tmdb';
+import { setTmdbLookup } from './lib/historyIndex';
 import { initAccountSystem } from './api/accountSync';
 import { startTvNav } from './lib/tvnav';
 import { startTizen } from './lib/tizen';
 
+setTmdbLookup((id) => peekImdbTmdbMap().get(id));
 startTizen(); // first: its key names feed the TV navigation
 startTvNav();
 

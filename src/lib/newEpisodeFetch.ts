@@ -116,8 +116,12 @@ function extractAirInfoFromTmdb(d: any): SeriesAirInfo | undefined {
           episodeCount: typeof s.episode_count === 'number' ? s.episode_count : 0,
         }))
     : undefined;
+  const n = d?.next_episode_to_air;
+  const nextEpisodeToAir = n && typeof n.season_number === 'number' && typeof n.episode_number === 'number'
+    ? { season: n.season_number, episode: n.episode_number, airDate: normalizeAirDate(n.air_date) }
+    : null;
   if (!lastEpisodeToAir && !seasons?.length) return undefined;
-  return { lastEpisodeToAir, seasons };
+  return { lastEpisodeToAir, seasons, nextEpisodeToAir, ended: /ended|cancell?ed/i.test(String(d?.status || '')) };
 }
 
 async function fetchCardDataImpl(item: Item, lang: Lang, tmdbKey: string): Promise<MyListCardData | null> {

@@ -130,10 +130,11 @@ export function resourcesOf(m: Manifest) {
   return m.resources.map((r) => (typeof r === 'string' ? r : r.name));
 }
 
-async function installed(): Promise<{ url: string; m: Manifest }[]> {
+/** `wait`: an add-on whose manifest does not answer in this time is left out (a dead one held every film for 25 s). */
+async function installed(wait = 25000): Promise<{ url: string; m: Manifest }[]> {
   const urls = getState().settings.addons;
   const res = await Promise.all(urls.map(async (url) => {
-    try { return { url, m: await loadManifest(url) }; } catch { return null; }
+    try { return { url, m: await withTimeout(loadManifest(url), wait) }; } catch { return null; }
   }));
   return res.filter(Boolean) as { url: string; m: Manifest }[];
 }
@@ -141,18 +142,19 @@ async function installed(): Promise<{ url: string; m: Manifest }[]> {
 export interface StreamResult { streams: StreamInfo[]; streamAddons: number; failed: number }
 
 const STREAM_ADDON_TIMEOUT = 8000;
-const STREAM_GRACE_MS = 3000;
+const STREAM_GRACE_MS = 1800;
+const MANIFEST_WAIT_MS = 4000;
 
 /** Starts the stream requests early (same URLs as getStreams, answers memoised by getJson) so they run while the title info loads. */
 export async function warmStreams(type: Kind, videoId: string): Promise<void> {
   try {
-    const all = await installed();
-    for (const a of all) {
-      if (supports(a.m, 'stream', type, videoId)) void getJson(`${addonBase(a.url)}/stream/${type}/${encodeURIComponent(videoId)}.json`, { ttl: 1800 }).catch(() => {});
-    }
     if (isExtraSourcesEnabled(getState().settings as ExtraSourcesSettings)) {
       const u = torrentioStreamUrl(type, videoId, videoId.split(':')[0]);
       if (u) void getJson(u, { ttl: 1800 }).catch(() => {});
+    }
+    const all = await installed();
+    for (const a of all) {
+      if (supports(a.m, 'stream', type, videoId)) void getJson(`${addonBase(a.url)}/stream/${type}/${encodeURIComponent(videoId)}.json`, { ttl: 1800 }).catch(() => {});
     }
   } catch { /* warm-up only */ }
 }
@@ -162,11 +164,14 @@ export async function getStreams(
   videoId: string,
   ctx: { originalLang?: string; anime?: boolean; imdbId?: string },
 ): Promise<StreamResult> {
-  const all = await installed();
-  const targets = all.filter((a) => supports(a.m, 'stream', type, videoId));
   const rdKey = activeRdKey();
   const ep = parseEpisodeId(type, videoId);
   const extraEnabled = isExtraSourcesEnabled(getState().settings as ExtraSourcesSettings);
+  // the app's own search does not wait for the add-ons' manifests
+  const extraTask = extraEnabled ? fetchTorrentioStreams(type, videoId, ctx) : null;
+  extraTask?.catch(() => {});
+  const all = await installed(MANIFEST_WAIT_MS);
+  const targets = all.filter((a) => supports(a.m, 'stream', type, videoId));
   let failed = 0;
 
   const lists: StreamInfo[][] = targets.map(() => []);
@@ -189,8 +194,8 @@ export async function getStreams(
       }
       one(lists[i].length > 0);
     });
-    (extraEnabled
-      ? fetchTorrentioStreams(type, videoId, ctx).then((list) =>
+    (extraTask
+      ? extraTask.then((list) =>
           // without Real-Debrid the PC plays these with its own torrent engine
           list.map((s) => withEngine({ infoHash: s.infoHash, fileIdx: s.fileIdx }, s, ep, rdKey, true)))
       : Promise.resolve([] as StreamInfo[])

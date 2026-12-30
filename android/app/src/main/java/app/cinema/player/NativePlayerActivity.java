@@ -912,6 +912,8 @@ public class NativePlayerActivity extends AppCompatActivity {
                 player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                     .setOverrideForType(recoveredAudio).build());
             }
+            // back from the home screen: leaving restored 60 Hz, and the film's rate is not measured twice
+            if (knownFps > 0) matchDisplayFrameRate(knownFps);
             // Leave Media3's surface frame-rate strategy at its default.
             player.addAnalyticsListener(new AnalyticsListener() {
                 @Override
@@ -970,7 +972,7 @@ public class NativePlayerActivity extends AppCompatActivity {
                         try {
                             if (player == null || isFinishing() || isDestroyed()) return;
                             diagVideo = diagVideo + " measured=" + fps;
-                            if (fps > 0) matchDisplayFrameRate(fps);
+                            if (fps > 0) { knownFps = fps; matchDisplayFrameRate(fps); }
                         } catch (Throwable ignored) {}
                     });
                 } catch (Throwable ignored) {}

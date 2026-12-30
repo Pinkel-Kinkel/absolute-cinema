@@ -4,9 +4,13 @@ import { fetchForYouRecommendations } from '../api/forYou';
 import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { fetchRow, recommendationsFor, localizeSaved, type RowSource } from '../api/meta';
-import { getState, removeFromContinue, useStore } from '../store';
+import { getState, removeFromContinue, setSeriesAllWatched, useStore } from '../store';
+import { historyEntries, historyFor } from '../lib/historyIndex';
+import { spotlightLists } from '../lib/spotlight';
+import { continueList, stillFollowed } from '../lib/nextUp';
+import { useNextUp } from '../lib/airStore';
 import { genreLabel, useLang, useT, type TKey } from '../i18n';
-import type { HistoryEntry, Item, Kind } from '../types';
+import type { Item, Kind } from '../types';
 import { Hero } from '../components/Hero';
 import { Row, RowShell, rowCacheId } from '../components/Row';
 import { readHero, writeHero } from '../lib/heroCache';
@@ -94,7 +98,7 @@ export function Browse({ tab }: { tab: Tab }) {
   const addonsKey = addons.join('|');
   const spotKey = spotlightCatalogs.map(spotlightKeyStr).join('|');
   const isHome = tab === 'home';
-  const heroKey = rowCacheId('hero:' + tab, [lang, !!keys, isHome ? spotKey : '', isHome ? addonsKey : '']) || '';
+  const heroKey = rowCacheId('hero3:' + tab, [lang, !!keys, isHome ? spotKey : '', isHome ? addonsKey : '']) || '';
   const savedHero = useMemo(() => readHero(heroKey), [heroKey]);
 
   // Load chosen Spotlight catalogs for Home (used by Hero and optional Spotlight rows)
@@ -138,9 +142,17 @@ export function Browse({ tab }: { tab: Tab }) {
     setSpotHeroLists(null);
     setSpotFallback(null);
     (async () => {
-      if (spotEntries.length > 0) {
-        const rawLists = await Promise.all(spotEntries.map((e) => fetchSpotlightCatalogItems(e, lang)));
+      {
+        const st = getState();
+        const late = <T,>(p: Promise<T>, empty: T) => Promise.race([p.catch(() => empty), new Promise<T>((r) => setTimeout(() => r(empty), 6000))]);
+        const [chosen, popular, picks] = await Promise.all([
+          Promise.all(spotEntries.map((e) => fetchSpotlightCatalogItems(e, lang))),
+          late(fetchRow(heroSource('home')), [] as Item[]),
+          st.settings.tmdbKey ? late(fetchForYouRecommendations({ type: 'all', limit: 24 }).then((r) => r.items), [] as Item[]) : [],
+        ]);
         if (!live) return;
+        const seen = (it: Item) => !!historyFor(st.history, it) || st.ratings[it.id] === -1;
+        const rawLists = spotlightLists({ chosen, popular, picks, skip: seen });
         const resolvedLists = await resolveSpotlightHeroLists(rawLists, addons);
         if (!live) return;
         if (interleaveSpotlight(resolvedLists).length > 0) {
@@ -198,18 +210,20 @@ function tabFilter(tab: Tab) {
 function ContinueRow({ tab }: { tab: Tab }) {
   const t = useT();
   const lang = useLang();
+  const tmdbKey = useStore((s) => s.settings.tmdbKey);
   const history = useStore((s) => s.history);
-  const list = useMemo(() => Object.values(history)
-    .filter((h) => !h.finished && !h.hiddenAt && h.position > 30 && (!h.duration || h.position / h.duration < 0.95))
-    // a few minutes of a fake copy of a film still in cinemas is not 'continue watching'
-    .filter((h) => !watchedFakeCopy(h, !!(h.item.tmdbId && peekDigitalOut(h.item.tmdbId))))
-    .filter((h) => tabFilter(tab)(h.item))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, 20), [history, tab]);
+  const entries = useMemo(() => historyEntries(history), [history]); // a title saved under two ids counts once
+  // series: what comes after the last episode watched (the row used to lose a series the moment its last aired episode ended)
+  const followed = useMemo(() => entries.filter((h) => stillFollowed(h) && tabFilter(tab)(h.item)).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40), [entries, tab]);
+  const next = useNextUp(followed, lang, tmdbKey);
+  useEffect(() => {
+    for (const h of followed) { const n = next.get(h.item.id); if (n) setSeriesAllWatched(h.item.id, n.kind === 'done'); }
+  }, [followed, next]);
+  const list = useMemo(() => continueList(entries.filter((h) => tabFilter(tab)(h.item)), next).filter((c) => !watchedFakeCopy(c.entry, !!(c.entry.item.tmdbId && peekDigitalOut(c.entry.item.tmdbId)))).slice(0, 20), [entries, next, tab]);
   const [localized, setLocalized] = useState<{ lang: string; items: Record<string, Item> }>({ lang: '', items: {} });
   useEffect(() => {
     let live = true;
-    localizeSaved(list.map((h) => h.item), lang).then((items) => {
+    localizeSaved(list.map((c) => c.entry.item), lang).then((items) => {
       if (!live) return;
       const m: Record<string, Item> = {};
       items.forEach((x) => (m[x.id] = x));
@@ -219,8 +233,8 @@ function ContinueRow({ tab }: { tab: Tab }) {
   }, [list, lang]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!list.length) return null;
   const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
-  const cards = list.map((h: HistoryEntry, i) => (
-    <ContinueCard key={h.item.id} entry={{ ...h, item: localized.lang === lang ? localized.items[h.item.id] || h.item : h.item }} index={i} onRemove={() => removeFromContinue(h.item.id)} />
+  const cards = list.map(({ entry: h, next: up }, i) => (
+    <ContinueCard key={h.item.id} entry={{ ...h, item: localized.lang === lang ? localized.items[h.item.id] || h.item : h.item }} index={i} next={up} onRemove={() => removeFromContinue(h.item.id)} />
   ));
   return (
     <RowShell title={t('continueWatching')} count={list.length} kind="wide">

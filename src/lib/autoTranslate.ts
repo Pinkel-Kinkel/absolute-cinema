@@ -102,9 +102,9 @@ export function createIndexedDbTranslationCache(): TranslationCache {
       });
     },
     async set(entry: CachedTranslation): Promise<void> {
-      memoryFallbackCache.set(entry.key, entry);
       const db = await getTranslationDb();
       if (!db) {
+        memoryFallbackCache.set(entry.key, entry);
         if (memoryFallbackCache.size > IDB_MAX_ENTRIES) {
           const oldest = memoryFallbackCache.keys().next().value;
           if (oldest) memoryFallbackCache.delete(oldest);

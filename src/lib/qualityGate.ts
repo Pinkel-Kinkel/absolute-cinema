@@ -56,14 +56,14 @@ export function tooEarlyForDigital(releaseDate?: string, now = new Date(), digit
 }
 
 /** Input is ranked: preserve that order when choosing the least-bad copy. */
-export function qualityGateDecision<T extends Source>(sources: T[], title = '', siblings: Source[] = sources, releaseDate?: string, digitalDate?: string) {
-  if (sources.length && tooEarlyForDigital(releaseDate, new Date(), digitalDate)) {
+export function qualityGateDecision<T extends Source>(sources: T[], title = '', siblings: Source[] = sources, releaseDate?: string, digitalDate?: string, now = new Date()) {
+  if (sources.length && tooEarlyForDigital(releaseDate, now, digitalDate)) {
     // every copy is suspect this early: the gate shows 'still looking for a real copy'
     return { blocked: true, selected: sources[0], reason: (qualityGateReason(sources[0], title, siblings) || 'cam') as QualityGateReason, early: true, ok: (_s: Source) => false };
   }
   // still in its cinema run: a copy whose name does not say where it came from (WEB-DL, Blu-ray, a streaming
   // service) is almost always a recording with the tags dropped ('Ebenezer.2026 mp4 1080p', 'Clean-NoADS')
-  const recent = inCinemaRun(releaseDate, new Date(), digitalDate);
+  const recent = inCinemaRun(releaseDate, now, digitalDate);
   const own = title.toLowerCase().replace(/[^a-z0-9]+/g, '');
   // add-ons sometimes slip in a different film; only checked for Latin titles (a Hebrew name never appears in file names)
   const sameFilm = (text: string) => own.length < 3 || /[^\x00-\x7f]/.test(title) || text.toLowerCase().replace(/[^a-z0-9]+/g, '').includes(own);
@@ -74,7 +74,7 @@ export function qualityGateDecision<T extends Source>(sources: T[], title = '', 
   };
   // a new film with only one or two properly named copies (no digital release yet) is almost always
   // a cinema recording relabelled: real WEB-DL / Blu-ray releases come in many copies at once
-  const scarce = !!sources.length && recentRelease(releaseDate, new Date(), digitalDate)
+  const scarce = !!sources.length && recentRelease(releaseDate, now, digitalDate)
     && properCopies(sources, title, siblings, sameFilm) < FEW_COPIES;
   const passes = (s: Source) => !scarce && !qualityGateReason(s, title, siblings) && named(s);
   const proper = sources.find(passes);
@@ -143,6 +143,8 @@ export function isQualityGateFresh(cached: QualityGateCache | null, now = Date.n
 }
 
 /** Progress saved on a film while it was only in cinemas came from a fake copy: not shown as 'watching'. */
-export function watchedFakeCopy(h: { item: { type: string; released?: string }; updatedAt: number } | undefined, digitalOut = false): boolean {
+export function watchedFakeCopy(h: { item: { type: string; released?: string }; updatedAt: number; videos?: Record<string, { finished: boolean; position: number; duration: number }> } | undefined, digitalOut = false): boolean {
+  // marked by hand: the viewer saw it in a cinema
+  if (h && Object.values(h.videos || {}).some((v) => v.finished && !v.duration && !v.position)) return false;
   return !!h && h.item.type === 'movie' && !digitalOut && tooEarlyForDigital(h.item.released, new Date(h.updatedAt));
 }

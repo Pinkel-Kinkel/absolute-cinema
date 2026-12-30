@@ -77,7 +77,7 @@ test('Detail.tsx implements Netflix-like phone layout while preserving desktop/T
 
   // 75e: Quality gate label ('עדיין מחפשים עותק איכותי') and not-out-yet state kept on phone
   assert.match(phoneBranch, /quality-gate-muted/);
-  assert.match(phoneBranch, /t\('qualityGateLooking'\)/);
+  assert.match(phoneBranch, /gateBlocked \|\| cinemaOnly \? waitText/);
   assert.match(phoneBranch, /t\('notOutYet'\)/);
 
   // Desktop/TV branch stays intact

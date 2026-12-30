@@ -429,8 +429,10 @@ a.person:hover .person-img { box-shadow: 0 0 0 2px var(--accent-2); }
 
 /* ---------- trailer modal ---------- */
 .modal { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: 20px; }
-.modal-frame { width: min(1100px, 100%); aspect-ratio: 16 / 9; border-radius: 16px; overflow: hidden; background: #000; box-shadow: 0 30px 90px rgba(0, 0, 0, 0.7); position: relative; z-index: 91; }
+.modal-frame { width: min(1100px, 100%, calc((100dvh - 40px) * 16 / 9)); aspect-ratio: 16 / 9; border-radius: 16px; overflow: hidden; background: #000; box-shadow: 0 30px 90px rgba(0, 0, 0, 0.7); position: relative; z-index: 91; }
 .modal-frame iframe { width: 100%; height: 100%; border: 0; }
+@media (max-width: 760px) and (orientation: portrait) { .modal { padding: 0; } .modal-frame { border-radius: 0; } }
+@media (max-height: 500px) { .modal { padding: 0; } .modal-frame { width: min(100%, calc(100dvh * 16 / 9)); border-radius: 0; } }
 
 /* ---------- search ---------- */
 .search-box { position: relative; max-width: 820px; margin: 0 auto 30px; }

@@ -18,8 +18,8 @@ test('sign-in trace is only shown with ?debug=1', () => {
 });
 
 test('My List hides watched titles and lists them under Watched', () => {
-  assert.match(read('src/pages/MyList.tsx'), /isItemWatched\(\{ history \}, it\.id\) \? b : a/);
-  assert.match(read('src/components/MyListRow.tsx'), /filter\(\(x\) => !isItemWatched/);
+  assert.match(read('src/pages/MyList.tsx'), /isWatched\(it\) \? b : a/);
+  assert.match(read('src/components/MyListRow.tsx'), /filter\(\(x\) => !isWatched\(x\)/);
 });
 
 test('APK update is asked only when the web app needs newer native code', async () => {

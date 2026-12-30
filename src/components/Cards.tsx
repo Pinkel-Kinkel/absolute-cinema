@@ -4,6 +4,7 @@ import { tvSized, TV_POSTER_PX, TV_WIDE_PX } from '../lib/tvRow';
 import { proxyTmdbImg } from '../api/tmdb';
 import { motion } from 'framer-motion';
 import type { Item, HistoryEntry } from '../types';
+import type { NextUp } from '../lib/nextUp';
 import { navigate, titleHref, watchHref } from '../router';
 import { Img } from './ui';
 import { IconCheck, IconPlay, IconX, TomatoIcon } from './Icons';
@@ -16,7 +17,9 @@ import { usePoster } from '../api/heposters';
 import { useSeasonArt } from '../api/seasonArt';
 import { getState, useStore } from '../store';
 import { buildProfile, matchPercent } from '../lib/recommend';
-import { EARLIEST_DIGITAL_DAYS, readQualityGate, watchedFakeCopy } from '../lib/qualityGate';
+import { historyFor, markedByHand } from '../lib/historyIndex';
+import { readQualityGate, watchedFakeCopy } from '../lib/qualityGate';
+import { onlyInCinemas } from '../lib/release';
 import { useLang, useT } from '../i18n';
 import { getJson } from '../api/http';
 import { cleanCjkText, fetchDigitalOut, hasCjk, isTmdbImageUrl, peekDigitalOut, peekHebrewCard, tmdbFindImdb, tmdbHebrewCard, tmdbLocalize, type TmdbHeCard } from '../api/tmdb';
@@ -193,7 +196,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
     return observeCard(ref.current, () => whenRemoteQuiet(() => setNear(true)));
   }, [near]);
   const profile = useProfile();
-  const h = useStore((s) => s.history[item.id]);
+  const h = useStore((s) => historyFor(s.history, item));
   const match = showMatch ? matchPercent(profile, item) : null;
   const tid = cardTmdbId(item);
   const noStream = useNoStreamLabel(item);
@@ -211,7 +214,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
   const hasRt = typeof r.rt === 'number' && !Number.isNaN(r.rt);
   const showTmdb = r.imdb === undefined && !hasRt && item.tmdbRating;
 
-  const finished = (h?.finished && item.type === 'movie' && !noStream && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid)))) || (h?.allWatched && item.type !== 'movie');
+  const finished = (h?.finished && item.type === 'movie' && (markedByHand(h) || !noStream) && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid)))) || (h?.allWatched && item.type !== 'movie');
   if (native) return (
     <NhCardMark
       card={{
@@ -290,7 +293,8 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
   );
 });
 
-export const ContinueCard = memo(function ContinueCard({ entry, onRemove, index = 0 }: { entry: HistoryEntry; onRemove: () => void; index?: number }) {
+/** `next`: nothing is in the middle; the card offers the episode after the last one watched (or says when it comes out). */
+export const ContinueCard = memo(function ContinueCard({ entry, onRemove, index = 0, next }: { entry: HistoryEntry; onRemove: () => void; index?: number; next?: NextUp }) {
   const isTv = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
   const t = useT();
   const it = entry.item;
@@ -309,14 +313,19 @@ export const ContinueCard = memo(function ContinueCard({ entry, onRemove, index 
   const left = entry.duration ? Math.max(1, Math.round((entry.duration - entry.position) / 60)) : 0;
   const lang = useLang();
   const safeEpTitle = entry.epTitle && !hasCjk(entry.epTitle) ? entry.epTitle : cleanCjkText(entry.epTitle, lang);
-  const sub = it.type === 'series' && entry.season !== undefined
+  const when = next && next.kind !== 'done' && next.airDate ? new Date(next.airDate + 'T12:00:00').toLocaleDateString(lang === 'he' ? 'he-IL' : 'en-US', { day: 'numeric', month: 'long', ...(next.airDate.slice(0, 4) === String(new Date().getFullYear()) ? {} : { year: 'numeric' }) }) : '';
+  const soon = next?.kind === 'soon';
+  const sub = next && next.kind !== 'done'
+    ? `${t('season')} ${next.season} · ${t('episode')} ${next.episode} · ${soon ? (when ? `${t('outOn')}${when}` : t('comingSoonEp')) : t('nextEpisode')}`
+    : it.type === 'series' && entry.season !== undefined
     ? `${t('season')} ${entry.season} · ${t('episode')} ${entry.episode}${safeEpTitle ? ' · ' + safeEpTitle : ''}`
     : left ? `${left} ${t('minutesLeft')}` : '';
-  const play = () => navigate(watchHref(it.type, it.id, entry.lastVideoId));
+  // an episode still to come has nothing to play: its series page
+  const play = () => navigate(soon ? titleHref(it.type, it.id) : watchHref(it.type, it.id, entry.lastVideoId));
   const native = useInNativeHome();
   if (native) return (
     <NhCardMark
-      card={{ id: it.id, title: name, sub: sub || undefined, img: bg, alt: wide ? [wide] : undefined, top: isPoster || undefined, progress: Math.max(0.02, Math.round(pct * 100) / 100) }}
+      card={{ id: it.id, title: name, sub: sub || undefined, img: bg, alt: wide ? [wide] : undefined, top: isPoster || undefined, progress: next ? undefined : Math.max(0.02, Math.round(pct * 100) / 100) }}
       open={play}
       focus={() => window.dispatchEvent(new CustomEvent('nh-focus-item', { detail: it }))}
     />
@@ -326,12 +335,12 @@ export const ContinueCard = memo(function ContinueCard({ entry, onRemove, index 
       <button className="wcard-inner" style={{ width: '100%' }} onClick={play} onFocus={isTv ? () => window.dispatchEvent(new CustomEvent('tv-focus-item', { detail: it })) : undefined} aria-label={name}>
         <Img src={bg} fallbacks={isTv ? [wide] : undefined} alt="" loading="lazy" style={isPoster ? { objectPosition: 'center 22%' } : undefined} />
         <div className="wcard-shade" />
-        {!isTv ? <span className="wcard-play"><IconPlay /></span> : null}
+        {!isTv ? <span className="wcard-play">{soon ? <IconInfo /> : <IconPlay />}</span> : null}
         <div className="wcard-text" style={{ textAlign: 'start' }}>
           <div className="wcard-title">{name}</div>
           {sub ? <div className="wcard-sub">{sub}</div> : null}
         </div>
-        <div className="card-progress"><span style={{ width: `${Math.max(2, pct * 100)}%` }} /></div>
+        {next ? null : <div className="card-progress"><span style={{ width: `${Math.max(2, pct * 100)}%` }} /></div>}
       </button>
       {!isTv ? <button className="wcard-x" onClick={onRemove} aria-label={t('removeFromRow')} title={t('removeFromRow')}><IconX /></button> : null}
       {/* (i): open the title page instead of playing (Netflix-like) */}
@@ -400,10 +409,5 @@ function noStreamYet(item: Item): 'cardNotOut' | 'cardInCinema' | null {
   if (item.type !== 'movie' || !item.released) return null;
   const today = new Date().toISOString().slice(0, 10);
   if (item.released > today) return 'cardNotOut';
-  const days = (Date.parse(today) - Date.parse(item.released)) / 864e5;
-  if (days > 40) return null;
-  if (days < EARLIEST_DIGITAL_DAYS) return 'cardInCinema'; // any 'copy' this early is fake or a recording
-  const gate = readQualityGate('movie', item.imdbId || item.id);
-  if (gate && !gate.blocked) return null;
-  return 'cardInCinema';
+  return onlyInCinemas(item.released, undefined, readQualityGate('movie', item.imdbId || item.id)) ? 'cardInCinema' : null;
 }

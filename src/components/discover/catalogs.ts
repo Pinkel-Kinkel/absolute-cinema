@@ -6,7 +6,8 @@ import { cinemetaCatalog, isAnimeLike, unescapeHtml } from '../../api/cinemeta';
 import { getJson, withTimeout } from '../../api/http';
 import { hebrewNames, localizeSaved, searchTitles } from '../../api/meta';
 import { fetchForYouRecommendations } from '../../api/forYou';
-import { fromTmdb, genreToTmdb, img as tmdbImg, peekDigitalOut, peekImdbTmdbMap, proxyTmdbImg } from '../../api/tmdb';
+import { dropUnknown } from '../../lib/obscure';
+import { fromTmdb, genreToTmdb, img as tmdbImg, isNicheRegional, peekDigitalOut, peekImdbTmdbMap, proxyTmdbImg } from '../../api/tmdb';
 import { tFor } from '../../i18n';
 import { buildProfile, isRecommendationCatalog, recommend, shouldPrependNewBigFilms, wellKnownEnough, withRecommendationVotes } from '../../lib/recommend';
 export { isRecommendationCatalog, shouldPrependNewBigFilms };
@@ -814,7 +815,7 @@ async function fetchTmdbDiscover(opts: {
   }
 
   const j = await tmdbReq(`/discover/${t}`, key, params);
-  let rawResults: any[] = (j.results || []).filter((r: any) => r.poster_path && (anime || year || !isNicheLocal(r)));
+  let rawResults: any[] = (j.results || []).filter((r: any) => r.poster_path && !isNicheRegional(r) && (anime || year || !isNicheLocal(r)));
   if (mode === 'top') {
     rawResults = [...rawResults].sort((a, b) =>
       bayesianScore(Number(b.vote_average) || 0, Number(b.vote_count) || 0, minTopVotes)
@@ -958,7 +959,8 @@ async function fetchDiscoverPageRaw(opts: Parameters<typeof fetchDiscoverPage>[0
   const { type, catalog, genre, year, cursor } = opts;
   if (catalog.source === 'addon') {
     const res = await fetchAddonCatalogPage(catalog, genre, year, cursor);
-    if (!isRecommendationCatalog(catalog)) return res;
+    // nothing with a hundred ratings in a general list (a year picked by hand still shows everything)
+    if (!isRecommendationCatalog(catalog)) return catalog.isCollection || year ? res : { ...res, items: await dropUnknown(res.items) };
     // an add-on's own picks come ordered by rating; filter seen/unwatchable/niche and order by taste here
     const known = await wellKnownOnly(res.items);
     const profile = buildProfile(getState(), peekImdbTmdbMap());

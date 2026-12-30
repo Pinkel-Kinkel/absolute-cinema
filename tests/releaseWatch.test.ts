@@ -259,12 +259,16 @@ test('movie sweep waits through CAM-only period, fires Hebrew alert once WEB-DL 
 
   // Sweep 2 (1 hour later, within 2h auto cooldown): skipped
   clock += 60 * 60 * 1000;
-  currentStreams = [
-    makeRawStream({ name: 'Torrentio 1080p', title: 'Movie.2026.1080p.WEB-DL.x264\n👤 65 💾 3.8 GB' }),
-  ];
+  const webdl = (gb: string) => makeRawStream({ name: 'Torrentio 1080p', title: `Movie.2026.1080p.WEB-DL.x264\n👤 65 💾 ${gb} GB` });
+  currentStreams = [webdl('3.8')];
   const r2 = await runReleaseCheckSweep(r1.nextState, deps);
   assert.equal(r2.checkedCount, 0);
   assert.equal(r2.newAlerts.length, 0);
+
+  // A lone copy with a proper name, while no digital release is known, is a relabelled recording: no alert
+  const lone = await runReleaseCheckSweep(r2.nextState, { ...deps, now: () => clock + 3 * 60 * 60 * 1000 }, { cooldownMs: 0 });
+  assert.equal(lone.newAlerts.length, 0);
+  currentStreams = [webdl('3.8'), webdl('5.1'), webdl('8.4')];
 
   // Sweep 3 (3 hours later): reliable 1080p WEB-DL found -> alert posted + quality gate cleared!
   clock += 3 * 60 * 60 * 1000;
@@ -299,9 +303,8 @@ test('cinema-window movie that already has a reliable copy on first check resolv
     getHistory: () => ({}),
     getLang: () => 'he',
     getTmdbKey: () => '',
-    fetchStreams: async () => [
-      makeRawStream({ name: 'Torrentio [RD⚡] 1080p', title: 'Already.On.Netflix.2026.1080p.NF.WEB-DL.x264\n👤 210' }),
-    ],
+    fetchStreams: async () => ['3.1', '4.6', '7.9'].map((gb) =>
+      makeRawStream({ name: 'Torrentio [RD⚡] 1080p', title: `Already.On.Netflix.2026.1080p.NF.WEB-DL.x264\n👤 210 💾 ${gb} GB` })),
     fetchSeriesInfo: async () => null,
     readGate: () => null,
     writeGate: () => {},
