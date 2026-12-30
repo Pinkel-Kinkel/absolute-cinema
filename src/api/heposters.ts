@@ -155,17 +155,19 @@ export async function tvmazeSeasonEpisodes(imdbId: string, season: number): Prom
 
 // ---------- Failed-URL tracking & staged metahub fallback (TMDB -> TVmaze -> Cinemeta) ----------
 
-const failedUrls = new Set<string>();
+// a picture that failed is skipped for a while, not for good: one lost request must not hide a logo until the app restarts
+const FAILED_FOR_MS = 3 * 60e3;
+const failedUrls = new Map<string, number>();
 const workingFallbacks = new Map<string, string>();
 
 export function markImageFailed(url: string | undefined) {
   if (!url) return;
-  if (failedUrls.size > 4000) failedUrls.delete(failedUrls.values().next().value!);
-  failedUrls.add(url);
+  if (failedUrls.size > 4000) failedUrls.delete(failedUrls.keys().next().value!);
+  failedUrls.set(url, Date.now());
 }
 
 export function isImageFailed(url: string | undefined): boolean {
-  return !!url && failedUrls.has(url);
+  return !!url && Date.now() - (failedUrls.get(url) || 0) < FAILED_FOR_MS;
 }
 
 export function markImageLoaded(originalUrl: string | undefined, loadedUrl: string | undefined) {

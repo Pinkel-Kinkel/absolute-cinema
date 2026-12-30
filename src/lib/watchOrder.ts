@@ -1,6 +1,7 @@
 import type { Episode, HistoryEntry, Kind, Lang, Meta } from '../types';
 import type { Franchise } from '../api/franchise';
 import type { Seasons } from '../api/seasons';
+import { airedEpisodes } from './aired.ts';
 
 export interface WatchOrderEntry {
   key: string;
@@ -22,7 +23,8 @@ function release(value?: string | null): string | undefined {
 }
 
 export function episodesWatched(episodes: Episode[], history?: HistoryEntry): boolean {
-  return episodes.length > 0 && episodes.every((ep) => !!history?.videos?.[ep.id]?.finished);
+  const out = airedEpisodes(episodes);
+  return out.length > 0 && out.every((ep) => !!history?.videos?.[ep.id]?.finished);
 }
 
 function seriesWatched(meta: Meta | undefined, history?: HistoryEntry): boolean {

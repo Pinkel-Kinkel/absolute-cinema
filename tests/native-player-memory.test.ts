@@ -112,13 +112,13 @@ test('Player.tsx unloads web video on native handoff and restores on native fail
   assert.match(player, /if \(nativeModeRef\.current === 'on'\) return;/);
 });
 
-test('AndroidManifest, build.gradle, and capacitor.config.json match 2.2 / largeHeap / quiet logging', () => {
+test('AndroidManifest, build.gradle, and capacitor.config.json match 2.3 / largeHeap / quiet logging', () => {
   const manifest = read('android/app/src/main/AndroidManifest.xml');
   assert.match(manifest, /android:largeHeap="true"/);
 
   const gradle = read('android/app/build.gradle');
-  assert.match(gradle, /versionCode\s+13/);
-  assert.match(gradle, /versionName\s+"2\.2"/);
+  assert.match(gradle, /versionCode\s+14/);
+  assert.match(gradle, /versionName\s+"2\.3"/);
 
   const cap = JSON.parse(read('capacitor.config.json'));
   assert.equal(cap.loggingBehavior, 'none');

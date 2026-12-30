@@ -8,7 +8,8 @@ import { getState, removeFromContinue, setSeriesAllWatched, useStore } from '../
 import { historyEntries, historyFor } from '../lib/historyIndex';
 import { spotlightLists } from '../lib/spotlight';
 import { continueList, stillFollowed } from '../lib/nextUp';
-import { useNextUp } from '../lib/airStore';
+import { peekAir, useNextUp } from '../lib/airStore';
+import { caughtUpFromAir } from '../lib/aired';
 import { genreLabel, useLang, useT, type TKey } from '../i18n';
 import type { Item, Kind } from '../types';
 import { Hero } from '../components/Hero';
@@ -217,7 +218,7 @@ function ContinueRow({ tab }: { tab: Tab }) {
   const followed = useMemo(() => entries.filter((h) => stillFollowed(h) && tabFilter(tab)(h.item)).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40), [entries, tab]);
   const next = useNextUp(followed, lang, tmdbKey);
   useEffect(() => {
-    for (const h of followed) { const n = next.get(h.item.id); if (n) setSeriesAllWatched(h.item.id, n.kind === 'done'); }
+    for (const h of followed) { const n = next.get(h.item.id); if (n) setSeriesAllWatched(h.item, caughtUpFromAir(h, n, peekAir(h.item.id))); }
   }, [followed, next]);
   const list = useMemo(() => continueList(entries.filter((h) => tabFilter(tab)(h.item)), next).filter((c) => !watchedFakeCopy(c.entry, !!(c.entry.item.tmdbId && peekDigitalOut(c.entry.item.tmdbId)))).slice(0, 20), [entries, next, tab]);
   const [localized, setLocalized] = useState<{ lang: string; items: Record<string, Item> }>({ lang: '', items: {} });

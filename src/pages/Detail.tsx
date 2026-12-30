@@ -3,13 +3,11 @@ import { readQualityGate, tooEarlyForDigital } from '../lib/qualityGate';
 import '../components/qualityGate.css';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { getMeta, getRatings, searchTitles, seasonEpisodes } from '../api/meta';
+import { getMeta, getRatings, isPartialMeta, searchTitles, seasonEpisodes } from '../api/meta';
 import { cinemetaMeta } from '../api/cinemeta';
 import { getJson } from '../api/http';
 import { cleanCjkText, hasCjk, isHebrewPosterUrl, resolveDetailTitles, sanitizePeopleNames, selectDisplayLogo } from '../api/tmdb';
 import { historyFor, sameTitle } from '../lib/historyIndex';
-import { nextUp } from '../lib/nextUp';
-import { peekAir } from '../lib/airStore';
 import { markManyWatched, markWatched, rate, rememberItem, setSeriesAllWatched, setSeriesAudio, toggleMyList, useStore } from '../store';
 import { formatRuntime, genreLabel, useLang, useT, type TKey } from '../i18n';
 import { warmStreams } from '../api/addons';
@@ -46,6 +44,7 @@ import { rankTrailerVideos, resolveDetailTrailerKeys, trailerKeys } from '../lib
 import { backgroundTrailerUrl, useBackgroundTrailer } from '../lib/ytPlayer';
 import { buildWatchOrder } from '../lib/watchOrder';
 import { pickSeasonTarget } from '../lib/playTarget';
+import { airDateText, airedEpisodes, caughtUp, nextToAir } from '../lib/aired';
 
 export type PhoneDetailTab = 'episodes' | 'order' | 'similar' | 'collection' | 'trailers';
 
@@ -205,6 +204,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
 
   useEffect(() => {
     let live = true;
+    let again = 0;
     setMeta(null); setPhoneEpisodes([]); setErr(false); setRatings({}); setResolvedSpinoffs({}); setProbedGate(null);
     setPhoneTab(type === 'series' ? 'episodes' : 'similar');
     setRateOpen(false);
@@ -219,8 +219,18 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
       setFr(null); setSpin(null); setSeasonInfo(null); setCurSeason(null); setExtraSpinOpen(false); setWatchSeason(null);
       if (type === 'series' && m.imdbId) getSeasons(m.imdbId).then((s) => live && setSeasonInfo(s)).catch(() => {});
       if (m.imdbId) getFranchise(m.imdbId, type).then((f) => live && setFr(f)).catch(() => {});
+      // TMDB did not answer: the page opens without its logo, which is filled in as soon as TMDB does
+      const refill = (n: number) => {
+        again = window.setTimeout(() => {
+          getMeta(type, id).then((x) => {
+            if (!live) return;
+            if (!isPartialMeta(x)) { if (x.type === type) { setMeta(x); rememberItem(x); } } else if (n < 4) refill(n + 1);
+          }).catch(() => {});
+        }, 2500 * n);
+      };
+      if (isPartialMeta(m)) refill(1);
     }).catch(() => live && setErr(true));
-    return () => { live = false; };
+    return () => { live = false; window.clearTimeout(again); };
   }, [type, id, lang, tmdbKey, omdbKey]);
 
   // If imdb-ratings.bin finishes loading after Detail opened, fill in the IMDb badge
@@ -242,7 +252,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   }, [meta, spin, ratings.imdb, spinRatings.imdb]);
 
   const history = useStore((s) => historyFor(s.history, { id, type, imdbId: meta?.imdbId, tmdbId: meta?.tmdbId }));
-  const spinHistory = useStore((s) => (spin ? s.history[spin.id] : undefined));
+  const spinHistory = useStore((s) => (spin ? historyFor(s.history, spin) : undefined));
   const inList = useStore((s) => s.myList.some((x) => sameTitle(x, meta || { id, type })));
   const myRating = useStore((s) => s.ratings[id]);
   const profile = useProfile();
@@ -330,17 +340,15 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
 
   // the whole series watched: its poster gets the same check mark as a watched film
   const seriesAllDone = useMemo(() => {
-    if (type !== 'series' || !meta?.episodes?.length || !history) return undefined;
-    const allEps = meta.episodes.filter((e) => e.season > 0);
-    if (!allEps.length) return undefined;
-    // every episode that is out was watched, but the series goes on: not a watched series yet
-    const today = new Date().toISOString().slice(0, 10);
-    if (allEps.some((e) => e.released && e.released.slice(0, 10) > today) || nextUp(history, peekAir(id))?.kind === 'soon') return false;
-    return pickSeasonTarget(allEps, history, id, lang, t)?.label === t('watchAgain');
-  }, [type, meta, history, id, lang, t]);
+    // Watched = every episode that is out. A series that goes on keeps its place in Continue Watching with the date of
+    // the next episode, and the mark goes away by itself when that episode is out.
+    if (type !== 'series' || !meta || !history) return undefined;
+    const listed = (meta.seasons || []).filter((n) => n > 0).every((n) => meta.episodes?.some((e) => e.season === n));
+    return listed ? caughtUp(meta.episodes, history) : undefined;
+  }, [type, meta, history]);
   useEffect(() => {
-    if (seriesAllDone !== undefined) setSeriesAllWatched(id, seriesAllDone);
-  }, [id, seriesAllDone]);
+    if (meta && seriesAllDone !== undefined) setSeriesAllWatched(meta, seriesAllDone);
+  }, [meta, seriesAllDone]);
 
   useEffect(() => {
     // a film that is not out or only in cinemas has no real copy: stay on the title page
@@ -506,7 +514,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     || (curImdb ? `https://images.metahub.space/background/large/${curImdb}/img` : undefined);
   const bgFromPoster = activeSeason === undefined && !!backdrop && !!poster && backdrop === poster;
   // In Hebrew mode only a verified TMDB Hebrew logo is allowed; never show an English metahub/TVmaze logo over a Hebrew page
-  const displayLogo = selectDisplayLogo({ lang, hasTmdbKey: !!tmdbKey, metaLogo: seasonArt.logo });
+  const displayLogo = selectDisplayLogo({ lang, hasTmdbKey: !!tmdbKey, metaLogo: seasonArt.logo, itemLogo: cur.logo });
   const fallbackLogo = selectDisplayLogo({
     lang,
     hasTmdbKey: !!tmdbKey,
@@ -558,20 +566,22 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   const hasEpisodesSection = type === 'series' && (visibleSeasons.length > 0 || (fr?.related?.length ?? 0) > 0 || extraSpinoffs.length > 0);
   const hasSimilarSection = !!(meta.similar && meta.similar.length > 0);
   // series: one button marks every released episode watched (seen elsewhere); pressing again clears them
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const airedOf = (list: Episode[]) => list.filter((e) => e.season > 0 && (!e.released || e.released.slice(0, 10) <= todayIso));
-  const knownAired = type === 'series' ? airedOf(meta.episodes || []) : [];
-  const seriesDone = knownAired.length > 0 && knownAired.every((e) => history?.videos?.[e.id]?.finished);
+  // no full episode list (TMDB only): the answer kept from the last time
+  const seriesDone = type === 'series' && (seriesAllDone ?? !!history?.allWatched);
   const toggleSeriesWatched = async () => {
-    if (seriesDone) { markManyWatched(meta, knownAired, false); return; }
     const all: Episode[] = [];
-    for (const s of (meta.seasons || []).filter((x) => x > 0)) all.push(...airedOf(await seasonEpisodes(meta, s).catch(() => [] as Episode[])));
-    const eps = all.length ? all : knownAired;
+    for (const list of await Promise.all((meta.seasons || []).filter((x) => x > 0).map((s) => seasonEpisodes(meta, s).catch(() => [] as Episode[])))) all.push(...list);
+    // the title's own list too: when one season's request is lost, its episodes are still marked
+    const have = new Set(all.map((e) => `${e.season}:${e.episode}`));
+    const eps = airedEpisodes([...all, ...(meta.episodes || []).filter((e) => !have.has(`${e.season}:${e.episode}`))].filter((e) => e.season > 0));
     if (!eps.length) return;
-    markManyWatched(meta, eps, true);
-    toast(t('markedAllWatched'));
+    markManyWatched(meta, eps, !seriesDone);
+    setSeriesAllWatched(meta, !seriesDone);
+    if (!seriesDone) toast(t('markedAllWatched'));
   };
-  const watchedOn = type === 'movie' ? !!history?.finished : seriesDone && seriesAllDone !== false;
+  const watchedOn = type === 'movie' ? !!history?.finished : seriesDone;
+  const toAir = seriesDone && !spin ? nextToAir(meta.episodes || []) : undefined;
+  const nextOut = toAir ? `${t('season')} ${toAir.season} · ${t('episode')} ${toAir.episode} · ${t('outOn')}${airDateText(toAir.released!, lang)}` : '';
   const onWatchedClick = () => {
     if (type === 'movie') markWatched(meta, meta.imdbId || id, undefined, undefined, !history?.finished);
     else void toggleSeriesWatched();
@@ -757,6 +767,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
             )}
             {sSub ? <div className="dp-orig" dir="auto">{sSub}</div> : null}
             {origLine ? <div className="dp-orig" dir="auto">{origLine}</div> : null}
+            {nextOut ? <div className="dp-orig" dir="auto">{nextOut}</div> : null}
           </div>
 
           {renderPhoneMeta()}
@@ -916,6 +927,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 <Episodes
                   key={meta.id}
                   meta={meta}
+                  seriesDone={seriesDone}
+                  onToggleSeries={toggleSeriesWatched}
                   seasons={visibleSeasons}
                   realSpecials={specialsSplit.realSpecials}
                   seasonBackdrop={backdrop}
@@ -1057,6 +1070,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
               )}
               {sSub ? <div className="detail-orig" dir="auto">{sSub}</div> : null}
               {origLine ? <div className="detail-orig" dir="auto">{origLine}</div> : null}
+              {nextOut ? <div className="detail-orig" dir="auto">{nextOut}</div> : null}
             </div>
             {isTv ? (() => {
               const hasImdb = typeof activeRatings.imdb === 'number' && !Number.isNaN(activeRatings.imdb) && activeRatings.imdb > 0;
@@ -1171,6 +1185,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
           <Episodes
             key={meta.id}
             meta={meta}
+            seriesDone={seriesDone}
+            onToggleSeries={toggleSeriesWatched}
             seasons={visibleSeasons}
             realSpecials={specialsSplit.realSpecials}
             seasonBackdrop={backdrop}
@@ -1269,6 +1285,8 @@ function Episodes({
   seasonDetails,
   onEpisodes,
   requestedSeason,
+  seriesDone,
+  onToggleSeries,
 }: {
   meta: Meta;
   seasons: number[];
@@ -1288,6 +1306,9 @@ function Episodes({
   seasonDetails?: Seasons | null;
   onEpisodes?: (episodes: Episode[]) => void;
   requestedSeason?: { season: number } | null;
+  /** every episode that is out was watched */
+  seriesDone: boolean;
+  onToggleSeries: () => Promise<void>;
 }) {
   const [spinTab, setSpinTab] = useState<FItem | null>(null);
   const [extraSpinTab, setExtraSpinTab] = useState<DetectedSpinoff | null>(
@@ -1305,7 +1326,7 @@ function Episodes({
   };
   const t = useT();
   const lang = useLang();
-  const history = useStore((s) => s.history[meta.id]);
+  const history = useStore((s) => historyFor(s.history, meta));
   const initial = useMemo(() => {
     if (history?.season !== undefined && seasons.includes(history.season)) return history.season;
     return seasons.find((s) => s > 0) ?? seasons[0];
@@ -1446,18 +1467,13 @@ function Episodes({
   );
 
   // mark a whole season / the whole series watched (e.g. seen elsewhere), only episodes already out
-  const aired = (list: Episode[]) => list.filter((e) => e.season > 0 && (!e.released || e.released.slice(0, 10) <= today));
+  const aired = (list: Episode[]) => airedEpisodes(list.filter((e) => e.season > 0));
   const seasonEps = !spinTab && !extraSpinTab && eps ? aired(eps) : [];
   const seasonDone = seasonEps.length > 0 && seasonEps.every((e) => history?.videos?.[e.id]?.finished);
   const [markingAll, setMarkingAll] = useState(false);
   const markAll = async () => {
     setMarkingAll(true);
-    try {
-      const all: Episode[] = [];
-      for (const s of seasons.filter((x) => x > 0)) all.push(...aired(await seasonEpisodes(meta, s).catch(() => [] as Episode[])));
-      markManyWatched(meta, all, true);
-      toast(t('markedAllWatched'));
-    } finally { setMarkingAll(false); }
+    try { await onToggleSeries(); } finally { setMarkingAll(false); }
   };
   const markRow = spinTab || extraSpinTab ? null : (
     <div className="ep-mark-row">
@@ -1467,8 +1483,8 @@ function Episodes({
         </button>
       ) : null}
       {seasons.filter((x) => x > 0).length > 1 ? (
-        <button type="button" className="btn btn-glass btn-sm" disabled={markingAll} onClick={() => { void markAll(); }}>
-          <IconCheck />{t('markAllWatched')}
+        <button type="button" className={`btn btn-glass btn-sm${seriesDone ? ' on' : ''}`} aria-pressed={seriesDone} disabled={markingAll} onClick={() => { void markAll(); }}>
+          <IconCheck />{seriesDone ? t('unmarkSeriesWatched') : t('markAllWatched')}
         </button>
       ) : null}
     </div>

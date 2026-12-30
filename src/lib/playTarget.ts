@@ -1,17 +1,21 @@
 // What the title page's Play button means for a series: resume, the next unwatched episode, or (when
 // everything was watched) watch again from the start. Pure, so it is tested directly.
+import { airedEpisodes } from './aired.ts';
 import type { Episode, HistoryEntry, Lang } from '../types';
 
 type T = (key: any) => string;
 
 export function pickSeasonTarget(
-  eps: Episode[],
+  list: Episode[],
   h: HistoryEntry | undefined,
   showId: string,
   lang: Lang,
   t: T,
 ) {
-  if (!eps.length) return null;
+  if (!list.length) return null;
+  // an episode that is not out yet is never what Play starts
+  const out = airedEpisodes(list);
+  const eps = out.length ? out : list;
   let ep: Episode = eps[0];
   let inProgress = false;
 

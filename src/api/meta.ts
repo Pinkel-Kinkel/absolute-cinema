@@ -137,6 +137,9 @@ function dedupe(items: Item[]) {
 
 // ---------- details ----------
 const metaCache = new Map<string, Promise<Meta>>();
+/** Details put together while TMDB did not answer (no logo, no localized text): shown, but asked for again. */
+const partial = new WeakSet<Meta>();
+export function isPartialMeta(m: Meta): boolean { return partial.has(m); }
 const coreMetaCache = new Map<string, Promise<Meta>>();
 export function getMeta(type: Kind, id: string): Promise<Meta> {
   const { tmdbKey, lang } = cfg();
@@ -144,7 +147,7 @@ export function getMeta(type: Kind, id: string): Promise<Meta> {
   if (!metaCache.has(k)) {
     const p = loadMeta(type, id);
     metaCache.set(k, p);
-    p.catch(() => metaCache.delete(k));
+    p.then((m) => { if (partial.has(m)) metaCache.delete(k); }, () => metaCache.delete(k));
   }
   return metaCache.get(k)!;
 }
@@ -157,7 +160,7 @@ export function getMetaCore(type: Kind, id: string): Promise<Meta> {
   if (!coreMetaCache.has(k)) {
     const p = loadMeta(type, id, true);
     coreMetaCache.set(k, p);
-    p.catch(() => coreMetaCache.delete(k));
+    p.then((m) => { if (partial.has(m)) coreMetaCache.delete(k); }, () => coreMetaCache.delete(k));
   }
   return coreMetaCache.get(k)!;
 }
@@ -166,6 +169,7 @@ async function loadMeta(type: Kind, id: string, core = false): Promise<Meta> {
   const { tmdbKey, lang } = cfg();
   let meta: Meta;
   let cine: Meta | null = null;
+  let lost = false;
 
   if (id.startsWith('tmdb:')) {
     if (!tmdbKey) throw new Error('needs tmdb key');
@@ -173,7 +177,7 @@ async function loadMeta(type: Kind, id: string, core = false): Promise<Meta> {
     if (meta.imdbId) cine = await cinemetaMeta(type, meta.imdbId).catch(() => null);
   } else if (tmdbKey) {
     const [found, c] = await Promise.all([
-      tmdbFindImdb(tmdbKey, lang, id).catch(() => null),
+      tmdbFindImdb(tmdbKey, lang, id).catch(() => { lost = true; return null; }),
       cinemetaMeta(type, id).catch(() => null),
     ]);
     cine = c;
@@ -181,6 +185,7 @@ async function loadMeta(type: Kind, id: string, core = false): Promise<Meta> {
     const resolvedType = found?.type || c?.type || type;
     if (resolvedTmdbId) {
       const tm = await tmdbMeta(tmdbKey, lang, resolvedType, resolvedTmdbId).catch(() => null);
+      lost = !tm;
       if (tm) {
         const alias = getTmdbSeasonAlias(id);
         meta = { ...tm, id };
@@ -238,6 +243,7 @@ async function loadMeta(type: Kind, id: string, core = false): Promise<Meta> {
   if (!core && !meta.similar?.length) meta.similar = await similarFromCatalog(meta).catch(() => []);
   if (!core && meta.similar?.length) meta.similar = await wellKnownOnly(meta.similar);
   register([meta], lang);
+  if (lost) partial.add(meta);
   return meta;
 }
 

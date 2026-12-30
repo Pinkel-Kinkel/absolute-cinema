@@ -255,3 +255,15 @@ test('Play button: a finished season never says continue; a finished series says
   const h = fin(['x:2:1', 'x:2:2'], 'x:2:3', { 'x:2:3': { finished: false, position: 600, duration: 1400, updatedAt: 999 } });
   assert.equal(pickSeasonTarget(eps, h, 'x', 'he', t)!.videoId, 'x:2:3');
 });
+
+test('unmarking a series takes the copies saved under its other id and its check mark', async () => {
+  const { getState, markManyWatched, setSeriesAllWatched, setState } = await import('../src/store.ts');
+  const f = { finished: true, position: 0, duration: 0, updatedAt: 1 };
+  const it = (id: string): any => ({ id, type: 'series', name: 'Two ids', imdbId: 'tt777', tmdbId: 777 });
+  const h = (id: string): any => ({ item: it(id), lastVideoId: `${id}:1:1`, position: 0, duration: 0, updatedAt: 1, finished: false, videos: { [`${id}:1:1`]: f } });
+  setState((s) => ({ ...s, history: { tt777: h('tt777'), 'tmdb:series:777': h('tmdb:series:777') } }));
+  setSeriesAllWatched(it('tt777'), true);
+  assert.ok(Object.values(getState().history).every((x) => x.allWatched));
+  markManyWatched(it('tt777'), [{ id: 'tt777:1:1', season: 1, episode: 1 }], false);
+  for (const x of Object.values(getState().history)) assert.deepEqual([x.allWatched, Object.keys(x.videos)], [false, []]);
+});

@@ -6,7 +6,7 @@ import { navigate, titleHref } from '../router';
 import { IconCheck, IconFilm, IconInfo, IconPlay, IconPlus, TomatoIcon } from './Icons';
 import { TrailerModal } from './TrailerModal';
 import { toast, viaProxy } from './ui';
-import { getMeta } from '../api/meta';
+import { getMeta, isPartialMeta } from '../api/meta';
 import { selectDisplayLogo } from '../api/tmdb';
 import { useLocalDescription } from '../api/translate';
 import { lockedPlayText } from '../lib/release';
@@ -237,6 +237,9 @@ export function Hero({
             release: slide.type === 'movie' ? lockedPlayText(m.releaseDate || m.released, lang, new Date(), m.digitalDate, readQualityGate('movie', m.imdbId || slide.id)) : null,
             background: m.background,
         };
+        // put together while TMDB did not answer (no logo): ask again first, and settle for it after a few tries
+        const n = (triesRef.current[k] = (triesRef.current[k] || 0) + (isPartialMeta(m) ? 1 : 0));
+        if (isPartialMeta(m) && n < 4) { setTimeout(() => { if (mounted.current) setMetaTry((x) => x + 1); }, 2000 * n); return; }
         heroMeta.set(k, got);
         if (mounted.current) setMetaMap((prev) => ({ ...prev, [k]: got }));
       }).catch(() => {

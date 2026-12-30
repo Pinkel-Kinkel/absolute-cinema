@@ -1,4 +1,5 @@
 import { historyFor, historyIds, sameTitle } from './lib/historyIndex.ts';
+import { parseVideoIdEpisode } from './lib/newEpisode.ts';
 import { useSyncExternalStore } from 'react';
 import type { AppState, Item, Meta, HistoryEntry, WatchLogEntry, Settings, IndexEntry, AudioLang, SubPref, Rating, ProfileMeta, ProfileData } from './types';
 import { PROFILE_PREFS } from './types.ts';
@@ -228,11 +229,14 @@ export function rememberItem(item: Item) {
 
 /** A saved title the user has really watched (a film played to the end; series stay until marked). */
 /** Series: remember whether every released episode was watched (for the check mark on its poster). */
-export function setSeriesAllWatched(id: string, done: boolean) {
+export function setSeriesAllWatched(item: Item, done: boolean) {
   setState((s) => {
-    const h = s.history[id];
-    if (!h || !!h.allWatched === done) return s;
-    return { ...s, history: { ...s.history, [id]: { ...h, allWatched: done } } };
+    // under every id the series is saved by, or a poster with the other id keeps the old answer
+    const ids = historyIds(s.history, item).filter((id) => !!s.history[id].allWatched !== done);
+    if (!ids.length) return s;
+    const history = { ...s.history };
+    for (const id of ids) history[id] = { ...history[id], allWatched: done };
+    return { ...s, history };
   });
 }
 
@@ -447,7 +451,7 @@ export function markWatched(item: Item, videoId: string, season?: number, episod
     if (watched) videos[videoId] = { position: 0, duration: 0, finished: true, updatedAt: Date.now() };
     else delete videos[videoId];
     const entry: HistoryEntry = prev
-      ? { ...prev, videos, finished: item.type === 'movie' ? watched : prev.finished, updatedAt: Date.now() }
+      ? { ...prev, ...(watched ? {} : { allWatched: false }), videos, finished: item.type === 'movie' ? watched : prev.finished, updatedAt: Date.now() }
       : { item: snapshot(item), lastVideoId: videoId, season, episode, position: 0, duration: 0, updatedAt: Date.now(), finished: item.type === 'movie' && watched, videos };
     // the diary is only for what was actually played in the app; a manual mark is not a viewing
     const watchLog = watched ? s.watchLog : s.watchLog.filter((e) => e.videoId !== videoId);
@@ -457,7 +461,7 @@ export function markWatched(item: Item, videoId: string, season?: number, episod
       if (id === item.id) continue;
       const v = { ...history[id].videos };
       delete v[videoId];
-      history[id] = { ...history[id], videos: item.type === 'movie' ? {} : v, finished: false, updatedAt: Date.now() };
+      history[id] = { ...history[id], videos: item.type === 'movie' ? {} : v, finished: false, allWatched: false, updatedAt: Date.now() };
     }
     if (!watched && item.type === 'movie') history[item.id] = { ...entry, videos: {} };
     return { ...s, history, watchLog, items: { ...s.items, [item.id]: snapshot(item) } };
@@ -472,6 +476,10 @@ export function markManyWatched(item: Item, eps: { id: string; season: number; e
     const videos = { ...(prev?.videos || {}) };
     let watchLog = s.watchLog;
     const now = Date.now();
+    // the same episode can be saved under the series' other id: unmarking takes that copy too
+    const nums = new Set(eps.map((e) => `${e.season}:${e.episode}`));
+    const isOne = (vid: string) => { const e = parseVideoIdEpisode(vid); return !!e && nums.has(`${e.season}:${e.episode}`); };
+    if (!watched) for (const vid of Object.keys(videos)) if (isOne(vid)) delete videos[vid];
     for (const ep of eps) {
       if (watched) {
         videos[ep.id] = { position: 0, duration: 0, finished: true, updatedAt: now };
@@ -485,14 +493,15 @@ export function markManyWatched(item: Item, eps: { id: string; season: number; e
     }
     const last = eps[eps.length - 1];
     const entry: HistoryEntry = prev
-      ? { ...prev, videos, updatedAt: now }
+      ? { ...prev, ...(watched ? {} : { allWatched: false }), videos, updatedAt: now }
       : { item: snapshot(item), lastVideoId: last.id, season: last.season, episode: last.episode, position: 0, duration: 0, updatedAt: now, finished: false, videos };
     const history = { ...s.history, [item.id]: entry };
     if (!watched) for (const id of historyIds(s.history, item)) {
       if (id === item.id) continue;
       const v = { ...history[id].videos };
+      for (const vid of Object.keys(v)) if (isOne(vid)) delete v[vid];
       for (const ep of eps) delete v[ep.id];
-      history[id] = { ...history[id], videos: v, updatedAt: now };
+      history[id] = { ...history[id], allWatched: false, videos: v, updatedAt: now };
     }
     return { ...s, history, watchLog, items: { ...s.items, [item.id]: snapshot(item) } };
   });

@@ -18,6 +18,7 @@ import { useSeasonArt } from '../api/seasonArt';
 import { getState, useStore } from '../store';
 import { buildProfile, matchPercent } from '../lib/recommend';
 import { historyFor, markedByHand } from '../lib/historyIndex';
+import { airDateText } from '../lib/aired';
 import { readQualityGate, watchedFakeCopy } from '../lib/qualityGate';
 import { onlyInCinemas } from '../lib/release';
 import { useLang, useT } from '../i18n';
@@ -202,7 +203,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
   const noStream = useNoStreamLabel(item);
   // progress from a fake copy watched while the film was only in cinemas is not shown (the history entry may lack the date)
   const hDated = h && !h.item.released && item.released ? { ...h, item: { ...h.item, released: item.released } } : h;
-  const progress = h && !h.finished && !h.hiddenAt && h.duration && !noStream && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid))) ? h.position / h.duration : 0;
+  const partly = h && !h.finished && !h.hiddenAt && h.duration && !noStream && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid))) ? h.position / h.duration : 0;
   const t = useT();
   const lang = useLang();
   const baseName = useNameInLang(item, near);
@@ -215,6 +216,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
   const showTmdb = r.imdb === undefined && !hasRt && item.tmdbRating;
 
   const finished = (h?.finished && item.type === 'movie' && (markedByHand(h) || !noStream) && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid)))) || (h?.allWatched && item.type !== 'movie');
+  const progress = finished ? 0 : partly; // a watched title has a check mark, not a half-full bar
   if (native) return (
     <NhCardMark
       card={{
@@ -313,7 +315,7 @@ export const ContinueCard = memo(function ContinueCard({ entry, onRemove, index 
   const left = entry.duration ? Math.max(1, Math.round((entry.duration - entry.position) / 60)) : 0;
   const lang = useLang();
   const safeEpTitle = entry.epTitle && !hasCjk(entry.epTitle) ? entry.epTitle : cleanCjkText(entry.epTitle, lang);
-  const when = next && next.kind !== 'done' && next.airDate ? new Date(next.airDate + 'T12:00:00').toLocaleDateString(lang === 'he' ? 'he-IL' : 'en-US', { day: 'numeric', month: 'long', ...(next.airDate.slice(0, 4) === String(new Date().getFullYear()) ? {} : { year: 'numeric' }) }) : '';
+  const when = next && next.kind !== 'done' && next.airDate ? airDateText(next.airDate, lang) : '';
   const soon = next?.kind === 'soon';
   const sub = next && next.kind !== 'done'
     ? `${t('season')} ${next.season} · ${t('episode')} ${next.episode} · ${soon ? (when ? `${t('outOn')}${when}` : t('comingSoonEp')) : t('nextEpisode')}`

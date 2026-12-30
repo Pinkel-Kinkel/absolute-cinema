@@ -184,9 +184,9 @@ export function resolveSeasonArt(args: {
     aliveUrl(tvmazeStill) ||
     aliveUrl(tvmaze?.background) ||
     meta.background;
-  // When a season is its own named story/part (e.g. JoJo "Phantom Blood") and has no season-specific logo,
-  // omit the series logo so we don't show the newest part's logo over an earlier season.
-  const logo = aliveUrl(tmdbImg?.logo) || (ownName ? undefined : (aliveUrl(meta.logo) || tvmaze?.logo || meta.logo));
+  // The title over a season is always the series' name (the part's name is the line under it), so its logo fits
+  // every season. TMDB has no logos of single seasons: hiding it for named ones left them without any.
+  const logo = aliveUrl(tmdbImg?.logo) || aliveUrl(meta.logo) || tvmaze?.logo || meta.logo;
   const name = ownName || meta.name;
 
   return { poster, background, logo, name, subtitle };
