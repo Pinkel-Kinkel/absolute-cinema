@@ -11,7 +11,9 @@ export function artWidth(cssWidth: number, dpr = 1): string {
 export function artAt(url: string | undefined, cssWidth: number, dpr = 1): string | undefined {
   return url?.replace(/\/t\/p\/(?:w\d+|original)\//, `/t/p/${artWidth(cssWidth, dpr)}/`);
 }
+/** The picture's share of the window's height (hero.css): it ends above the first row. */
+const ART_VH = 0.8;
 /** The whole 16:9 picture inside a banner of this size: as wide as the banner, unless the banner is flatter than the picture. */
 export function wholeArtWidth(vw: number, vh: number): number {
-  return Math.min(vw, (vh * 0.88 * 16) / 9);
+  return Math.min(vw, (vh * ART_VH * 16) / 9);
 }

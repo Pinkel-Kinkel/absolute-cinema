@@ -207,6 +207,13 @@ export function builtinCatalogsFor(type: DiscoverType, lang: Lang): DiscoverCata
   return base;
 }
 
+/** An add-on's "Top Picks for You" is filled by the app itself, so it can be narrowed by genre and by year. */
+function ownPicks(catalog: DiscoverCatalog, type: DiscoverType): boolean {
+  return catalog.source === 'addon' && type !== 'collections' && isTopPicksCatalog(catalog) && !!getState().settings.tmdbKey && buildProfile(getState()).signals >= 2;
+}
+/** In January the new year has nothing to pick from yet. */
+export function pickYears(now = new Date()): string[] { return discoverYears().filter((y) => now.getMonth() > 0 || y !== String(now.getFullYear())); }
+
 /** Returns strictly the addon catalogs when any exist for `type`; otherwise falls back to built-ins. */
 export function catalogsForType(
   type: DiscoverType,
@@ -217,7 +224,7 @@ export function catalogsForType(
   // Cinemeta (Stremio's default addon) floods the list with its generic popular/new/featured lists,
   // which surface obscure titles; once another addon offers catalogs for this type, hide Cinemeta's.
   const isCinemeta = (c: DiscoverCatalog) => /cinemeta/i.test(`${c.addonUrl || ''} ${c.sourceLabel || ''}`);
-  const own = fromAddons.filter((c) => !isCinemeta(c));
+  const own = fromAddons.filter((c) => !isCinemeta(c)).map((c) => (ownPicks(c, type) ? { ...c, genres: genresForType(type), supportsGenre: true, genreRequired: false, years: pickYears(), supportsYear: true, yearRequired: false } : c));
   if (own.length > 0) return own;
   if (fromAddons.length > 0) return fromAddons;
   return builtinCatalogsFor(type, lang);
@@ -971,7 +978,7 @@ export async function fetchDiscoverPage(opts: {
 async function fetchDiscoverPageRaw(opts: Parameters<typeof fetchDiscoverPage>[0]): Promise<DiscoverPageResult> {
   const { type, catalog, genre, year, cursor } = opts;
   // an add-on's "Top Picks for You" does not know what was watched and rated here; the app's own picks do
-  if (catalog.source === 'addon' && type !== 'collections' && isTopPicksCatalog(catalog) && getState().settings.tmdbKey && buildProfile(getState()).signals >= 2) {
+  if (ownPicks(catalog, type)) {
     const own = await fetchForYouPage(type, genre, year, cursor).catch(() => null);
     if (own && (own.items.length || cursor > 0)) return own;
   }

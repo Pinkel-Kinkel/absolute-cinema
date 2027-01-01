@@ -87,7 +87,7 @@ test('Hero renders poster-ratio phone card with logo, genre dots, full-width Pla
   assert.match(src, /toggleMyList\(heroItem\)/);
   assert.match(src, /inList \? t\('inList'\) : t\('myList'\)/);
   // Hebrew logo rule stays enforced via selectDisplayLogo
-  assert.match(src, /const logoUrl = selectDisplayLogo\(/);
+  assert.match(src, /selectDisplayLogo\(\{/);
   // Desktop Hero path remains intact below the phone branch
   assert.match(src, /className="hero-content"/);
 });

@@ -28,7 +28,8 @@ import {
 import { getSeasons, seasonText, type Seasons } from '../api/seasons';
 import { isOwnSeasonName, peekSeasons, seasonOwnName } from '../api/seasons';
 import { getSeasonTrailers, useSeasonArt, useSeasonTrailers } from '../api/seasonArt';
-import { Img, RatingBadges, Spinner, toast } from '../components/ui';
+import { Img, RatingBadges, Spinner, toast, viaProxy } from '../components/ui';
+import { artAt } from '../lib/heroArt';
 import { useNameInLang, useProfile } from '../components/Cards';
 import { matchPercent } from '../lib/recommend';
 import { IconBookmark, IconEye, IconFilm, IconPlay, IconPlus, IconSearch, IconThumbDown, IconThumbUp, IconTv, IconX, IconLove, IconStack, IconCheck, TomatoIcon } from '../components/Icons';
@@ -1079,8 +1080,9 @@ export function Detail({ type, id, autoplay, season: startSeason }: { type: Kind
         animate={bgFromPoster ? { opacity: 1 } : { scale: 1, opacity: 1 }}
         transition={bgFromPoster ? { duration: 0.6 } : { duration: 0.9, ease: [0.22, 1, 0.36, 1] }}
       >
+        {bgFromPoster ? null : <img className="detail-fill" src={viaProxy(artAt(backdrop, 300))} alt="" aria-hidden />}
         <Img
-          className={bgFromPoster ? 'from-poster' : undefined}
+          className={bgFromPoster ? 'from-poster' : 'detail-art'}
           src={backdrop}
           fallbacks={[cur.background !== backdrop ? cur.background : undefined]}
           mediaType={type}

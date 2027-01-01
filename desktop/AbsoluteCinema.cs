@@ -143,58 +143,17 @@ namespace AbsoluteCinemaDesktop
 
                 try
                 {
-                    if (!PingServer(450))
-                    {
-                        string nodePath = FindNodeExecutable(projectRoot);
-                        if (nodePath == null)
-                        {
-                            MessageBox.Show(
-                                "Node.js (node.exe) was not found. Install Node.js or bundle it at desktop\\node\\node.exe.",
-                                "Absolute Cinema",
-                                MessageBoxButtons.OK,
-                                MessageBoxIcon.Error);
-                            return;
-                        }
+                    // the window opens at once, like any program; the server comes up behind it
+                    Task<string> server = Task.Run(() => BringUpServer(projectRoot));
 
-                        string startErr;
-                        if (!StartServer(nodePath, projectRoot, out startErr))
-                        {
-                            MessageBox.Show(
-                                "Failed to start Absolute Cinema server:\r\n" + startErr,
-                                "Absolute Cinema",
-                                MessageBoxButtons.OK,
-                                MessageBoxIcon.Error);
-                            return;
-                        }
-
-                        using (SplashForm splash = new SplashForm(appIcon))
-                        {
-                            DialogResult res = splash.ShowDialog();
-                            if (res != DialogResult.OK)
-                            {
-                                if (res == DialogResult.Abort && !string.IsNullOrEmpty(splash.ErrorMessage))
-                                {
-                                    MessageBox.Show(
-                                        splash.ErrorMessage,
-                                        "Absolute Cinema",
-                                        MessageBoxButtons.OK,
-                                        MessageBoxIcon.Error);
-                                }
-                                StopStartedServer();
-                                return;
-                            }
-                        }
-                    }
-
-                    captureStartupStderr = false;
-
-                    using (MainForm mainForm = new MainForm(appIcon))
+                    using (MainForm mainForm = new MainForm(appIcon, server))
                     {
                         Application.Run(mainForm);
                     }
                 }
                 finally
                 {
+                    closing = true;
                     StopStartedServer();
                     if (appIcon != null)
                     {
@@ -203,6 +162,40 @@ namespace AbsoluteCinemaDesktop
                     GC.KeepAlive(singleInstanceMutex);
                 }
             }
+        }
+
+        private const int ServerWaitMs = 20000;
+        private static volatile bool closing;
+
+        /// Starts the local server unless one is already up, and waits until it answers. Returns what went wrong, or null.
+        private static string BringUpServer(string projectRoot)
+        {
+            if (PingServer(450)) return null;
+
+            string nodePath = FindNodeExecutable(projectRoot);
+            if (nodePath == null) return "Node.js (node.exe) was not found. Install Node.js or bundle it at desktop\\node\\node.exe.";
+            if (closing) return null;
+
+            string error;
+            if (!StartServer(nodePath, projectRoot, out error)) return "Failed to start Absolute Cinema server:\r\n" + error;
+            if (closing) { StopStartedServer(); return null; }
+
+            Stopwatch sw = Stopwatch.StartNew();
+            while (!closing && sw.ElapsedMilliseconds < ServerWaitMs)
+            {
+                if (PingServer(1000))
+                {
+                    captureStartupStderr = false;
+                    return null;
+                }
+                int exitCode;
+                if (HasStartedServerExited(out exitCode))
+                {
+                    return string.Format(CultureInfo.InvariantCulture, "Absolute Cinema server exited (code {0}).\r\n{1}", exitCode, GetStartupStderr()).Trim();
+                }
+                Thread.Sleep(100);
+            }
+            return closing ? null : ("Absolute Cinema server did not respond within 20 seconds.\r\n\r\n" + GetStartupStderr()).Trim();
         }
 
         private static void OnProcessExit(object sender, EventArgs e)
@@ -468,156 +461,11 @@ namespace AbsoluteCinemaDesktop
         }
     }
 
-    internal sealed class SplashForm : Form
-    {
-        private const int WaitTimeoutMs = 20000;
-        private readonly CancellationTokenSource cts = new CancellationTokenSource();
-        private readonly Font splashFont;
-        private readonly Icon ownedIcon;
-
-        public string ErrorMessage { get; private set; }
-
-        public SplashForm(Icon appIcon)
-        {
-            this.Text = "Absolute Cinema";
-            this.FormBorderStyle = FormBorderStyle.None;
-            this.StartPosition = FormStartPosition.CenterScreen;
-            this.Size = new Size(300, 128);
-            this.BackColor = Program.BgColor;
-            this.ForeColor = Color.FromArgb(242, 242, 247);
-            this.ShowInTaskbar = true;
-            this.DoubleBuffered = true;
-            if (appIcon != null)
-            {
-                try
-                {
-                    ownedIcon = (Icon)appIcon.Clone();
-                    this.Icon = ownedIcon;
-                }
-                catch
-                {
-                }
-            }
-
-            splashFont = new Font("Segoe UI", 18f, FontStyle.Regular);
-            Label title = new Label();
-            title.Text = "Absolute Cinema\u2026";
-            title.Dock = DockStyle.Fill;
-            title.TextAlign = ContentAlignment.MiddleCenter;
-            title.Font = splashFont;
-            title.ForeColor = Color.FromArgb(242, 242, 247);
-            title.BackColor = Program.BgColor;
-            this.Controls.Add(title);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            using (Pen borderPen = new Pen(Color.FromArgb(38, 38, 52), 1f))
-            {
-                e.Graphics.DrawRectangle(borderPen, 0, 0, this.ClientSize.Width - 1, this.ClientSize.Height - 1);
-            }
-        }
-
-        protected override void OnShown(EventArgs e)
-        {
-            base.OnShown(e);
-            WaitForServerAsync();
-        }
-
-        private async void WaitForServerAsync()
-        {
-            Stopwatch sw = Stopwatch.StartNew();
-            try
-            {
-                while (sw.ElapsedMilliseconds < WaitTimeoutMs && !cts.IsCancellationRequested)
-                {
-                    bool ok = await Task.Run(() => Program.PingServer(1000));
-                    if (cts.IsCancellationRequested) return;
-
-                    if (ok)
-                    {
-                        this.DialogResult = DialogResult.OK;
-                        this.Close();
-                        return;
-                    }
-
-                    int exitCode;
-                    if (Program.HasStartedServerExited(out exitCode))
-                    {
-                        string err = Program.GetStartupStderr();
-                        this.ErrorMessage = string.IsNullOrEmpty(err)
-                            ? string.Format(CultureInfo.InvariantCulture, "Absolute Cinema server exited unexpectedly (code {0}).", exitCode)
-                            : string.Format(CultureInfo.InvariantCulture, "Absolute Cinema server exited (code {0}):\r\n{1}", exitCode, err);
-                        this.DialogResult = DialogResult.Abort;
-                        this.Close();
-                        return;
-                    }
-
-                    try
-                    {
-                        await Task.Delay(200, cts.Token);
-                    }
-                    catch (TaskCanceledException)
-                    {
-                        return;
-                    }
-                }
-
-                if (!cts.IsCancellationRequested)
-                {
-                    string err = Program.GetStartupStderr();
-                    this.ErrorMessage = string.IsNullOrEmpty(err)
-                        ? "Absolute Cinema server did not respond within 20 seconds."
-                        : "Absolute Cinema server did not respond within 20 seconds.\r\n\r\n" + err;
-                    this.DialogResult = DialogResult.Abort;
-                    this.Close();
-                }
-            }
-            catch (Exception ex)
-            {
-                if (!cts.IsCancellationRequested && !this.IsDisposed)
-                {
-                    this.ErrorMessage = ex.Message;
-                    this.DialogResult = DialogResult.Abort;
-                    this.Close();
-                }
-            }
-        }
-
-        protected override void WndProc(ref Message m)
-        {
-            if (Program.ShowWindowMessage != 0 && (uint)m.Msg == Program.ShowWindowMessage)
-            {
-                this.Activate();
-                NativeMethods.SetForegroundWindow(this.Handle);
-                return;
-            }
-            base.WndProc(ref m);
-        }
-
-        protected override void OnFormClosing(FormClosingEventArgs e)
-        {
-            cts.Cancel();
-            base.OnFormClosing(e);
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                cts.Dispose();
-                if (splashFont != null) splashFont.Dispose();
-                if (ownedIcon != null) ownedIcon.Dispose();
-            }
-            base.Dispose(disposing);
-        }
-    }
-
     internal sealed class MainForm : Form
     {
         private readonly string windowIniPath;
         private readonly bool devMode;
+        private readonly Task<string> server;
 
         private WebView2 webView;
         private bool isFullscreen;
@@ -629,8 +477,9 @@ namespace AbsoluteCinemaDesktop
         private bool lastMaximized;
         private bool boundsLoaded;
 
-        public MainForm(Icon appIcon)
+        public MainForm(Icon appIcon, Task<string> server)
         {
+            this.server = server;
             this.windowIniPath = Path.Combine(Program.GetAppDataDir(), "window.ini");
             this.devMode = string.Equals(Environment.GetEnvironmentVariable("AC_DEV"), "1", StringComparison.Ordinal);
 
@@ -702,6 +551,14 @@ namespace AbsoluteCinemaDesktop
                 core.DownloadStarting += OnDownloadStarting;
                 core.NavigationCompleted += OnNavigationCompleted;
 
+                string serverError = await server;
+                if (this.IsDisposed || webView == null || webView.IsDisposed || webView.CoreWebView2 == null) return;
+                if (serverError != null)
+                {
+                    MessageBox.Show(this, serverError, "Absolute Cinema", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    this.Close();
+                    return;
+                }
                 core.Navigate(Program.AppUrl);
             }
             catch (WebView2RuntimeNotFoundException)

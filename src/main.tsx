@@ -11,6 +11,7 @@ import { getState, loadFromServer, useStore } from './store';
 import { peekImdbTmdbMap } from './api/tmdb';
 import { setTmdbLookup } from './lib/historyIndex';
 import { initAccountSystem } from './api/accountSync';
+import { fontsReady, onFirstScreen } from './lib/firstScreen';
 import { startTvNav } from './lib/tvnav';
 import { startTizen } from './lib/tizen';
 
@@ -60,13 +61,15 @@ const applyDocumentLang = (lang: string) => {
 
 applyDocumentLang(getState().settings.lang);
 
+const fonts = fontsReady();
 const bootReady = loadFromServer().finally(() => {
   applyDocumentLang(getState().settings.lang);
   initAccountSystem();
-});
+}).finally(() => fonts);
 
 function Root() {
   const [ready, setReady] = useState(false);
+  const [painted, setPainted] = useState(false);
   const [showIntro, setShowIntro] = useState(() => shouldPlayIntro(location.hash));
   const reduce = useStore((st) => st.settings.reduceMotion);
 
@@ -78,6 +81,14 @@ function Root() {
     return () => { alive = false; };
   }, []);
 
+  // the intro leaves when the banner has its title and picture; a screen without a banner ("Who's watching?") is ready at once
+  useEffect(() => {
+    if (!ready) return;
+    const off = onFirstScreen(() => setPainted(true));
+    const id = setTimeout(() => { if (!document.querySelector('.hero, .hero-phone')) setPainted(true); }, 300);
+    return () => { off(); clearTimeout(id); };
+  }, [ready]);
+
   return (
     <>
       {ready ? (
@@ -87,7 +98,7 @@ function Root() {
         </>
       ) : null}
       {showIntro ? (
-        <IntroSplash ready={ready} reduced={reduce} onDone={() => setShowIntro(false)} />
+        <IntroSplash ready={ready && painted} reduced={reduce} onDone={() => setShowIntro(false)} />
       ) : null}
     </>
   );

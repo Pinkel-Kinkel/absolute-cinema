@@ -100,30 +100,36 @@ export function stillFollowed(h: HistoryEntry, now = Date.now()): boolean {
   return !h.hiddenAt && h.item.type === 'series' && now - h.updatedAt < FOLLOW_DAYS * 864e5;
 }
 
+/** The awaited episode belongs to the season being watched, and is weeks away at most. */
+function waitsInSeason(h: HistoryEntry, n: Exclude<NextUp, { kind: 'done' }>, now: number): boolean {
+  if (![...finishedEpisodes(h)].some((k) => k.startsWith(`${n.season}:`))) return false;
+  return n.airDate ? Date.parse(n.airDate) - now <= BREAK_DAYS * 864e5 : now - h.updatedAt <= 21 * 864e5;
+}
+
 export interface ContinueEntry { entry: HistoryEntry; next?: Exclude<NextUp, { kind: 'done' }> }
 /**
- * Continue Watching: what was left in the middle, then the next episode of a series whose last one was finished.
- * A series waiting for its next episode stays at the end of the row and says when it comes out.
+ * Continue Watching, in the order things were watched, last one first: what was left in the middle, and the next episode
+ * of a series. A series in the middle of its season keeps its place while it waits for the next episode; one whose season
+ * was finished leaves until the new season is out.
  */
 export function continueList(entries: HistoryEntry[], next: ReadonlyMap<string, NextUp>, now = Date.now()): ContinueEntry[] {
-  const out: (ContinueEntry & { at: number; wait: boolean })[] = [];
+  const out: (ContinueEntry & { at: number })[] = [];
   for (const h of entries) {
     // (a series entry carries `finished` from the last episode played, so only a film ends here)
     if (h.hiddenAt || (h.finished && h.item.type === 'movie')) continue;
     const cur = h.videos?.[h.lastVideoId];
     if (!h.finished && !cur?.finished && h.position > 30 && (!h.duration || h.position / h.duration < 0.95)) {
-      out.push({ entry: h, at: h.updatedAt, wait: false });
+      out.push({ entry: h, at: h.updatedAt });
       continue;
     }
     const n = next.get(h.item.id);
-    if (!n || n.kind === 'done') continue;
+    if (!n || n.kind === 'done' || (n.kind === 'soon' && !waitsInSeason(h, n, now))) continue;
     const videoId = siblingVideoId(h.lastVideoId, n);
     if (!videoId) continue;
-    const aired = n.kind === 'episode' && n.airDate ? Date.parse(n.airDate + 'T12:00:00Z') : 0;
     out.push({
       entry: { ...h, lastVideoId: videoId, season: n.season, episode: n.episode, epTitle: undefined, epThumb: undefined, position: 0, duration: 0 },
-      next: n, at: Math.max(h.updatedAt, aired <= now ? aired : 0), wait: n.kind === 'soon',
+      next: n, at: h.updatedAt,
     });
   }
-  return out.sort((a, b) => Number(a.wait) - Number(b.wait) || b.at - a.at).map(({ entry, next: n }) => (n ? { entry, next: n } : { entry }));
+  return out.sort((a, b) => b.at - a.at).map(({ entry, next: n }) => (n ? { entry, next: n } : { entry }));
 }

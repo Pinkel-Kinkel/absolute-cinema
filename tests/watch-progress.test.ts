@@ -64,3 +64,18 @@ test('a film marked by hand while in cinemas counts as watched; a few minutes of
   assert.equal(markedByHand(played), false);
   assert.equal(watchedFakeCopy(played), true);
 });
+test('Continue Watching: the last thing watched comes first, a new episode of another series does not pass it', () => {
+  const H = 36e5;
+  const one = (id: string, updatedAt: number, extra: any = {}): any => ({ ...show([1, 2]), item: { id, type: 'series', name: id, year: '2026' }, updatedAt, lastVideoId: `${id}:1:2`, videos: { [`${id}:1:1`]: seen, [`${id}:1:2`]: seen }, ...extra });
+  const t = NOW.getTime();
+  const waiting = one('tt1', t - H), older = one('tt2', t - 50 * H), film = one('tt3', t - 9 * H, { item: { id: 'tt3', type: 'movie', name: 'F' }, lastVideoId: 'tt3', finished: false, position: 900, duration: 6000, videos: {} });
+  const next = new Map<string, any>([['tt1', { kind: 'soon', season: 1, episode: 3, airDate: '2027-01-05' }], ['tt2', { kind: 'episode', season: 1, episode: 3, airDate: '2026-12-30' }]]);
+  assert.deepEqual(continueList([older, film, waiting], next, t).map((c) => c.entry.item.id), ['tt1', 'tt3', 'tt2']);
+});
+test('a season watched to its end leaves the row until the next season is out', () => {
+  const t = NOW.getTime(), h = show([1, 2]);
+  const row = (n: any) => continueList([h], new Map([['tt100', n]]), t).length;
+  assert.equal(row({ kind: 'soon', season: 2, episode: 1, airDate: '2027-01-10' }), 0);
+  assert.equal(row({ kind: 'soon', season: 1, episode: 3, airDate: '2027-07-01' }), 0);
+  assert.equal(row({ kind: 'episode', season: 2, episode: 1, airDate: '2026-12-29' }), 1);
+});

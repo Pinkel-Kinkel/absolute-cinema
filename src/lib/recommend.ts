@@ -665,6 +665,18 @@ export function isRecommendationCatalog(catalog: { id: string; label: string }):
   return /pick|for ?you|recommend|because|similar|watchly|\brec\b|מומלץ|בשבילך/i.test(`${catalog.label} ${catalog.id}`);
 }
 
+/** Every sixth pick is a recent one: where the list has none there, the next of `recent` takes the place. */
+export function mixRecent(ranked: Item[], recent: Item[], since: string, every = 6): Item[] {
+  const out = [...ranked];
+  const isNew = (it: Item) => (it.released || (it.year ? `${it.year}-12-31` : '')) >= since;
+  const have = new Set(out.flatMap(itemKeys));
+  const fresh = recent.filter((it) => !itemKeys(it).some((k) => have.has(k)));
+  for (let at = every - 2; at < out.length && fresh.length; at += every) {
+    if (!out.slice(at - every + 2, at + 2).some(isNew)) out.splice(at, 0, fresh.shift()!);
+  }
+  return out;
+}
+
 /** An add-on's general "Top Picks for You" (not "Because you watched..."): the app's own picks take its place. */
 export function isTopPicksCatalog(catalog: { id: string; label: string }): boolean {
   return /top.?picks|for.?you|בשבילך/i.test(`${catalog.label} ${catalog.id}`) && !/because|similar|like/i.test(catalog.label);

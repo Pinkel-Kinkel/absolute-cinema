@@ -9,7 +9,7 @@ import './intro.css';
 export const INTRO_SEEN_KEY = 'ac-intro-seen';
 export const INTRO_EXIT_START_MS = 1650; // draw 0-0.8s, ignite 0.75s, wordmark 1.0s, hold
 export const INTRO_FADE_MS = 520; // fly-through into the app
-export const INTRO_MAX_MS = 2500; // hard ceiling across all devices
+export const INTRO_MAX_MS = 5000; // hard ceiling across all devices: a slow network must not keep the app away
 export const INTRO_REDUCED_EXIT_MS = 1500; // long enough to see the mark on a TV
 export const INTRO_SKIP_FADE_MS = 160;
 

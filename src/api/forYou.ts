@@ -19,6 +19,8 @@ import { idleSave } from '../lib/idleSave.ts';
 import {
   buildProfile,
   mergeSeedCandidates,
+  matchPercent,
+  mixRecent,
   prefersType,
   recommend,
   selectSeeds,
@@ -50,6 +52,7 @@ const TMDB_API = 'https://api.themoviedb.org/3';
 // More of the viewer's own titles asked means more picks that several of them agree on (18 titles: 7 of the first 24
 // picks, 36 titles: 14), so one odd neighbour of one title no longer makes the row.
 const SEEDS_PER_PAGE = typeof document !== 'undefined' && document.documentElement.classList.contains('tv') ? 24 : 36;
+const RECENT_DAYS = 400;
 const EVIDENCE_KEY = 'ac-taste-v1';
 let evidence = new Map<string, number>();
 try { evidence = new Map(JSON.parse(localStorage.getItem(EVIDENCE_KEY) || '[]')); setTasteEvidence(evidence); } catch { /* first run */ }
@@ -98,8 +101,11 @@ function tmdbDiscoverTop(opts: {
   genre: string;
   year: string;
   page: number;
+  /** what many people watch, instead of the best rated */
+  popular?: boolean;
+  since?: string;
 }): Promise<{ items: Item[]; hasMore: boolean }> {
-  const { key, lang, kind, anime, genre, year, page } = opts;
+  const { key, lang, kind, anime, genre, year, page, popular, since } = opts;
   const t = kind === 'movie' ? 'movie' : 'tv';
   const bearer = key.startsWith('eyJ');
   const gId = genre ? genreToTmdb(kind, genre) : undefined;
@@ -113,8 +119,9 @@ function tmdbDiscoverTop(opts: {
     language: lang === 'he' ? 'he-IL' : 'en-US',
     page,
     include_adult: 'false',
-    sort_by: 'vote_average.desc',
-    'vote_count.gte': minVotes,
+    sort_by: popular ? 'popularity.desc' : 'vote_average.desc',
+    'vote_count.gte': popular ? (kind === 'movie' ? 300 : 100) : minVotes,
+    [kind === 'movie' ? 'primary_release_date.gte' : 'first_air_date.gte']: since,
     with_genres: withGenres,
     with_original_language: anime ? 'ja' : undefined,
     without_genres: genre === 'Documentary' ? undefined : '99,10755',
@@ -200,6 +207,16 @@ export async function fetchForYouRecommendations(opts: ForYouOptions): Promise<F
       }
     }
 
+    // one year asked for: its well-known titles too, the viewer's own titles lead to only a few of them
+    if (year) {
+      const kinds: Kind[] = type === 'all' ? ['movie', 'series'] : [type === 'movie' ? 'movie' : 'series'];
+      for (const kind of kinds) for (const p of [1, 2]) secTasks.push(tmdbDiscoverTop({ key: tmdbKey, lang, kind, anime: type === 'anime', genre, year, page: cursor * 2 + p, popular: true }));
+    }
+    // something from this year among the picks
+    const since = new Date(Date.now() - RECENT_DAYS * 864e5).toISOString().slice(0, 10);
+    const recentTask = year || cursor ? Promise.resolve([] as Item[]) : Promise.all((type === 'all' ? ['movie', 'series'] as Kind[] : [type === 'movie' ? 'movie' : 'series'] as Kind[])
+      .flatMap((kind) => [1, 2].map((p) => tmdbDiscoverTop({ key: tmdbKey, lang, kind, anime: type === 'anime', genre, year: '', page: p, popular: true, since })))).then((r) => r.flatMap((x) => x.items).filter(itemMatches));
+
     const [seedListsRaw, secSettled] = await Promise.all([seedTask, Promise.all(secTasks)]);
     const seedLists = seedListsRaw.filter((x): x is SeedCandidateList => Boolean(x));
     const secondary = secSettled.flatMap((r) => r.items);
@@ -217,12 +234,12 @@ export async function fetchForYouRecommendations(opts: ForYouOptions): Promise<F
     const votes = ttIds.length ? await imdbVotes(ttIds).catch(() => new Map<string, number>()) : new Map<string, number>();
     const pool = ttIds.length ? withRecommendationVotes(rawPool, votes) : rawPool;
 
-    const ranked = recommend(profile, pool, limit, {
-      co,
-      tasteFirst: true,
-      noHoliday: !likesHolidayTitles(state),
-      isDigitalOut: (it) => Boolean(it.tmdbId && peekDigitalOut(it.tmdbId)),
-    });
+    const rules = { co, noHoliday: !likesHolidayTitles(state), isDigitalOut: (it: Item) => Boolean(it.tmdbId && peekDigitalOut(it.tmdbId)) };
+    let ranked = recommend(profile, pool, limit, { ...rules, tasteFirst: !year });
+    // within one year the choice is small: what fits the viewer comes before what is merely well known
+    if (year) { const fits = (it: Item) => (matchPercent(profile, it) ?? 0) >= 65; ranked = [...ranked.filter(fits), ...ranked.filter((it) => !fits(it))]; }
+    // (of the newest, only what fits the viewer's taste)
+    if (!year && !cursor) ranked = mixRecent(ranked, recommend(profile, await recentTask, 24, rules).filter((it) => (matchPercent(profile, it) ?? 0) >= 75), since).slice(0, limit);
     addToSearchIndex(ranked);
 
     const moreSeeds = seeds.length >= SEEDS_PER_PAGE;

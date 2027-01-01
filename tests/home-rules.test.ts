@@ -15,7 +15,7 @@ test('banner picture: the size the screen needs, and the whole picture', () => {
   assert.equal(artWidth(1916, 2), 'original');
   assert.equal(artAt('https://wsrv.nl/?url=image.tmdb.org/t/p/w1280/a.jpg&output=webp', 1900), 'https://wsrv.nl/?url=image.tmdb.org/t/p/w1920/a.jpg&output=webp');
   assert.equal(artAt('https://images.metahub.space/background/medium/tt1/img', 1900), 'https://images.metahub.space/background/medium/tt1/img');
-  assert.ok(Math.abs(wholeArtWidth(1916, 835) - 1306) < 2);
+  assert.ok(Math.abs(wholeArtWidth(1916, 835) - 1188) < 2);
   assert.equal(wholeArtWidth(820, 1180), 820);
 });
 

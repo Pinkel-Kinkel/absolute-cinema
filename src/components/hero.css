@@ -246,11 +246,19 @@
    a tablet held upright shows it edge to edge at the top, and the text runs over its lower end. Phones have their poster card. */
 :root:not(.tv) .hero .hero-bg { overflow: hidden; }
 :root:not(.tv) .hero .hero-bg .hero-fill { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(44px) brightness(0.5) saturate(1.15); transform: scale(1.2); }
-:root:not(.tv) .hero .hero-bg .hero-art { position: absolute; top: 0; inset-inline-end: 0; width: min(100%, 156.45vh); height: auto; aspect-ratio: 16 / 9; object-fit: cover; object-position: center; }
+:root:not(.tv) .hero .hero-bg .hero-art { position: absolute; top: 0; inset-inline-end: 0; width: min(100%, 142.2vh); height: auto; aspect-ratio: 16 / 9; object-fit: cover; object-position: center; }
 @media (min-width: 761px) { :root:not(.tv) .page div.hero, :root:not(.tv) div.hero { height: max(min(56.25vw, 88vh), 600px); max-height: none; min-height: 0; } }
-@media (min-width: 761px) and (min-aspect-ratio: 157 / 100) {
-  :root:not(.tv) .hero .hero-bg .hero-art { -webkit-mask-image: linear-gradient(to right, transparent, #000 26%); mask-image: linear-gradient(to right, transparent, #000 26%); }
-  :root[dir='rtl']:not(.tv) .hero .hero-bg .hero-art { -webkit-mask-image: linear-gradient(to left, transparent, #000 26%); mask-image: linear-gradient(to left, transparent, #000 26%); }
+/* melts into the colours behind it at the text's side and at its lower edge */
+@media (min-width: 761px) and (min-aspect-ratio: 143 / 100) {
+  :root:not(.tv) .hero .hero-bg .hero-art, :root:not(.tv) .detail-backdrop .detail-art { --side: to right; -webkit-mask-image: linear-gradient(var(--side), transparent 0.5%, #000 24%), linear-gradient(to top, transparent, #000 14%); mask-image: linear-gradient(var(--side), transparent 0.5%, #000 24%), linear-gradient(to top, transparent, #000 14%); -webkit-mask-composite: source-in; mask-composite: intersect; clip-path: inset(0 0 2px 2px); } /* (the clip: the browser draws a hair line on a masked picture's edge) */
+  :root[dir='rtl']:not(.tv) .hero .hero-bg .hero-art, :root[dir='rtl']:not(.tv) .detail-backdrop .detail-art { --side: to left; clip-path: inset(0 2px 2px 0); }
+}
+/* the title page: the same whole picture, a little smaller than the window */
+.detail-backdrop .detail-fill { display: none; }
+@media (min-width: 761px) and (min-aspect-ratio: 143 / 100) {
+  :root:not(.tv) .detail-backdrop { overflow: hidden; }
+  :root:not(.tv) .detail-backdrop .detail-fill { display: block; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(44px) brightness(0.45) saturate(1.15); transform: scale(1.2); }
+  :root:not(.tv) .detail-backdrop img.detail-art { position: absolute; top: 0; inset-inline-end: 0; width: min(100%, 156vh); height: auto; aspect-ratio: 16 / 9; }
 }
 @media (min-width: 761px) and (max-width: 1066px) {
   :root:not(.tv) .hero .hero-bg .hero-art { -webkit-mask-image: linear-gradient(to bottom, #000 78%, transparent); mask-image: linear-gradient(to bottom, #000 78%, transparent); }

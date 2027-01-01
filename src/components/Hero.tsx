@@ -25,6 +25,8 @@ import { peekDigitalOut, proxyTmdbImg } from '../api/tmdb';
 import { sameTitle } from '../lib/historyIndex';
 import { readQualityGate } from '../lib/qualityGate';
 import { artAt, wholeArtWidth } from '../lib/heroArt';
+import { idleSave } from '../lib/idleSave';
+import { markFirstScreen, picturesReady } from '../lib/firstScreen';
 import './hero.css';
 
 const SLIDE_MS = 9000;
@@ -47,8 +49,17 @@ interface HeroMeta {
   background?: string;
 }
 
-// kept while the app is open: coming back to Home shows the logo at once
+// kept on the device: opening the app or coming back to Home shows the logo at once; what an earlier visit left is asked for again
+const HERO_KEY = 'ac-hero-v1';
 const heroMeta = new Map<string, HeroMeta>();
+try { for (const [k, v] of JSON.parse(localStorage.getItem(HERO_KEY) || '[]')) heroMeta.set(k, v); } catch { /* first run */ }
+const askedNow = new Set<string>();
+function keepHeroMeta(k: string, m: HeroMeta) {
+  heroMeta.delete(k);
+  heroMeta.set(k, m);
+  askedNow.add(k);
+  idleSave(HERO_KEY, () => JSON.stringify([...heroMeta].slice(-16)));
+}
 const TITLE_WAIT_MS = 3500;
 
 const heDesc = new Map<string, string | null>();
@@ -242,7 +253,7 @@ export function Hero({
     const targets = [cur, list.length > 1 ? list[(idx + 1) % list.length] : undefined].filter(Boolean) as Item[];
     for (const slide of targets) {
       const k = `${lang}|${tmdbKey ? 1 : 0}|${slide.type}|${slide.id}`;
-      if (metaMap[k] !== undefined || inflightRef.current.has(k)) continue;
+      if (askedNow.has(k) || inflightRef.current.has(k)) continue;
       inflightRef.current.add(k);
       getMeta(slide.type, slide.id).then((m) => {
         inflightRef.current.delete(k);
@@ -261,7 +272,9 @@ export function Hero({
         // put together while TMDB did not answer (no logo): ask again first, and settle for it after a few tries
         const n = (triesRef.current[k] = (triesRef.current[k] || 0) + (isPartialMeta(m) ? 1 : 0));
         if (isPartialMeta(m) && n < 4) { setTimeout(() => { if (mounted.current) setMetaTry((x) => x + 1); }, 2000 * n); return; }
-        heroMeta.set(k, got);
+        keepHeroMeta(k, got);
+        // the next slide's title is there before its turn
+        if (!isTv) void picturesReady([logoOf(slide, got)]);
         if (mounted.current) setMetaMap((prev) => ({ ...prev, [k]: got }));
       }).catch(() => {
         inflightRef.current.delete(k);
@@ -284,6 +297,14 @@ export function Hero({
     return () => clearTimeout(id);
   }, [curMetaKey, curMeta]);
   const titleHeld = !!cur && !curMeta && waited !== curMetaKey;
+  const logoOf = (slide: Item, m?: HeroMeta) => selectDisplayLogo({ lang, hasTmdbKey: !!tmdbKey, metaLogo: m?.logo, itemLogo: slide.logo, failed: failedLogos });
+  // the opening gives way to the app when the first banner can be drawn whole: its title and its picture
+  const firstDone = useRef(false);
+  useEffect(() => {
+    if (firstDone.current || !cur || titleHeld) return;
+    firstDone.current = true;
+    void picturesReady([logoOf(cur, curMeta), isPhone ? sizedArt(curMeta?.poster || cur.poster || cur.background, true) : sizedArt(cur.background || curMeta?.background)]).then(markFirstScreen);
+  }, [cur, titleHeld]); // eslint-disable-line react-hooks/exhaustive-deps
   // short on the button ('In cinemas now'), the whole sentence as its tooltip
   const lockedText = lockedFull && /cinemas|בקולנוע/.test(lockedFull) ? lockedFull.split(' · ')[0] : lockedFull;
   const heroItem = useMemo<Item>(() => {
@@ -332,13 +353,7 @@ export function Hero({
   const it = cur || list[idx];
   const match = matchPercent(profile, it);
   // In Hebrew mode only a verified TMDB Hebrew logo is allowed; otherwise render the Hebrew title as styled text
-  const logoUrl = selectDisplayLogo({
-    lang,
-    hasTmdbKey: !!tmdbKey,
-    metaLogo: curMeta?.logo,
-    itemLogo: it.logo,
-    failed: failedLogos,
-  });
+  const logoUrl = logoOf(it, curMeta);
 
   if (isPhone) {
     const bgProxy = sizedArt(it.background, true);

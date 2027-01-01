@@ -135,7 +135,7 @@ export function FilterPanel({ year, years, yearRequired = false, onYearChange, o
         onClick={() => onOpenChange(!open)}
       >
         <IconSliders />
-        <span className="discover-filter-label">{year || t('discoverFilters')}</span>
+        <span className="discover-filter-label">{year || t('discoverYear')}</span>
         {hasActiveFilter ? <span className="discover-dot" aria-hidden="true" /> : null}
       </button>
 
