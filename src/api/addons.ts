@@ -199,11 +199,12 @@ export async function getStreams(
           // without Real-Debrid the PC plays these with its own torrent engine
           list.map((s) => withEngine({ infoHash: s.infoHash, fileIdx: s.fileIdx }, s, ep, rdKey, true)))
       : Promise.resolve([] as StreamInfo[])
-    ).catch(() => [] as StreamInfo[]).then((list) => { extraStreams = list; one(list.length > 0); });
+    ).catch(() => { failed++; return [] as StreamInfo[]; }).then((list) => { extraStreams = list; one(list.length > 0); });
   });
   const free = freeFilmStreams(videoId);
   const streams = mergeStreams([...free, ...lists.flat()], extraStreams);
-  const hasOwnSearch = extraEnabled && (extraStreams.length > 0 || !!rdKey);
+  // the app's own search counts as a source even when it found nothing: 'add an add-on' is only for who turned it off
+  const hasOwnSearch = extraEnabled;
   return { streams, streamAddons: targets.length + (free.length ? 1 : 0) + (hasOwnSearch ? 1 : 0), failed };
 }
 

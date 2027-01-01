@@ -56,6 +56,7 @@ import { SourcesSheet, takePick } from '../components/Sources';
 import { PartyPanel, Reactions, IconPeople } from '../components/Party';
 import { EngineStats } from '../components/EngineStats';
 import { askDebridClip } from '../lib/debridClip';
+import { addStall, stallsTooOften, steadierCopy, type Stall } from '../lib/stalls';
 import { LoadingScreen } from '../components/LoadingScreen';
 import { enterImmersive, exitImmersive } from '../lib/immersive';
 import { bestSpeechShift, canHear, isAudioTapped, lastSpeechDebug, listenForSpeech, relayUrl, releaseAudioTap, setHeard } from '../lib/audioSync';
@@ -1081,6 +1082,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [syncNote, setSyncNote] = useState<null | { offset: number; ratio: number }>(null);
   const [subErr, setSubErr] = useState<string | null>(null);
   const [torrentOnly, setTorrentOnly] = useState(0);
+  const [sourcesFailed, setSourcesFailed] = useState(false);
+  const [searchNonce, setSearchNonce] = useState(0);
   const [current, commitCurrent] = useState<StreamInfo | null>(null);
   const [qualityGate, setQualityGate] = useState<{ stream: StreamInfo; reason: QualityGateReason } | null>(null);
   const approvedQualityCopy = useRef<string | null>(null);
@@ -2044,7 +2047,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       gateSiblings.current = r.streams;
       const gate = qualityGateDecision(ranked, meta.name, r.streams, type === 'movie' ? meta.releaseDate : undefined, type === 'movie' ? meta.digitalDate : undefined);
       gateOk.current = gate.ok;
-      cacheQualityGate(type, videoId, gate);
+      setSourcesFailed(r.failed > 0 && !r.streams.length);
+      // sources that did not answer prove nothing: a block worked out without them is not remembered
+      if (!(gate.blocked && r.failed)) cacheQualityGate(type, videoId, gate);
       // real copies exist: the others are never tried, whatever fails
       if (!gate.blocked) failedUrlsRef.current = ranked.filter((s) => s.url && !gate.ok(s)).map((s) => s.url!);
       streamsVideoRef.current = videoId;
@@ -2222,7 +2227,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     startAt.current = resumeSec;
     if (!startOverShownRef.current) autoResumedRef.current = resumeSec;
     return () => { live = false; pickCtrl.abort(); };
-  }, [meta, videoId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [meta, videoId, searchNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Drive the visit loading budget: starts once streams arrived and a first copy is set; pauses while hidden/sheets/debrid.
   useEffect(() => {
@@ -3059,6 +3064,35 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     }, limit);
     return () => clearTimeout(timer);
   }, [direct, current?.url, waiting, playing, fatal, sourcesOpen, retryNonce, remuxGen, probing, nativeMode, nativeRescue, budgetPaused, onSourceError, stopLoadBudget]);
+
+  // A copy that stops again and again (each time for less than the watchdog's limit) is swapped for an easier one.
+  const stallsRef = useRef<Stall[]>([]);
+  const seekedAtRef = useRef(0);
+  const steadyRef = useRef(0);
+  useEffect(() => { stallsRef.current = []; }, [current?.url]);
+  useEffect(() => { steadyRef.current = 0; }, [videoId]);
+  useEffect(() => {
+    if (direct || !waiting || !firstFrame || holding || fatal || sourcesOpen || nativeMode === 'on' || !current?.url || !streams) return;
+    const from = Date.now();
+    // jumping to another place always waits a little: not the copy's fault
+    if (from - seekedAtRef.current < 2000) return;
+    const before = stallsRef.current;
+    const check = () => {
+      if (!startedAt.current || video.current?.paused || document.hidden || steadyRef.current >= 3 || manualUrlRef.current === current.url) return;
+      if (!stallsTooOften(addStall(before, { from, to: Date.now() }))) return;
+      const next = steadierCopy(current, streams, failedUrlsRef.current, badStreams(id),
+        (s) => !!approvedQualityCopy.current || !gateOk.current || gateOk.current(s));
+      if (!next) return;
+      steadyRef.current += 1;
+      failedUrlsRef.current = [...failedUrlsRef.current, current.url!];
+      const at = getRealTime();
+      if (at > 1) startAt.current = at;
+      showSwitchingToast(t('steadierCopy'));
+      setCurrent(next);
+    };
+    const iv = setInterval(check, 1000);
+    return () => { clearInterval(iv); stallsRef.current = addStall(before, { from, to: Date.now() }); };
+  }, [direct, waiting, firstFrame, holding, fatal, sourcesOpen, nativeMode, current?.url, streams]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // native audio tracks (Safari, Electron with AudioVideoTracks, or Chromium with flag)
   const refreshNativeAudio = () => {
@@ -4981,7 +5015,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         onDoubleClick={() => { if (Date.now() - lastTouchAt.current > 1000) toggleFs(); }}
         onPlay={() => { setPlaying(true); shareState(); }}
         onPause={() => { dropWindowRef.current = null; silentWindowRef.current = null; setPlaying(false); save(); shareState(); }}
-        onSeeked={() => { dropWindowRef.current = null; silentWindowRef.current = null; shareState(); }}
+        onSeeking={() => { seekedAtRef.current = Date.now(); }}
+        onSeeked={() => { seekedAtRef.current = Date.now(); dropWindowRef.current = null; silentWindowRef.current = null; shareState(); }}
         onWaiting={() => { dropWindowRef.current = null; silentWindowRef.current = null; setWaiting(true); }}
         onPlaying={(e) => {
           if (placeholderHitRef.current) { e.currentTarget.pause(); return; }
@@ -5154,10 +5189,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         <div className="pl-status">
           <div className="box">
             {noAddons ? <IconPuzzle width={48} height={48} /> : <IconAlert width={48} height={48} />}
-            <h3>{noAddons ? t('noAddons') : torrentOnly ? `${t('foundTorrents1')} ${torrentOnly} ${t('foundTorrents2')}` : t('noStreams')}</h3>
-            <p>{noAddons ? t('addAddonHint') : torrentOnly ? t('torrentsHint') : ''}</p>
+            <h3>{noAddons ? t('noAddons') : torrentOnly ? t('needRd') : sourcesFailed ? t('sourcesDown') : t('noStreams')}</h3>
+            <p>{noAddons ? t('addAddonHint') : torrentOnly ? t('needRdHint') : sourcesFailed ? t('sourcesDownHint') : ''}</p>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
-              {noAddons ? <button className="btn btn-primary" onClick={() => navigate('/settings', true)}>{t('goSettings')}</button> : null}
+              {noAddons || torrentOnly ? <button className="btn btn-primary" onClick={() => navigate('/settings/sources', true)}>{t('goSettings')}</button> : null}
+              {!noAddons && !torrentOnly && sourcesFailed ? <button className="btn btn-primary" onClick={() => setSearchNonce((n) => n + 1)}>{t('retry')}</button> : null}
               <button className="btn btn-glass" onClick={leave}>{t('back')}</button>
             </div>
           </div>

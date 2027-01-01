@@ -51,7 +51,8 @@ export function NoSources({ res }: { res: StreamResult }) {
   return (
     <div className="empty">
       <IconAlert />
-      <h4>{t('noStreams')}</h4>
+      <h4>{t(res.failed && !res.streams.length ? 'sourcesDown' : 'noStreams')}</h4>
+      {res.failed && !res.streams.length ? <p>{t('sourcesDownHint')}</p> : null}
     </div>
   );
 }

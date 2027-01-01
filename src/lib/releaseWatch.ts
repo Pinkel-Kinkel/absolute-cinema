@@ -1374,6 +1374,8 @@ export async function fetchBrowserStreams(
 ): Promise<StreamInfo[]> {
   const { getStreams } = await import('../api/addons');
   const res = await getStreams(type, videoId, ctx);
+  // a source that did not answer says nothing about the film
+  if (res.failed && !res.streams.length) throw new Error('sources did not answer');
   return res.streams || [];
 }
 

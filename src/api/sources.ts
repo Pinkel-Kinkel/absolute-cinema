@@ -66,13 +66,15 @@ export async function fetchTorrentioStreams(
 ): Promise<StreamInfo[]> {
   const url = torrentioStreamUrl(type, videoId, ctx.imdbId);
   if (!url) return [];
-  try {
-    // Never pass auth headers or any RD token to Torrentio.
-    const j = await withTimeout(getJson<{ streams?: any[] }>(url, { ttl: 1800 }), 8000);
-    return parseTorrentioStreams(j?.streams || [], ctx);
-  } catch {
-    return [];
-  }
+  // Never pass auth headers or any RD token to Torrentio.
+  const ask = (ms: number) => withTimeout(getJson<{ streams?: any[] }>(url, { ttl: 1800 }), ms);
+  // It refuses now and then under load. A new user has no other source, so a refusal is asked once more, and then
+  // told as a failure: an empty list read as "no add-on installed" and, for a new film, as "only in cinemas".
+  const j = await ask(8000).catch(async () => {
+    await new Promise((r) => setTimeout(r, 1200));
+    return ask(6000);
+  });
+  return parseTorrentioStreams(j?.streams || [], ctx);
 }
 
 /** Samsung TV app: plain fetch. Redirects are refused, so the key never follows one to another site. */
