@@ -1,5 +1,5 @@
 import { DownloadButton } from './Downloads';
-import { readQualityGate, tooEarlyForDigital } from '../lib/qualityGate';
+import { readQualityGate } from '../lib/qualityGate';
 import '../components/qualityGate.css';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -26,6 +26,7 @@ import {
   type FItem,
 } from '../api/franchise';
 import { getSeasons, seasonText, type Seasons } from '../api/seasons';
+import { isOwnSeasonName, peekSeasons, seasonOwnName } from '../api/seasons';
 import { getSeasonTrailers, useSeasonArt, useSeasonTrailers } from '../api/seasonArt';
 import { Img, RatingBadges, Spinner, toast } from '../components/ui';
 import { useNameInLang, useProfile } from '../components/Cards';
@@ -44,7 +45,10 @@ import { rankTrailerVideos, resolveDetailTrailerKeys, trailerKeys } from '../lib
 import { backgroundTrailerUrl, useBackgroundTrailer } from '../lib/ytPlayer';
 import { buildWatchOrder } from '../lib/watchOrder';
 import { pickSeasonTarget } from '../lib/playTarget';
-import { airDateText, airedEpisodes, caughtUp, nextToAir } from '../lib/aired';
+import { airDateText, airedEpisodes, caughtUp, midSeason, nextToAir } from '../lib/aired';
+import { peekAir } from '../lib/airStore';
+import { nextUp, stillAiring } from '../lib/nextUp';
+import { isStorySeries, storyName, storyOf, storyShow } from '../lib/stories';
 
 export type PhoneDetailTab = 'episodes' | 'order' | 'similar' | 'collection' | 'trailers';
 
@@ -152,7 +156,7 @@ function lookupSpinoffItem(name: string, excludeIds: (string | undefined)[], lan
   return spinoffSearchCache.get(k)!;
 }
 
-export function Detail({ type, id, autoplay }: { type: Kind; id: string; autoplay: boolean }) {
+export function Detail({ type, id, autoplay, season: startSeason }: { type: Kind; id: string; autoplay: boolean; season?: number }) {
   const t = useT();
   const lang = useLang();
   const isPhone = usePhoneLayout();
@@ -251,6 +255,10 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     return () => { live = false; window.removeEventListener('ac-imdb-ready', onReady); };
   }, [meta, spin, ratings.imdb, spinRatings.imdb]);
 
+  // a story opened by its TMDB id (an old link, a saved title): its season in the series that holds it
+  const moved = type === 'series' ? storyOf({ id, type }) : undefined;
+  useEffect(() => { if (moved) navigate(titleHref(type, id) + (autoplay ? '&play=1' : ''), true); }, [moved, type, id, autoplay]);
+
   const history = useStore((s) => historyFor(s.history, { id, type, imdbId: meta?.imdbId, tmdbId: meta?.tmdbId }));
   const spinHistory = useStore((s) => (spin ? historyFor(s.history, spin) : undefined));
   const inList = useStore((s) => s.myList.some((x) => sameTitle(x, meta || { id, type })));
@@ -298,19 +306,32 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
 
   const defaultSeason = useMemo(() => {
     if (type !== 'series' || !visibleSeasons.length) return undefined;
+    if (startSeason && visibleSeasons.includes(startSeason)) return startSeason;
     if (history?.season !== undefined && visibleSeasons.includes(history.season)) {
       // finished that whole season: open on the next one
       const eps = (meta?.episodes || []).filter((e) => e.season === history.season);
       const done = eps.length > 0 && eps.every((e) => history.videos?.[e.id]?.finished);
-      const next = done ? visibleSeasons.find((s) => s > history.season!) : undefined;
+      const next = done && !isStorySeries(meta) ? visibleSeasons.find((s) => s > history.season!) : undefined;
       return next ?? history.season;
     }
     return visibleSeasons.find((s) => s > 0) ?? visibleSeasons[0];
-  }, [type, visibleSeasons, history?.season, history?.videos, meta?.episodes]);
+  }, [type, visibleSeasons, history?.season, history?.videos, meta, startSeason]);
 
   const activeSeason = !spin && type === 'series'
     ? (curSeason !== null && visibleSeasons.includes(curSeason) ? curSeason : defaultSeason)
     : undefined;
+
+  // each season a story of its own: this page is about the chosen one only
+  const stories = !spin && isStorySeries(meta) && activeSeason !== undefined && activeSeason > 0;
+  const storyTmdb = stories ? storyShow(meta?.imdbId || id, activeSeason) : undefined;
+  const [storyMeta, setStoryMeta] = useState<Meta | null>(null);
+  useEffect(() => {
+    setStoryMeta(null);
+    if (!storyTmdb || !tmdbKey) return;
+    let live = true;
+    getMeta('series', `tmdb:series:${storyTmdb}`).then((m) => { if (live) setStoryMeta(m); }).catch(() => {});
+    return () => { live = false; };
+  }, [storyTmdb, tmdbKey, lang]);
 
   // what "Play" means right now (matches the selected season or spin-off)
   const target = useMemo(() => {
@@ -331,32 +352,46 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
       if (seasonEps.length) {
         const r = pickSeasonTarget(seasonEps, history, id, lang, t);
         // this season is all watched: continue with what is left in the series (or watch it again)
-        if (r?.label !== t('watchAgain')) return r;
+        // a story of its own has no season number to speak of
+        if (r && storyTmdb) return { ...r, sub: r.sub.replace(/^.*? · /, '') };
+        if (stories || r?.label !== t('watchAgain')) return r;
       }
     }
     const allEps = (meta.episodes || []).filter((e) => e.season > 0);
     return pickSeasonTarget(allEps, history, id, lang, t);
-  }, [meta, spin, activeSeason, specialsSplit.realSpecials, history, spinHistory, type, id, lang, t]);
+  }, [meta, spin, activeSeason, specialsSplit.realSpecials, history, spinHistory, type, id, lang, t, stories, storyTmdb]);
 
   // the whole series watched: its poster gets the same check mark as a watched film
   const seriesAllDone = useMemo(() => {
-    // Watched = every episode that is out. A series that goes on keeps its place in Continue Watching with the date of
-    // the next episode, and the mark goes away by itself when that episode is out.
+    // Every episode that is out was watched. Whether that makes the series 'watched': see onAir below.
     if (type !== 'series' || !meta || !history) return undefined;
     const listed = (meta.seasons || []).filter((n) => n > 0).every((n) => meta.episodes?.some((e) => e.season === n));
     return listed ? caughtUp(meta.episodes, history) : undefined;
   }, [type, meta, history]);
+  // in the middle of a season (a new episode every week) nothing is finished yet, even with all of it so far watched;
+  // between seasons, or in a break of months, what is out is the whole of it
+  const onAir = useMemo(() => {
+    if (type !== 'series' || !meta || !history) return false;
+    const air = peekAir(history.item.id);
+    return !!midSeason(meta.episodes || []) || stillAiring(nextUp(history, air) || undefined, air);
+  }, [type, meta, history]);
   useEffect(() => {
-    if (meta && seriesAllDone !== undefined) setSeriesAllWatched(meta, seriesAllDone);
-  }, [meta, seriesAllDone]);
+    if (meta && seriesAllDone !== undefined) setSeriesAllWatched(meta, seriesAllDone && !onAir);
+  }, [meta, seriesAllDone, onAir]);
 
   useEffect(() => {
     // a film that is not out or only in cinemas has no real copy: stay on the title page
-    if (type === 'movie' && meta && lockedPlayText(meta.releaseDate || meta.released, lang, new Date(), meta.digitalDate)) return;
+    if (type === 'movie' && meta && lockedPlayText(meta.releaseDate || meta.released, lang, new Date(), meta.digitalDate, readQualityGate('movie', meta.imdbId || id))) return;
     if (autoplay && target) navigate(watchHref(type, target.showId, target.videoId), true);
   }, [autoplay, target, type, meta, lang]);
 
-  const seasonArt = useSeasonArt(spin || meta, activeSeason);
+  // the story's own name, logo and pictures over the whole series' ids
+  const shown = useMemo(() => (meta && storyMeta ? {
+    ...meta, name: storyMeta.name, originalName: storyMeta.originalName, logo: storyMeta.logo, poster: storyMeta.poster || meta.poster,
+    background: storyMeta.background || meta.background, description: storyMeta.description || meta.description, year: storyMeta.year || meta.year,
+    cast: storyMeta.cast, castFull: storyMeta.castFull, director: storyMeta.director, runtime: storyMeta.runtime || meta.runtime,
+  } : meta), [meta, storyMeta]);
+  const seasonArt = useSeasonArt(spin || shown, activeSeason);
   const seasonTrailers = useSeasonTrailers(meta, activeSeason);
   useEffect(() => { setTrailer(null); }, [id, spin?.id, activeSeason]);
 
@@ -476,20 +511,20 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   if (!meta) return <DetailSkeleton isPhone={isPhone} />;
   const upcoming = type === 'movie' ? releaseLabel(meta.releaseDate, lang) : null;
   // opened in cinemas under three weeks ago: any copy is fake, so the play button is locked too
-  const inCinema = type === 'movie' && !upcoming ? inCinemaLabel(meta.releaseDate || meta.released, lang, new Date(), meta.digitalDate) : null;
+  const movieGate = probedGate && probedGate.videoId === movieVideoId ? probedGate : readQualityGate('movie', movieVideoId || meta.imdbId || id);
+  const inCinema = type === 'movie' && !upcoming ? inCinemaLabel(meta.releaseDate || meta.released, lang, new Date(), meta.digitalDate, movieGate) : null;
   const locked = !!(upcoming || inCinema);
   // three weeks and more, still nothing real found: the same words as on its poster; the button still opens the list of copies
-  const cinemaOnly = type === 'movie' && !locked && onlyInCinemas(meta.releaseDate || meta.released, meta.digitalDate,
-    probedGate && probedGate.videoId === movieVideoId ? probedGate : readQualityGate('movie', movieVideoId || meta.imdbId || id));
+  const cinemaOnly = type === 'movie' && !locked && onlyInCinemas(meta.releaseDate || meta.released, meta.digitalDate, movieGate);
   const waitText = cinemaOnly ? `${cinemaNow(lang)} · ${noDigitalYet(lang)}` : t('qualityGateLooking');
 
-  const cur = spin || meta;
+  const cur = spin || shown || meta;
   const sInfo = !spin && activeSeason != null ? seasonInfo?.[activeSeason] : undefined;
   const sMeta = !spin && activeSeason != null ? meta.seasonMetas?.[activeSeason] : undefined;
   const {
-    title: displayTitle,
+    title: wholeTitle,
     seasonName: sName,
-    seasonSub: sSub,
+    seasonSub: wholeSub,
     origLine,
     searchTitle,
   } = resolveDetailTitles({
@@ -502,6 +537,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     isSpin: !!spin,
     lang,
   });
+  const displayTitle = storyMeta && !spin ? storyMeta.name : wholeTitle;
+  const sSub = storyMeta && !spin ? null : wholeSub;
   const curImdb = cur.imdbId || (/^tt\d+$/.test(cur.id) ? cur.id : undefined);
   const singleSeason = type === 'series' && !spin && activeSeason === 1 && (cur.seasons || []).filter((s) => s > 0).length <= 1;
   const preferSeriesHePoster = lang === 'he' && singleSeason && isHebrewPosterUrl(cur.poster) && !isHebrewPosterUrl(seasonArt.poster);
@@ -561,29 +598,34 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   // a streaming film already out digitally: an older 'too early' block saved for it no longer applies
   const digitalOut = type === 'movie' && !!meta.digitalDate && meta.digitalDate <= new Date().toISOString().slice(0, 10);
   const cachedGate = target && !digitalOut ? readQualityGate(type, target.videoId) : null;
-  const gateBlocked = !!(target && ((type === 'movie' && tooEarlyForDigital(meta.releaseDate || meta.released, new Date(), meta.digitalDate)) || (cachedGate ? cachedGate.blocked : (probedGate?.videoId === target.videoId && probedGate.blocked))));
+  const gateBlocked = !!(target && (inCinema || (cachedGate ? cachedGate.blocked : (probedGate?.videoId === target.videoId && probedGate.blocked))));
   const seasonCount = cur.seasons?.filter((x) => x > 0).length || 0;
   const hasEpisodesSection = type === 'series' && (visibleSeasons.length > 0 || (fr?.related?.length ?? 0) > 0 || extraSpinoffs.length > 0);
   const hasSimilarSection = !!(meta.similar && meta.similar.length > 0);
   // series: one button marks every released episode watched (seen elsewhere); pressing again clears them
   // no full episode list (TMDB only): the answer kept from the last time
-  const seriesDone = type === 'series' && (seriesAllDone ?? !!history?.allWatched);
+  const storyEps = stories ? (meta.episodes || []).filter((e) => e.season === activeSeason) : [];
+  /** everything out was watched: what the series button clears */
+  const upToDate = type === 'series' && (stories ? !!caughtUp(storyEps, history) : seriesAllDone ?? !!history?.allWatched);
+  const seriesDone = upToDate && !(stories ? midSeason(storyEps) : onAir);
   const toggleSeriesWatched = async () => {
     const all: Episode[] = [];
-    for (const list of await Promise.all((meta.seasons || []).filter((x) => x > 0).map((s) => seasonEpisodes(meta, s).catch(() => [] as Episode[])))) all.push(...list);
+    for (const list of await Promise.all((meta.seasons || []).filter((x) => (stories ? x === activeSeason : x > 0)).map((s) => seasonEpisodes(meta, s).catch(() => [] as Episode[])))) all.push(...list);
     // the title's own list too: when one season's request is lost, its episodes are still marked
     const have = new Set(all.map((e) => `${e.season}:${e.episode}`));
-    const eps = airedEpisodes([...all, ...(meta.episodes || []).filter((e) => !have.has(`${e.season}:${e.episode}`))].filter((e) => e.season > 0));
+    const eps = airedEpisodes([...all, ...(meta.episodes || []).filter((e) => !have.has(`${e.season}:${e.episode}`))].filter((e) => (stories ? e.season === activeSeason : e.season > 0)));
     if (!eps.length) return;
-    markManyWatched(meta, eps, !seriesDone);
-    setSeriesAllWatched(meta, !seriesDone);
-    if (!seriesDone) toast(t('markedAllWatched'));
+    markManyWatched(meta, eps, !upToDate);
+    if (!stories) setSeriesAllWatched(meta, !upToDate && !onAir);
+    if (!upToDate) toast(t(!stories && onAir ? 'caughtUpToast' : 'markedAllWatched'));
   };
   const watchedOn = type === 'movie' ? !!history?.finished : seriesDone;
-  const toAir = seriesDone && !spin ? nextToAir(meta.episodes || []) : undefined;
+  const toAir = upToDate && !spin ? nextToAir(stories ? storyEps : meta.episodes || []) : undefined;
   const nextOut = toAir ? `${t('season')} ${toAir.season} · ${t('episode')} ${toAir.episode} · ${t('outOn')}${airDateText(toAir.released!, lang)}` : '';
   const onWatchedClick = () => {
     if (type === 'movie') markWatched(meta, meta.imdbId || id, undefined, undefined, !history?.finished);
+    // the eye is off because the season goes on, not because something was missed: a press must not clear the marks
+    else if (upToDate && !seriesDone) toast(t('caughtUpToast'));
     else void toggleSeriesWatched();
   };
   const hasCollectionSection = type === 'movie' && !!(fr && fr.collection.length >= 2);
@@ -598,7 +640,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
   });
   const activePhoneTab = phoneTabIds.includes(phoneTab) ? phoneTab : phoneTabIds[0];
   const resumeProgress = getResumeProgress(type, target, history, spinHistory, !!spin);
-  const canStartOver = shouldOfferDetailStartOver({ type, target, history, spinHistory, isSpin: !!spin, locked, gateBlocked });
+  const canStartOver = shouldOfferDetailStartOver({ type, target, history, spinHistory, isSpin: !!spin, locked: locked || cinemaOnly, gateBlocked });
   const primaryTrailerKey = resolvedTrailers[0];
   const trailerStill = primaryTrailerKey ? `https://i.ytimg.com/vi/${primaryTrailerKey}/hqdefault.jpg` : undefined;
   const phoneMediaSrc = (!bgFromPoster && backdrop) ? backdrop : (trailerStill || backdrop || poster);
@@ -640,7 +682,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
     if (year) items.push(<span key="year">{year}</span>);
     if (cur.certification) items.push(<span key="cert" className="dp-cert">{cur.certification}</span>);
     if (cur.runtime) items.push(<span key="rt-dur">{formatRuntime(cur.runtime, lang)}</span>);
-    if (type === 'series' && !sName && seasonCount > 0) items.push(<span key="seasons">{seasonCount} {t('seasons')}</span>);
+    if (type === 'series' && !sName && !stories && seasonCount > 0) items.push(<span key="seasons">{seasonCount} {t('seasons')}</span>);
     // ratings get their own roomy row of chips instead of wrapping onto the year line
     const scores: ReactNode[] = [];
     if (hasImdb) {
@@ -927,7 +969,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                 <Episodes
                   key={meta.id}
                   meta={meta}
-                  seriesDone={seriesDone}
+                  seriesDone={upToDate}
+                  startSeason={startSeason}
                   onToggleSeries={toggleSeriesWatched}
                   seasons={visibleSeasons}
                   realSpecials={specialsSplit.realSpecials}
@@ -1084,7 +1127,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   {year ? <span>{year}</span> : null}
                   {cur.certification ? <span className="cert">{cur.certification}</span> : null}
                   {cur.runtime ? <><span className="dot" /><span>{formatRuntime(cur.runtime, lang)}</span></> : null}
-                  {type === 'series' && !sName && seasonCount ? <><span className="dot" /><span>{seasonCount} {t('seasons')}</span></> : null}
+                  {type === 'series' && !sName && !stories && seasonCount ? <><span className="dot" /><span>{seasonCount} {t('seasons')}</span></> : null}
                 </div>
               );
             })() : (
@@ -1094,7 +1137,7 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
                   {year ? <span>{year}</span> : null}
                   {cur.certification ? <span className="cert">{cur.certification}</span> : null}
                   {cur.runtime ? <><span className="dot" /><span>{formatRuntime(cur.runtime, lang)}</span></> : null}
-                  {type === 'series' && !sName && seasonCount ? <><span className="dot" /><span>{seasonCount} {t('seasons')}</span></> : null}
+                  {type === 'series' && !sName && !stories && seasonCount ? <><span className="dot" /><span>{seasonCount} {t('seasons')}</span></> : null}
                 </div>
               </>
             )}
@@ -1185,7 +1228,8 @@ export function Detail({ type, id, autoplay }: { type: Kind; id: string; autopla
           <Episodes
             key={meta.id}
             meta={meta}
-            seriesDone={seriesDone}
+            seriesDone={upToDate}
+                  startSeason={startSeason}
             onToggleSeries={toggleSeriesWatched}
             seasons={visibleSeasons}
             realSpecials={specialsSplit.realSpecials}
@@ -1286,6 +1330,7 @@ function Episodes({
   onEpisodes,
   requestedSeason,
   seriesDone,
+  startSeason,
   onToggleSeries,
 }: {
   meta: Meta;
@@ -1308,6 +1353,7 @@ function Episodes({
   requestedSeason?: { season: number } | null;
   /** every episode that is out was watched */
   seriesDone: boolean;
+  startSeason?: number;
   onToggleSeries: () => Promise<void>;
 }) {
   const [spinTab, setSpinTab] = useState<FItem | null>(null);
@@ -1327,7 +1373,9 @@ function Episodes({
   const t = useT();
   const lang = useLang();
   const history = useStore((s) => historyFor(s.history, meta));
+  const stories = isStorySeries(meta);
   const initial = useMemo(() => {
+    if (startSeason && seasons.includes(startSeason)) return startSeason;
     if (history?.season !== undefined && seasons.includes(history.season)) return history.season;
     return seasons.find((s) => s > 0) ?? seasons[0];
   }, [meta.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1422,6 +1470,9 @@ function Episodes({
     if (pillKeys.includes('s:0')) out.push({ key: 's:0' }); // specials always last
     return out;
   })();
+  const storyLabel = (s: number) => storyName(meta.imdbId || meta.id, s, lang)
+    || seasonOwnName((seasonDetails || peekSeasons(meta.imdbId || meta.id))?.[s], lang, [meta.name, meta.originalName])
+    || (isOwnSeasonName(meta.seasonMetas?.[s]?.name, [meta.name, meta.originalName]) ? meta.seasonMetas![s].name! : `${t('season')} ${s}`);
   const isTvEps = typeof document !== 'undefined' && document.documentElement.classList.contains('tv');
   const seasonTabsEl = (
     <div className={phoneMode ? 'season-tabs dp-season-tabs' : 'season-tabs'}>
@@ -1442,7 +1493,7 @@ function Episodes({
           return (
             <button key={key} className={s === season && !spinTab && !extraSpinTab ? 'active' : ''} onClick={() => { setSeason(s); if (spinTab) openSpin(null); else if (extraSpinTab) setExtraSpinTab(null); }}>
               {s === season && !spinTab && !extraSpinTab && (isTvEps ? <span className="pill" /> : <motion.span layoutId="season-pill" className="pill" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />)}
-              <span>{s === 0 ? t('specials') : `${t('season')} ${s}`}</span>
+              <span dir="auto">{s === 0 ? t('specials') : stories ? storyLabel(s) : `${t('season')} ${s}`}</span>
             </button>
           );
         }
@@ -1482,7 +1533,7 @@ function Episodes({
           <IconCheck />{seasonDone ? t('unmarkSeasonWatched') : t('markSeasonWatched')}
         </button>
       ) : null}
-      {seasons.filter((x) => x > 0).length > 1 ? (
+      {!stories && seasons.filter((x) => x > 0).length > 1 ? (
         <button type="button" className={`btn btn-glass btn-sm${seriesDone ? ' on' : ''}`} aria-pressed={seriesDone} disabled={markingAll} onClick={() => { void markAll(); }}>
           <IconCheck />{seriesDone ? t('unmarkSeriesWatched') : t('markAllWatched')}
         </button>

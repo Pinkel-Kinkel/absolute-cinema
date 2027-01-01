@@ -843,7 +843,7 @@ export function getFirebaseDbForSlot(slotId = activeSlotId): Firestore {
   const slot = slotInstances.get(slotId)!;
   // The WebChannel stream errors inside the Android app's WebView ('Listen stream transport errored'),
   // so live updates (a pairing approval, changes from the PC) never arrive; long polling works there.
-  const transport = isCapacitorNative() || isEmbeddedAndroidWebView() ? { experimentalForceLongPolling: true } : {};
+  const transport = isCapacitorNative() || isEmbeddedAndroidWebView() || isTizenApp() ? { experimentalForceLongPolling: true } : {};
   let db: Firestore;
   try {
     db = initializeFirestore(app, {

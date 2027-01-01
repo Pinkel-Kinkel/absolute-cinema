@@ -16,7 +16,9 @@ export function releaseLabel(date: string | undefined, lang: Lang, now = new Dat
  * "בקולנוע עכשיו" for a film that opened less than three weeks ago: no real digital copy exists yet,
  * so its play button is locked like a film that is not out (anything found is a fake or a cinema recording).
  */
-export function inCinemaLabel(date: string | undefined, lang: Lang, now = new Date(), digitalDate?: string): string | null {
+export function inCinemaLabel(date: string | undefined, lang: Lang, now = new Date(), digitalDate?: string, gate?: { blocked: boolean } | null): string | null {
+  // its copies were looked at and real ones were found
+  if (gate && !gate.blocked) return null;
   if (releaseLabel(date, lang, now) || !tooEarlyForDigital(date, now, digitalDate)) return null;
   return lang === 'he' ? 'בקולנוע עכשיו' : 'In cinemas now';
 }
@@ -31,9 +33,10 @@ export function onlyInCinemas(date: string | undefined, digitalDate?: string, ga
   if (!date || !/^\d{4}-\d{2}-\d{2}/.test(date)) return false;
   const today = now.toISOString().slice(0, 10);
   if (date.slice(0, 10) > today || (digitalDate && digitalDate.slice(0, 10) <= today)) return false;
+  if (gate && !gate.blocked) return false;
   if (tooEarlyForDigital(date, now, digitalDate)) return true;
   const days = (now.getTime() - Date.parse(date.slice(0, 10) + 'T00:00:00Z')) / 864e5;
-  if (gate) return gate.blocked && days < CINEMA_RUN_DAYS;
+  if (gate) return days < CINEMA_RUN_DAYS;
   return days <= UNCHECKED_DAYS;
 }
 export function cinemaNow(lang: Lang): string {
@@ -48,6 +51,6 @@ export function noDigitalYet(lang: Lang): string {
 export function lockedPlayText(date: string | undefined, lang: Lang, now = new Date(), digitalDate?: string, gate?: { blocked: boolean } | null): string | null {
   const up = releaseLabel(date, lang, now);
   if (up) return `${lang === 'he' ? 'עוד לא יצא' : 'Not out yet'} · ${up}`;
-  const cin = inCinemaLabel(date, lang, now, digitalDate) || (gate !== undefined && onlyInCinemas(date, digitalDate, gate, now) ? cinemaNow(lang) : null);
+  const cin = inCinemaLabel(date, lang, now, digitalDate, gate) || (gate !== undefined && onlyInCinemas(date, digitalDate, gate, now) ? cinemaNow(lang) : null);
   return cin ? `${cin} · ${noDigitalYet(lang)}` : null;
 }

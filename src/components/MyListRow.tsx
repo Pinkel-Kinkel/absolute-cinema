@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import type { HistoryEntry, Item } from '../types';
-import { navigate, titleHref, watchHref } from '../router';
+import { navigate, titleHref, watchHref, withPlay } from '../router';
 import { useStore } from '../store';
 import { useListWatched } from '../lib/listWatched';
 import { useLang, useT } from '../i18n';
@@ -112,7 +112,7 @@ const MyListCard = memo(function MyListCard({
   const watchTargetHref = useMemo(() => {
     if (!hasNewEp || !epStatus.nextEpisode) return '';
     const vid = episodeVideoId(item, epStatus.nextEpisode, data?.imdbId);
-    return vid ? watchHref('series', item.id, vid) : `${titleHref('series', item.id)}?play=1`;
+    return vid ? watchHref('series', item.id, vid) : withPlay(titleHref('series', item.id));
   }, [hasNewEp, epStatus.nextEpisode, item, data?.imdbId]);
 
   if (native) return (

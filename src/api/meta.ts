@@ -18,6 +18,8 @@ import {
 import { getJson } from './http';
 import { ratingsFor, imdbRating, imdbVotes, type CardRatings } from './ratings';
 import { wellKnownEnough, withRecommendationVotes } from '../lib/recommend';
+import { storyOf, storyShow } from '../lib/stories';
+import { isHolidayTitle, likesHolidayTitles } from '../lib/holiday';
 import { api } from './backendClient';
 import { isGenericEpisodeTitle, isMetahubUrl, pickEpisodeTitle } from './seasons';
 import {
@@ -95,7 +97,7 @@ export async function fetchRow(src: RowSource): Promise<Item[]> {
     }
   }
   register(items, lang);
-  return items;
+  return likesHolidayTitles(getState()) ? items : items.filter((it) => !isHolidayTitle(it));
 }
 
 /** Hero renders raw <img> for up to 4 slides: ensure metahub 404s fall back TMDB -> TVmaze -> Cinemeta. */
@@ -274,7 +276,8 @@ export async function seasonEpisodes(meta: Meta, season: number): Promise<Episod
   const { tmdbKey, lang } = cfg();
   const imdbId = meta.imdbId || (/^tt\d+$/.test(meta.id) ? meta.id : undefined);
 
-  let tmdbId = meta.tmdbId;
+  const story = storyShow(imdbId, season);
+  let tmdbId = story ?? meta.tmdbId;
   if (!tmdbId && tmdbKey && imdbId) {
     const found = await tmdbFindImdb(tmdbKey, lang, imdbId).catch(() => null);
     if (found?.type === 'series' && found.tmdbId) tmdbId = found.tmdbId;
@@ -283,7 +286,7 @@ export async function seasonEpisodes(meta: Meta, season: number): Promise<Episod
   let tmdbEps: TmdbSeasonEpisode[] = [];
   if (tmdbKey && tmdbId) {
     const alias = getTmdbSeasonAlias(imdbId);
-    const tmdbSeasonNum = alias && alias.tmdbId === tmdbId && season === 1 ? alias.season : season;
+    const tmdbSeasonNum = story ? 1 : alias && alias.tmdbId === tmdbId && season === 1 ? alias.season : season;
     tmdbEps = await tmdbSeasonDetailed(tmdbKey, lang, tmdbId, tmdbSeasonNum, imdbId || meta.id).catch(() => []);
   }
 
@@ -305,7 +308,7 @@ export async function seasonEpisodes(meta: Meta, season: number): Promise<Episod
       return tmdbEps.map((tm) => {
         const tv = tvByNum.get(tm.episode);
         return {
-          id: tm.id,
+          id: story ? `${imdbId}:${season}:${tm.episode}` : tm.id,
           season,
           episode: tm.episode,
           title: pickEpisodeTitle({ tmdbHe: tm.heTitle, tmdbEn: tm.enTitle, tvmaze: tv?.title, lang }),
@@ -338,7 +341,7 @@ export async function seasonEpisodes(meta: Meta, season: number): Promise<Episod
     });
     const overview = tm?.overview || tv?.overview || e.overview;
     const baseThumb = e.thumbnail && !isImageFailed(e.thumbnail) ? e.thumbnail : undefined;
-    const thumbnail = baseThumb || tm?.thumbnail || tv?.thumbnail;
+    const thumbnail = (story && tm?.thumbnail) || baseThumb || tm?.thumbnail || tv?.thumbnail;
     return { ...e, title, overview, thumbnail };
   });
 }
@@ -361,6 +364,9 @@ export async function searchTitles(q: string): Promise<Item[]> {
     items = (await cinemetaSearch(q)).map((x) => ({ ...x, searchName: x.name }));
     if (lang === 'he') items = await localizeHebrew(items);
   }
+  // the stories of Monster are found one by one: the series that holds them all would be a fifth, nameless one
+  const held = new Set(items.map((x) => storyOf(x)?.imdb).filter(Boolean));
+  if (held.size) items = items.filter((x) => !held.has(x.imdbId || x.id));
   register(items, lang);
   return items;
 }

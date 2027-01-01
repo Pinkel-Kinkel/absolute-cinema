@@ -21,6 +21,7 @@ import { historyFor, markedByHand } from '../lib/historyIndex';
 import { airDateText } from '../lib/aired';
 import { readQualityGate, watchedFakeCopy } from '../lib/qualityGate';
 import { onlyInCinemas } from '../lib/release';
+import { isStorySeries, storyWatched } from '../lib/stories';
 import { useLang, useT } from '../i18n';
 import { getJson } from '../api/http';
 import { cleanCjkText, fetchDigitalOut, hasCjk, isTmdbImageUrl, peekDigitalOut, peekHebrewCard, tmdbFindImdb, tmdbHebrewCard, tmdbLocalize, type TmdbHeCard } from '../api/tmdb';
@@ -198,6 +199,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
   }, [near]);
   const profile = useProfile();
   const h = useStore((s) => historyFor(s.history, item));
+  const storySeen = useStore((s) => storyWatched(s.history, item));
   const match = showMatch ? matchPercent(profile, item) : null;
   const tid = cardTmdbId(item);
   const noStream = useNoStreamLabel(item);
@@ -215,7 +217,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
   const hasRt = typeof r.rt === 'number' && !Number.isNaN(r.rt);
   const showTmdb = r.imdb === undefined && !hasRt && item.tmdbRating;
 
-  const finished = (h?.finished && item.type === 'movie' && (markedByHand(h) || !noStream) && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid)))) || (h?.allWatched && item.type !== 'movie');
+  const finished = (h?.finished && item.type === 'movie' && (markedByHand(h) || !noStream) && !watchedFakeCopy(hDated, !!(tid && peekDigitalOut(tid)))) || (h?.allWatched && item.type !== 'movie') || storySeen;
   const progress = finished ? 0 : partly; // a watched title has a check mark, not a half-full bar
   if (native) return (
     <NhCardMark
@@ -306,7 +308,8 @@ export const ContinueCard = memo(function ContinueCard({ entry, onRemove, index 
     return Number.isFinite(n) ? n : undefined;
   })() : undefined);
   const art = useSeasonArt(it, it.type === 'series' ? season : undefined, entry.episode);
-  const name = useNameInLang(it);
+  const ownName = useNameInLang(it);
+  const name = (isStorySeries(it) && art.name !== it.name && art.name) || ownName; // each season a series by itself
   const wide = entry.epThumb || art.background || art.poster || it.background || it.poster;
   // a 330 px card on a TV: a 1280 px picture only costs memory and decoding time
   const bg = isTv ? tvSized(proxyTmdbImg(wide?.replace('/t/p/w1280/', '/t/p/w780/')), TV_WIDE_PX) : wide;

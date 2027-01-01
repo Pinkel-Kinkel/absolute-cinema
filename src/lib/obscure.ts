@@ -2,7 +2,14 @@ import { imdbVotes } from '../api/ratings';
 import type { Item } from '../types';
 
 /** Fewer IMDb ratings than this: practically nobody has seen it, whatever its year. */
-const UNKNOWN_VOTES = 1000;
+const unknownVotes = (it: Item) => (it.anime ? 1000 : it.type === 'series' ? 2000 : 5000);
+/** The same bar in TMDB votes (the trending list has none of its own), lower for a title only weeks old. */
+const FRESH_DAYS = 45;
+function unknownTmdb(it: Item): number {
+  const age = it.released ? (Date.now() - Date.parse(it.released)) / 864e5 : Infinity;
+  if (it.anime) return age < FRESH_DAYS ? 10 : 50;
+  return (it.type === 'series' ? 100 : 200) / (age < FRESH_DAYS ? 2 : 1);
+}
 /** Indian films get thousands of local votes; only real hits are known abroad (the same bar as in Top Picks). */
 const INDIAN_VOTES = 30000;
 const INDIAN = new Set(['hi', 'ta', 'te', 'ml', 'kn', 'mr', 'bn', 'pa', 'gu', 'or', 'as', 'ur']);
@@ -16,8 +23,8 @@ export async function dropUnknown<T extends Item>(items: T[]): Promise<T[]> {
   const votes = ids.length ? await imdbVotes(ids).catch(() => new Map<string, number>()) : new Map<string, number>();
   return items.filter((it) => {
     const v = votes.get(idOf(it)) || 0;
-    if (v > 0) return v >= (isIndian(it) ? INDIAN_VOTES : UNKNOWN_VOTES);
-    if (it.votesSource === 'tmdb' && Number.isFinite(it.votes)) return !isIndian(it) || it.votes! >= 2000;
+    if (v > 0) return v >= (isIndian(it) ? INDIAN_VOTES : Math.min(unknownVotes(it), Number(it.year?.slice(0, 4)) >= new Date().getFullYear() - 1 ? 3000 : Infinity));
+    if (it.votesSource === 'tmdb' && Number.isFinite(it.votes)) return it.votes! >= (isIndian(it) ? 2000 : unknownTmdb(it));
     return true;
   });
 }

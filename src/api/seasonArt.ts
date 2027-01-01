@@ -3,6 +3,7 @@
 // then episode stills, and finally the series-level art (never a portrait poster as season backdrop).
 import { useEffect, useMemo, useState } from 'react';
 import type { Item, Lang, Meta } from '../types';
+import { storyShow } from '../lib/stories.ts';
 import { useStore } from '../store';
 import {
   getTmdbSeasonAlias,
@@ -202,12 +203,13 @@ export function useSeasonArt(
 
   const active = !!meta && meta.type === 'series' && season !== undefined;
   const imdbId = active ? extractImdbId(meta) : undefined;
-  const directTmdbId = active ? extractTmdbId(meta) : undefined;
+  const story = active ? storyShow(imdbId, season) : undefined;
+  const directTmdbId = story ?? (active ? extractTmdbId(meta) : undefined);
   const cachedTmdbId = active && !directTmdbId && tmdbKey && imdbId ? tmdbIdResolved.get(`${keyTag(tmdbKey)}|${imdbId}`) : undefined;
   const tmdbId = directTmdbId ?? (cachedTmdbId ?? undefined);
   const alias = imdbId ? getTmdbSeasonAlias(imdbId) : undefined;
   const tmdbSeasonNum = active && season !== undefined
-    ? (alias && alias.tmdbId === tmdbId && season === 1 ? alias.season : season)
+    ? story ? 1 : (alias && alias.tmdbId === tmdbId && season === 1 ? alias.season : season)
     : undefined;
   const imgKey = active && tmdbKey && tmdbId && tmdbSeasonNum !== undefined ? `${keyTag(tmdbKey)}|${lang}|${tmdbId}|${tmdbSeasonNum}` : '';
   const reqKey = active ? `${meta.id}|${season}|${lang}|${tmdbKey ? keyTag(tmdbKey) : ''}` : '';
@@ -235,7 +237,7 @@ export function useSeasonArt(
       idPromise.then((resolvedId) => {
         if (!live || !resolvedId) return;
         const resolvedAlias = imdbId ? getTmdbSeasonAlias(imdbId) : undefined;
-        const sNum = resolvedAlias && resolvedAlias.tmdbId === resolvedId && season === 1 ? resolvedAlias.season : season;
+        const sNum = story ? 1 : resolvedAlias && resolvedAlias.tmdbId === resolvedId && season === 1 ? resolvedAlias.season : season;
         const k = `${keyTag(tmdbKey)}|${lang}|${resolvedId}|${sNum}`;
         const ensureStills = () => {
           if (stillResolved.has(k)) {
@@ -339,12 +341,13 @@ export async function getSeasonTrailers(
   lang: Lang,
 ): Promise<string[]> {
   if (!meta || meta.type !== 'series' || season === undefined || !key) return [];
-  const direct = extractTmdbId(meta);
   const imdbId = extractImdbId(meta);
+  const story = storyShow(imdbId, season);
+  const direct = story ?? extractTmdbId(meta);
   const tmdbId = direct ?? (imdbId ? await resolveTmdbIdCached(key, lang, imdbId).catch(() => null) : null);
   if (!tmdbId) return [];
   const alias = imdbId ? getTmdbSeasonAlias(imdbId) : undefined;
-  const sNum = alias && alias.tmdbId === tmdbId && season === 1 ? alias.season : season;
+  const sNum = story ? 1 : alias && alias.tmdbId === tmdbId && season === 1 ? alias.season : season;
   return fetchSeasonVideosCached(key, lang, tmdbId, sNum).catch(() => []);
 }
 
@@ -358,10 +361,10 @@ export function useSeasonTrailers(
 
   const active = !!meta && meta.type === 'series' && season !== undefined && !!tmdbKey;
   const imdbId = active ? extractImdbId(meta) : undefined;
-  const directTmdbId = active ? extractTmdbId(meta) : undefined;
+  const directTmdbId = storyShow(imdbId, season) ?? (active ? extractTmdbId(meta) : undefined);
   const cachedTmdbId = active && !directTmdbId && imdbId ? tmdbIdResolved.get(`${keyTag(tmdbKey)}|${imdbId}`) : undefined;
   const tmdbId = directTmdbId ?? (cachedTmdbId ?? undefined);
-  const vidKey = active && tmdbId ? `${keyTag(tmdbKey)}|${lang}|${tmdbId}|${season}` : '';
+  const vidKey = active && tmdbId ? `${keyTag(tmdbKey)}|${lang}|${tmdbId}|${storyShow(imdbId, season) ? 1 : season}` : '';
   const reqKey = active ? `${meta.id}|${season}|${lang}|${keyTag(tmdbKey)}` : '';
 
   const [fetched, setFetched] = useState<{ key: string; videos?: string[] }>({ key: '' });

@@ -40,6 +40,11 @@ import {
   shouldKeepCurrentSub, shouldSwitchToEmbedded, titleOriginalLang, type AudioTrackItem,
 } from '../lib/subs';
 import { evaluateFrameDrops, playbackTime, playbackDuration, type FrameDropWindow } from '../lib/playerTime';
+import {
+  consumeSwitchToast, createLoadBudget, exhaustLoadBudget, hasRealProgress,
+  isBudgetExpired, markFirstFrame, onCopyChanged, recordAutoSwitch, recordTorrentPoll,
+  remainingBudgetMs, setBudgetPaused, startLoadBudget, type LoadBudget,
+} from '../lib/loadBudget';
 import { useT, useLang } from '../i18n';
 import type { Cue, Episode, Kind, Meta, StreamInfo, SubtitleTrack } from '../types';
 import { back, navigate, titleHref, watchHref } from '../router';
@@ -93,6 +98,15 @@ interface RemuxState {
 
 const DEBRID_RETRY_MS = 15000;
 const DEBRID_MAX_WAIT_MS = 5 * 60 * 1000;
+
+function videoHasBuffer(el: HTMLVideoElement | null): boolean {
+  if (!el) return false;
+  if (el.readyState >= 2) return true;
+  for (let i = 0; i < (el.buffered?.length || 0); i++) {
+    if (el.buffered.end(i) > el.buffered.start(i)) return true;
+  }
+  return false;
+}
 
 interface FfmpegCapabilities {
   ok: boolean;
@@ -1524,15 +1538,106 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     return () => { live = false; };
   }, []);
 
+  const [pageHidden, setPageHidden] = useState(() => typeof document !== 'undefined' && document.visibilityState === 'hidden');
   useEffect(() => {
     const onVis = () => {
-      if (document.visibilityState === 'hidden') {
+      const hidden = document.visibilityState === 'hidden';
+      setPageHidden(hidden);
+      if (hidden) {
         dropWindowRef.current = null;
         silentWindowRef.current = null;
       }
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
+  // Single pre-first-frame loading budget for this title visit (ignored for direct local torrents, native player, and post-first-frame).
+  const loadBudgetRef = useRef<LoadBudget>(createLoadBudget());
+  const budgetTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const torrentPollTimerRef = useRef<ReturnType<typeof setInterval>>();
+  const streamsVideoRef = useRef('');
+  const [budgetExhausted, setBudgetExhausted] = useState(false);
+  const [debridRetrying, setDebridRetrying] = useState(false);
+  const budgetPaused = pageHidden || !!qualityGate || sourcesOpen || debridRetrying;
+
+  const resetLoadBudget = useCallback(() => {
+    clearTimeout(budgetTimerRef.current);
+    budgetTimerRef.current = undefined;
+    clearInterval(torrentPollTimerRef.current);
+    torrentPollTimerRef.current = undefined;
+    loadBudgetRef.current = createLoadBudget();
+    setBudgetExhausted(false);
+    setDebridRetrying(false);
+  }, []);
+
+  const stopLoadBudget = useCallback(() => {
+    if (direct || loadBudgetRef.current.done || nativeModeRef.current === 'on') return;
+    loadBudgetRef.current = exhaustLoadBudget(loadBudgetRef.current, Date.now());
+    clearTimeout(budgetTimerRef.current);
+    budgetTimerRef.current = undefined;
+    clearInterval(torrentPollTimerRef.current);
+    torrentPollTimerRef.current = undefined;
+    clearTimeout(debridTimerRef.current);
+    debridSleepingRef.current = false;
+    debridCandidateRef.current = null;
+    debridSinceRef.current = 0;
+    setDebridRetrying(false);
+    webSourceAbortRef.current?.abort();
+    webSourceAbortRef.current = null;
+    clearTimeout(remuxSeekTimer.current);
+    hlsRef.current?.destroy();
+    hlsRef.current = null;
+    const el = video.current;
+    if (el) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
+    probingRef.current = false;
+    setProbing(false);
+    setDebridPreparing(false);
+    setBudgetExhausted(true);
+    setFatal(true);
+  }, [direct]);
+
+  const showSwitchingToast = useCallback((msg: string) => {
+    if (direct) { toast(msg); return; }
+    const res = consumeSwitchToast(loadBudgetRef.current);
+    loadBudgetRef.current = res.next;
+    if (res.show) toast(msg);
+  }, [direct]);
+
+  const armBudgetTimer = useCallback(() => {
+    clearTimeout(budgetTimerRef.current);
+    budgetTimerRef.current = undefined;
+    if (direct || nativeModeRef.current === 'on') return;
+    const b = loadBudgetRef.current;
+    if (!b.started || b.done || b.exhausted || b.paused) return;
+    const now = Date.now();
+    const progress = { buffered: videoHasBuffer(video.current) };
+    if (isBudgetExpired(b, now, progress)) {
+      stopLoadBudget();
+      return;
+    }
+    const rem = remainingBudgetMs(b, now, progress);
+    if (rem === null) return;
+    budgetTimerRef.current = setTimeout(() => {
+      const cur = loadBudgetRef.current;
+      if (cur.done || cur.exhausted || cur.paused || direct || nativeModeRef.current === 'on') return;
+      const tNow = Date.now();
+      const prog = { buffered: videoHasBuffer(video.current) };
+      if (isBudgetExpired(cur, tNow, prog)) {
+        stopLoadBudget();
+      } else {
+        armBudgetTimer();
+      }
+    }, Math.max(50, rem));
+  }, [direct, stopLoadBudget]);
+
+  useEffect(() => () => {
+    clearTimeout(budgetTimerRef.current);
+    clearInterval(torrentPollTimerRef.current);
   }, []);
 
   // Pure black root backdrop + re-layout on orientationchange / resize / visualViewport (fixes Android WebView stale vh/vw).
@@ -1824,6 +1929,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     debridCandidateRef.current = null;
     debridSinceRef.current = 0;
     placeholderHitRef.current = false;
+    streamsVideoRef.current = '';
+    resetLoadBudget();
     failedUrlsRef.current = [];
     playbackFailuresRef.current.clear();
     rdFailedKeysRef.current.clear();
@@ -1881,6 +1988,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     debridCandidateRef.current = null;
     debridSinceRef.current = 0;
     placeholderHitRef.current = false;
+    streamsVideoRef.current = '';
+    resetLoadBudget();
     failedUrlsRef.current = [];
     playbackFailuresRef.current.clear();
     preprobedCheckedRef.current = null;
@@ -1923,6 +2032,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const gate = qualityGateDecision(ranked, meta.name, r.streams, type === 'movie' ? meta.releaseDate : undefined, type === 'movie' ? meta.digitalDate : undefined);
       gateOk.current = gate.ok;
       cacheQualityGate(type, videoId, gate);
+      streamsVideoRef.current = videoId;
       setStreams(ranked);
       const playable = gate.blocked ? ranked : ranked.filter(gate.ok);
       const picked = takePick(videoId);
@@ -2098,6 +2208,32 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     return () => { live = false; pickCtrl.abort(); };
   }, [meta, videoId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Drive the visit loading budget: starts once streams arrived and a first copy is set; pauses while hidden/sheets/debrid.
+  useEffect(() => {
+    if (direct || nativeMode === 'on' || fatal) {
+      clearTimeout(budgetTimerRef.current);
+      budgetTimerRef.current = undefined;
+      return;
+    }
+    const now = Date.now();
+    let b = loadBudgetRef.current;
+    if (b.done || b.exhausted) {
+      clearTimeout(budgetTimerRef.current);
+      budgetTimerRef.current = undefined;
+      return;
+    }
+    if (!b.started && streamsVideoRef.current === videoId && current?.url) {
+      b = startLoadBudget(b, now, budgetPaused);
+    }
+    b = setBudgetPaused(b, budgetPaused, now);
+    loadBudgetRef.current = b;
+    armBudgetTimer();
+    return () => {
+      clearTimeout(budgetTimerRef.current);
+      budgetTimerRef.current = undefined;
+    };
+  }, [direct, nativeMode, fatal, videoId, streams, current?.url, retryNonce, budgetPaused, firstFrame, armBudgetTimer]);
+
   // ---------- remux helpers ----------
   const startRemux = useCallback((
     sourceUrl: string,
@@ -2219,12 +2355,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (!debridSinceRef.current) debridSinceRef.current = Date.now();
     if (Date.now() - debridSinceRef.current >= DEBRID_MAX_WAIT_MS) {
       debridSleepingRef.current = false;
+      setDebridRetrying(false);
       setDebridPreparing(false);
       setSourcesOpen(true);
       setFatal(true);
       return;
     }
     debridSleepingRef.current = true;
+    setDebridRetrying(true);
     setDebridPreparing(true);
     setFirstFrame(false);
     setWaiting(true);
@@ -2258,14 +2396,23 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       : failedUrlsRef.current;
     failedUrlsRef.current = failed;
 
+    const retryTarget = debridCandidateRef.current || (kind !== 'error' ? source : null);
     const next = nextBetter(source, streams || [], failed, badStreams(id), { preferCached: true })
       || engineFallback(streams, failed);
     if (next) {
+      if (!direct && !loadBudgetRef.current.done) {
+        const res = recordAutoSwitch(loadBudgetRef.current, Date.now(), { isTorrent: Boolean(source.torrentId) });
+        loadBudgetRef.current = res.next;
+        if (!res.allowed) {
+          if (retryTarget) scheduleDebridRetry(retryTarget);
+          else stopLoadBudget();
+          return;
+        }
+      }
       if (next.torrentId) setDebridPreparing(false);
       setCurrent(next);
       return;
     }
-    const retryTarget = debridCandidateRef.current || (kind !== 'error' ? source : null);
     if (retryTarget) {
       scheduleDebridRetry(retryTarget);
     } else {
@@ -2273,10 +2420,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       setSourcesOpen(true);
       setFatal(true);
     }
-  }, [streams, id, scheduleDebridRetry, engineFallback]);
+  }, [direct, streams, id, scheduleDebridRetry, engineFallback, stopLoadBudget]);
 
   const onSourceError = useCallback((reason: 'error' | 'slow' = 'error') => {
     if (placeholderHitRef.current || debridSleepingRef.current) return;
+    if (!direct && loadBudgetRef.current.exhausted) return;
     if (!current?.url || !streams) return;
     // If a manual audio-track remux failed after playback started, revert to direct/previous track instead of discarding the stream.
     if (reason === 'error' && startedAt.current > 0 && remuxRef.current.active && remuxRef.current.reason === 'track') {
@@ -2315,26 +2463,39 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     playbackFailuresRef.current.add(current.url);
     const next = nextBetter(current, streams, failed, badStreams(id), { preferCached: debridPreparing });
     const engineNext = engineFallback(streams, failed);
+    let chosen: StreamInfo | null = null;
+    let notify = false;
     // After 2 RD playback failures, prefer the torrent engine over another RD copy.
     if (rdPlaybackFailuresRef.current.size >= 2 && engineNext && (!next || isRdLink(next))) {
-      const at = getRealTime();
-      startAt.current = at > 1 ? at : startAt.current;
-      if (!debridPreparing) toast(reason === 'slow' ? t('slowSource') : t('playError'));
-      setCurrent(engineNext);
+      chosen = engineNext;
+      notify = true;
     } else if (next && playbackFailuresRef.current.size < 6) {
+      chosen = next;
+      notify = true;
+    } else if (engineNext) {
+      chosen = engineNext;
+    }
+    if (chosen) {
+      if (!direct && !loadBudgetRef.current.done) {
+        const res = recordAutoSwitch(loadBudgetRef.current, Date.now(), { isTorrent: Boolean(current.torrentId) });
+        loadBudgetRef.current = res.next;
+        if (!res.allowed) {
+          if (debridCandidateRef.current) scheduleDebridRetry(debridCandidateRef.current);
+          else stopLoadBudget();
+          return;
+        }
+      }
       const at = getRealTime();
       startAt.current = at > 1 ? at : startAt.current;
-      if (!debridPreparing) toast(reason === 'slow' ? t('slowSource') : t('playError'));
-      setCurrent(next);
-    } else if (engineNext) {
-      setCurrent(engineNext);
+      if (notify && !debridPreparing) showSwitchingToast(reason === 'slow' ? t('slowSource') : t('playError'));
+      setCurrent(chosen);
     } else if (debridCandidateRef.current) {
       scheduleDebridRetry(debridCandidateRef.current);
     } else {
       setDebridPreparing(false);
       setFatal(true);
     }
-  }, [current, streams, id, debridPreparing, t, getRealTime, startRemux, stopRemuxToDirect, capturePlayedRanges, scheduleDebridRetry, engineFallback]);
+  }, [direct, current, streams, id, debridPreparing, t, getRealTime, startRemux, stopRemuxToDirect, capturePlayedRanges, scheduleDebridRetry, engineFallback, stopLoadBudget, showSwitchingToast]);
 
   // the copy opened but is the wrong one (no original/English audio, under 480p, wrong length, missing anime subs, or silent):
   // remember it for this title and move to the next-best copy without asking; false when there is nothing better to try
@@ -2345,10 +2506,18 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (!failedUrlsRef.current.includes(source.url)) failedUrlsRef.current = [...failedUrlsRef.current, source.url];
     const next = nextBetter(source, streams, failedUrlsRef.current, badStreams(id), opts);
     if (!next) return false;
+    if (!loadBudgetRef.current.done) {
+      const res = recordAutoSwitch(loadBudgetRef.current, Date.now(), { isTorrent: Boolean(source.torrentId) });
+      loadBudgetRef.current = res.next;
+      if (!res.allowed) {
+        stopLoadBudget();
+        return true;
+      }
+    }
     const at = getRealTime();
     if (at > 1) startAt.current = at;
     autoSwitchRef.current += 1;
-    toast(t('switchingSource'));
+    showSwitchingToast(t('switchingSource'));
     setCurrent(next);
     return true;
   };
@@ -2361,6 +2530,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   useEffect(() => {
     const el = video.current;
     if (!el || !current?.url || nativeModeRef.current === 'on') return;
+    loadBudgetRef.current = onCopyChanged(loadBudgetRef.current);
     clearTimeout(debridTimerRef.current);
     debridSleepingRef.current = false;
     placeholderHitRef.current = false;
@@ -2444,6 +2614,14 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         if (wasManual) toast(t('rdNotCached'));
         const next = (streams ? nextBetter(current, streams, failed, badStreams(id), { preferCached: true }) : null) || engineFallback(streams, failed);
         if (next) {
+          if (!direct && !loadBudgetRef.current.done) {
+            const sw = recordAutoSwitch(loadBudgetRef.current, Date.now(), { isTorrent: Boolean(current.torrentId) });
+            loadBudgetRef.current = sw.next;
+            if (!sw.allowed) {
+              stopLoadBudget();
+              return;
+            }
+          }
           if (approvedQualityCopy.current === url && next.url) approvedQualityCopy.current = next.url;
           setCurrent(next);
         } else {
@@ -2495,6 +2673,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         allowUncachedRd: false,
       });
       if (!alt) return false;
+      if (!loadBudgetRef.current.done) {
+        const sw = recordAutoSwitch(loadBudgetRef.current, Date.now(), { isTorrent: Boolean(current.torrentId) });
+        if (!sw.allowed) return false;
+        loadBudgetRef.current = sw.next;
+      }
       if (!failedUrlsRef.current.includes(current.url)) failedUrlsRef.current = [...failedUrlsRef.current, current.url];
       autoSwitchRef.current += 1;
       startAt.current = keepTime;
@@ -2823,6 +3006,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   useEffect(() => { startedAt.current = 0; }, [current?.url, retryNonce]);
   useEffect(() => {
     if (!current?.url || isLazyRdUrl(current.url) || fatal || sourcesOpen || debridSleepingRef.current || probing || nativeMode === 'on') return;
+    if (!direct && !startedAt.current && !loadBudgetRef.current.done && budgetPaused) return;
     const isRemux = remuxRef.current.active;
     const limit = startedAt.current ? 25000 : current.torrentId ? 45000 : isRemux ? 25000 : 12000;
     if (!waiting && startedAt.current) return;
@@ -2830,10 +3014,19 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       if (debridSleepingRef.current || placeholderHitRef.current || probingRef.current || nativeModeRef.current === 'on') return;
       const el = video.current;
       if (!el || el.paused) return;
+      if (!direct && !startedAt.current && !loadBudgetRef.current.done) {
+        const b = loadBudgetRef.current;
+        const progress = { buffered: videoHasBuffer(el) };
+        if (isBudgetExpired(b, Date.now(), progress)) {
+          stopLoadBudget();
+          return;
+        }
+        if (current.torrentId && hasRealProgress(b, progress)) return; // a web copy stuck at the start is replaced as before
+      }
       onSourceError('slow');
     }, limit);
     return () => clearTimeout(timer);
-  }, [current?.url, waiting, playing, fatal, sourcesOpen, retryNonce, remuxGen, probing, nativeMode, onSourceError]);
+  }, [direct, current?.url, waiting, playing, fatal, sourcesOpen, retryNonce, remuxGen, probing, nativeMode, budgetPaused, onSourceError, stopLoadBudget]);
 
   // native audio tracks (Safari, Electron with AudioVideoTracks, or Chromium with flag)
   const refreshNativeAudio = () => {
@@ -4010,6 +4203,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     setSourcesOpen(false);
     setFatal(false);
     if (s.url === current?.url && !fatal) { setMenu(null); return; }
+    streamsVideoRef.current = videoId;
+    resetLoadBudget();
     capturePlayedRanges();
     if (s.quality) targetQuality.current = s.quality;
     if (streams) setStreams(preferGood(demoteBad(rankStreams(streams, rankOpts(ffmpegOkRef.current)), badStreams(id)), id, anime));
@@ -4061,24 +4256,55 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     if (next) setCurrent(next);
   };
 
-  // the app's own torrent engine: a copy almost nobody shares (no real data for ~25 s while loading)
-  // is swapped for the next one instead of leaving the loading screen up forever
+  // the app's own torrent engine: a copy with no data (15 s) or too slow (25 s) while loading
+  // is swapped for the next one within the visit's loading budget
   useEffect(() => {
     const tid = current?.torrentId, url = current?.url;
-    if (!tid || !url || firstFrame || runMode !== 'server') return;
-    let slow = 0;
-    const iv = window.setInterval(() => {
+    if (direct || !tid || !url || firstFrame || fatal || runMode !== 'server' || nativeMode === 'on') return;
+    if (loadBudgetRef.current.done || loadBudgetRef.current.exhausted) return;
+    let cancelled = false;
+    const iv = setInterval(() => {
+      if (cancelled) return;
+      const b = loadBudgetRef.current;
+      if (b.done || b.exhausted || b.paused) return;
       fetch(`./api/torrent/stats/${encodeURIComponent(tid)}`).then((r) => r.json()).then((j: { down?: number }) => {
-        slow = (j?.down || 0) < 150_000 ? slow + 1 : 0;
-        if (slow < 5) return;
-        window.clearInterval(iv);
+        if (cancelled) return;
+        const cur = loadBudgetRef.current;
+        if (cur.done || cur.exhausted || cur.paused) return;
+        const now = Date.now();
+        const res = recordTorrentPoll(cur, Number(j?.down) || 0, now, { buffered: videoHasBuffer(video.current) });
+        loadBudgetRef.current = res.next;
+        if (res.action === 'stop') {
+          clearInterval(iv);
+          if (torrentPollTimerRef.current === iv) torrentPollTimerRef.current = undefined;
+          stopLoadBudget();
+          return;
+        }
+        if (res.action !== 'switch') return;
+        clearInterval(iv);
+        if (torrentPollTimerRef.current === iv) torrentPollTimerRef.current = undefined;
         failedUrlsRef.current = [...new Set([...failedUrlsRef.current, url])];
-        const next = (streams && current ? nextBetter(current, streams, failedUrlsRef.current, badStreams(id), {}) : null) || engineFallback(streams, failedUrlsRef.current);
-        if (next) { toast(t('slowSourceSwitching')); setCurrent(next); }
+        const next = (streams && current ? nextBetter(current, streams, failedUrlsRef.current, badStreams(id), {}) : null)
+          || engineFallback(streams, failedUrlsRef.current);
+        const sw = recordAutoSwitch(loadBudgetRef.current, now, { isTorrent: true });
+        loadBudgetRef.current = sw.next;
+        if (next && sw.allowed) {
+          showSwitchingToast(t('slowSourceSwitching'));
+          setCurrent(next);
+        } else if (debridCandidateRef.current) {
+          scheduleDebridRetry(debridCandidateRef.current);
+        } else {
+          stopLoadBudget();
+        }
       }).catch(() => {});
     }, 5000);
-    return () => window.clearInterval(iv);
-  }, [current?.url, firstFrame]); // eslint-disable-line react-hooks/exhaustive-deps
+    torrentPollTimerRef.current = iv;
+    return () => {
+      cancelled = true;
+      clearInterval(iv);
+      if (torrentPollTimerRef.current === iv) torrentPollTimerRef.current = undefined;
+    };
+  }, [direct, current?.url, firstFrame, fatal, nativeMode, retryNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const goNext = useCallback(() => {
     if (!nextEp) return;
@@ -4721,9 +4947,16 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
           debridSleepingRef.current = false;
           debridCandidateRef.current = null;
           debridSinceRef.current = 0;
+          setDebridRetrying(false);
           setDebridPreparing(false);
           setWaiting(false);
           setFirstFrame(true);
+          loadBudgetRef.current = markFirstFrame(loadBudgetRef.current, Date.now());
+          clearTimeout(budgetTimerRef.current);
+          budgetTimerRef.current = undefined;
+          clearInterval(torrentPollTimerRef.current);
+          torrentPollTimerRef.current = undefined;
+          setBudgetExhausted(false);
           // a copy that is really playing is never "won't open": drop an error left over from an earlier copy
           setFatal(false);
           if (holdRef.current && silentListen && canHear(e.currentTarget)) {
@@ -4891,7 +5124,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         <div className="pl-status">
           <div className="box">
             <IconAlert width={48} height={48} />
-            <h3>{t('playError')}</h3>
+            <h3>{budgetExhausted ? t('noWorkingCopy') : t('playError')}</h3>
+            {budgetExhausted ? <p>{t('noWorkingCopyHint')}</p> : null}
             <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
               {!direct ? <button className="btn btn-primary" onClick={() => setSourcesOpen(true)}>{t('sources')}</button> : null}
               <button className="btn btn-glass" onClick={leave}>{t('back')}</button>

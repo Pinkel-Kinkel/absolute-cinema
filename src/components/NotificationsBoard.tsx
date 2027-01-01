@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useLang, useT } from '../i18n';
-import { navigate, titleHref, watchHref } from '../router';
+import { navigate, titleHref, watchHref, withPlay } from '../router';
 import { useStore } from '../store';
 import { localizeSaved } from '../api/meta';
 import type { Item } from '../types';
@@ -116,7 +116,7 @@ export function NotificationsBoard({
     if (alert.videoId) {
       navigate(watchHref(alert.type, alert.itemId, alert.videoId));
     } else {
-      navigate(`${titleHref(alert.type, alert.itemId)}?play=1`);
+      navigate(withPlay(titleHref(alert.type, alert.itemId)));
     }
   };
 

@@ -14,6 +14,7 @@ import {
   tmdbSimilar,
 } from './tmdb';
 import { isNicheLocal } from '../lib/nicheLocal.ts';
+import { likesHolidayTitles } from '../lib/holiday.ts';
 import { idleSave } from '../lib/idleSave.ts';
 import {
   buildProfile,
@@ -46,7 +47,9 @@ export interface ForYouResult {
 }
 
 const TMDB_API = 'https://api.themoviedb.org/3';
-const SEEDS_PER_PAGE = 18;
+// More of the viewer's own titles asked means more picks that several of them agree on (18 titles: 7 of the first 24
+// picks, 36 titles: 14), so one odd neighbour of one title no longer makes the row.
+const SEEDS_PER_PAGE = typeof document !== 'undefined' && document.documentElement.classList.contains('tv') ? 24 : 36;
 const EVIDENCE_KEY = 'ac-taste-v1';
 let evidence = new Map<string, number>();
 try { evidence = new Map(JSON.parse(localStorage.getItem(EVIDENCE_KEY) || '[]')); setTasteEvidence(evidence); } catch { /* first run */ }
@@ -217,6 +220,7 @@ export async function fetchForYouRecommendations(opts: ForYouOptions): Promise<F
     const ranked = recommend(profile, pool, limit, {
       co,
       tasteFirst: true,
+      noHoliday: !likesHolidayTitles(state),
       isDigitalOut: (it) => Boolean(it.tmdbId && peekDigitalOut(it.tmdbId)),
     });
     addToSearchIndex(ranked);
@@ -250,7 +254,7 @@ export async function fetchForYouRecommendations(opts: ForYouOptions): Promise<F
   const ttIds = pool.map((it) => it.imdbId || it.id).filter((id) => /^tt\d+$/.test(id));
   const votes = ttIds.length ? await imdbVotes(ttIds).catch(() => new Map<string, number>()) : new Map<string, number>();
   pool = withRecommendationVotes(pool, votes);
-  let ranked = recommend(profile, pool, limit);
+  let ranked = recommend(profile, pool, limit, { noHoliday: !likesHolidayTitles(state) });
   if (lang === 'he' && ranked.length) ranked = await localizeSaved(ranked, 'he').catch(() => ranked);
   addToSearchIndex(ranked);
   const maxLen = Math.max(0, ...settled.map((a) => a.length));

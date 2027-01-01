@@ -9,8 +9,17 @@ export function isProbedClip(duration?: number, expectedRuntimeSec?: number): bo
     && !!expectedRuntimeSec && Number.isFinite(expectedRuntimeSec) && expectedRuntimeSec > 600
     && duration < expectedRuntimeSec * 0.75;
 }
+/** A fake under a real release group's name: 'Film.2026.1080p.WEB.h264-KOGi' that holds only 'readme/readme.mkv'. */
+const FAKE_FILE = /(?:^|[\s/\\])(?:readme|read[\s._-]me|password|instructions?|setup|install)\.(?:mkv|mp4|avi|exe|zip|rar|iso)\b/im;
+/** New films only: cinema sound under a clean name ('LiNE'), a local dub laid over a recording ('WEB-DL [Ukr Dub]'), 280 MB of '1080p'. */
+const RELABELLED = /(?:^|[\s._-])LiNE(?=$|[\s._-])|\[[^\]]*\b[Dd]ub\]/;
+function relabelled(s: Source): boolean {
+  const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
+  return RELABELLED.test(text) || (!!s.sizeBytes && s.sizeBytes < 6e8 && /\b(?:2160p|1080p|4k|uhd)\b/i.test(text));
+}
 function ownReason(s: Source, title: string): QualityGateReason | null {
   const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
+  if (FAKE_FILE.test(text)) return 'extra';
   if (isExtra(text, title)) return 'extra';
   if (isForeignHardSub(text) || isHardCodedSub(text)) return 'hardsub';
   if (isCamRip(text, title) || (s.qualityLabel === 'CAM' && !(title && isCamRip(title)))) return 'cam';
@@ -57,25 +66,29 @@ export function tooEarlyForDigital(releaseDate?: string, now = new Date(), digit
 
 /** Input is ranked: preserve that order when choosing the least-bad copy. */
 export function qualityGateDecision<T extends Source>(sources: T[], title = '', siblings: Source[] = sources, releaseDate?: string, digitalDate?: string, now = new Date()) {
-  if (sources.length && tooEarlyForDigital(releaseDate, now, digitalDate)) {
+  const own = title.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  // add-ons sometimes slip in a different film; only checked for Latin titles (a Hebrew name never appears in file names)
+  const sameFilm = (text: string) => own.length < 3 || /[^\x00-\x7f]/.test(title) || text.toLowerCase().replace(/[^a-z0-9]+/g, '').includes(own);
+  const copies = properCopies(sources, title, siblings, sameFilm);
+  // no copies at all during the cinema run: the same answer, asked again next time
+  if (!sources.length && inCinemaRun(releaseDate, now, digitalDate)) return { blocked: true, selected: sources[0], reason: 'cam' as QualityGateReason, early: true, ok: (_s: Source) => false };
+  if (sources.length && tooEarlyForDigital(releaseDate, now, digitalDate) && copies < EARLY_COPIES) {
     // every copy is suspect this early: the gate shows 'still looking for a real copy'
     return { blocked: true, selected: sources[0], reason: (qualityGateReason(sources[0], title, siblings) || 'cam') as QualityGateReason, early: true, ok: (_s: Source) => false };
   }
   // still in its cinema run: a copy whose name does not say where it came from (WEB-DL, Blu-ray, a streaming
   // service) is almost always a recording with the tags dropped ('Ebenezer.2026 mp4 1080p', 'Clean-NoADS')
-  const recent = inCinemaRun(releaseDate, now, digitalDate);
-  const own = title.toLowerCase().replace(/[^a-z0-9]+/g, '');
-  // add-ons sometimes slip in a different film; only checked for Latin titles (a Hebrew name never appears in file names)
-  const sameFilm = (text: string) => own.length < 3 || /[^\x00-\x7f]/.test(title) || text.toLowerCase().replace(/[^a-z0-9]+/g, '').includes(own);
+  // (out digitally too: the recordings from its cinema weeks are still around, so once there are real copies only those count)
+  const recent = inCinemaRun(releaseDate, now, digitalDate) || (copies >= FEW_COPIES && inCinemaRun(releaseDate, now));
   const named = (s: Source) => {
     if (!recent) return true;
     const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
-    return hasProperSource(text) && sameFilm(text);
+    return hasProperSource(text) && sameFilm(text) && !relabelled(s);
   };
   // a new film with only one or two properly named copies (no digital release yet) is almost always
   // a cinema recording relabelled: real WEB-DL / Blu-ray releases come in many copies at once
   const scarce = !!sources.length && recentRelease(releaseDate, now, digitalDate)
-    && properCopies(sources, title, siblings, sameFilm) < FEW_COPIES;
+    && copies < FEW_COPIES;
   const passes = (s: Source) => !scarce && !qualityGateReason(s, title, siblings) && named(s);
   const proper = sources.find(passes);
   const selected = proper || sources[0];
@@ -87,6 +100,9 @@ export function qualityGateDecision<T extends Source>(sources: T[], title = '', 
 
 /** Fewer distinct properly named copies than this, on a new film with no digital release, reads as a recording. */
 export const FEW_COPIES = 3;
+/** In a film's first three weeks: this many distinct real copies can only mean it is out at home, whatever TMDB says
+ *  (checked 2027-01-01: films only in cinemas had 0-2 left after the fakes, films out at home 16 and more). */
+export const EARLY_COPIES = 6;
 /** Days after the cinema release during which a scarce film is still suspect. */
 export const SCARCE_DAYS = 180;
 function recentRelease(releaseDate?: string, now = new Date(), digitalDate?: string): boolean {
@@ -100,7 +116,7 @@ function properCopies(sources: Source[], title: string, siblings: Source[], same
   const seen = new Set<string>();
   for (const s of sources) {
     const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
-    if (qualityGateReason(s, title, siblings) || !hasProperSource(text) || !sameFilm(text)) continue;
+    if (qualityGateReason(s, title, siblings) || relabelled(s) || !hasProperSource(text) || !sameFilm(text)) continue;
     seen.add(s.sizeBytes ? 'sz' + Math.round(s.sizeBytes / 1e7) : 'nm' + (s.filename || s.title).toLowerCase());
   }
   return seen.size;
@@ -119,7 +135,7 @@ export interface QualityGateCache { blocked: boolean; reason: QualityGateReason 
 const PREFIX = 'ac-quality-gate:';
 const TTL = 24 * 60 * 60 * 1000;
 /** Raised whenever the gate's rules change: answers saved under older rules are worked out again. */
-const GATE_VERSION = 2;
+const GATE_VERSION = 3;
 /** Minimum interval between automatic Detail page background stream probes for the same title. */
 export const QUALITY_GATE_PROBE_TTL = 6 * 60 * 60 * 1000;
 export function cacheQualityGate(type: string, videoId: string, decision: Pick<QualityGateCache, 'blocked' | 'reason'> & { early?: boolean }) {

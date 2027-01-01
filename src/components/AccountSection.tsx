@@ -200,6 +200,21 @@ export function PairingCodeBox({ onCancel, onPaired, compact = false, slotId }: 
     return () => clearInterval(id);
   }, [session, expired]);
 
+  // a TV's live connection can drop without a word: also ask every few seconds whether the phone approved
+  useEffect(() => {
+    if (!session || expired) return;
+    const id = window.setInterval(() => { void session.checkNow(); }, 4000);
+    return () => clearInterval(id);
+  }, [session, expired]);
+
+  const isTv = document.documentElement.classList.contains('tv');
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  // the button the remote was on is replaced when the code arrives
+  useEffect(() => {
+    if (!isTv || !session || (document.activeElement && document.activeElement !== document.body)) return;
+    boxRef.current?.querySelector<HTMLElement>('.acct-actions button')?.focus({ preventScroll: true });
+  }, [isTv, session]);
+
   const copyLink = async () => {
     if (!session) return;
     try {
@@ -213,7 +228,7 @@ export function PairingCodeBox({ onCancel, onPaired, compact = false, slotId }: 
   const remaining = session ? Math.max(0, session.expiresAt - now) : 0;
 
   return (
-    <div className={`acct-pair-box${compact ? ' compact' : ''}`}>
+    <div ref={boxRef} className={`acct-pair-box${compact ? ' compact' : ''}`}>
       {busy ? (
         <div className="acct-pair-loading">
           <div className="spinner" style={{ width: 28, height: 28, margin: 0 }} />
@@ -256,7 +271,7 @@ export function PairingCodeBox({ onCancel, onPaired, compact = false, slotId }: 
                 <button type="button" className="btn btn-accent btn-sm" onClick={start}>{t('accountNewCode')}</button>
               ) : (
                 <>
-                  <button type="button" className="btn btn-glass btn-sm" onClick={copyLink}>{t('accountCopyLink')}</button>
+                  {isTv ? null : <button type="button" className="btn btn-glass btn-sm" onClick={copyLink}>{t('accountCopyLink')}</button>}
                   <button type="button" className="btn btn-glass btn-sm" onClick={start}>{t('accountNewCode')}</button>
                 </>
               )}

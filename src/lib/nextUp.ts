@@ -1,5 +1,6 @@
 // What a series the viewer follows needs next: an episode that is out, one that is still to come, or nothing.
 import type { HistoryEntry } from '../types';
+import { isStorySeries } from './stories.ts';
 import { compareEpisodes, normalizeAirDate, parseVideoIdEpisode, pickLatestAiredEpisode, toDateKey, type EpisodeRef, type SeriesAirInfo } from './newEpisode.ts';
 
 type Ep = { season: number; episode: number };
@@ -56,8 +57,10 @@ export function nextUp(h: HistoryEntry | undefined, air: SeriesAirInfo | null | 
   const furthest = [...done].map((k) => k.split(':').map(Number)).map(([season, episode]) => ({ season, episode })).sort(compareEpisodes)[done.size - 1];
   let cur: Ep = last && done.has(key(last)) ? last : furthest;
 
+  // each season a story of its own: the next story is not 'the next episode'
+  const only = isStorySeries(h.item) ? cur.season : 0;
   const aired = (air.episodes || [])
-    .filter((e) => e.season > 0 && e.episode > 0 && normalizeAirDate(e.released) && normalizeAirDate(e.released)! <= today)
+    .filter((e) => e.season > 0 && (!only || e.season === only) && e.episode > 0 && normalizeAirDate(e.released) && normalizeAirDate(e.released)! <= today)
     .sort(compareEpisodes);
   if (aired.length) {
     const next = aired.find((e) => compareEpisodes(e, cur) > 0 && !done.has(key(e)));
@@ -65,12 +68,24 @@ export function nextUp(h: HistoryEntry | undefined, air: SeriesAirInfo | null | 
   } else {
     for (let i = 0; i < 3000; i++) {
       cur = after(cur, air);
-      if (compareEpisodes(cur, latest) > 0) break;
+      if (compareEpisodes(cur, latest) > 0 || (only && cur.season !== only)) break;
       if (!done.has(key(cur))) return { kind: 'episode', ...cur, airDate: compareEpisodes(cur, latest) === 0 ? latest.airDate : undefined };
     }
   }
   const soon = upcoming(air, latest, today);
-  return soon ? { kind: 'soon', ...soon } : { kind: 'done' };
+  return soon && (!only || soon.season === only) ? { kind: 'soon', ...soon } : { kind: 'done' };
+}
+
+/** A longer pause than this inside a season is a break between its parts, not a weekly wait. */
+export const BREAK_DAYS = 60;
+/** The season on air now is not over: another of its episodes is days or weeks away. */
+export function stillAiring(next: NextUp | undefined, air: SeriesAirInfo | undefined, now = new Date()): boolean {
+  if (next?.kind !== 'soon' || !air) return false;
+  const last = pickLatestAiredEpisode(air, toDateKey(now));
+  if (!last?.airDate || last.season !== next.season) return false;
+  const days = (a: string, b: string) => (Date.parse(a) - Date.parse(b)) / 864e5;
+  // no date announced yet: as long as episodes came out lately
+  return next.airDate ? days(next.airDate, last.airDate) <= BREAK_DAYS : days(toDateKey(now), last.airDate) <= 14;
 }
 
 /** The id of another episode of the same series: "tt1:1:2" -> "tt1:1:3". */

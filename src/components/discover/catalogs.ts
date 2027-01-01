@@ -6,6 +6,7 @@ import { cinemetaCatalog, isAnimeLike, unescapeHtml } from '../../api/cinemeta';
 import { getJson, withTimeout } from '../../api/http';
 import { hebrewNames, localizeSaved, searchTitles } from '../../api/meta';
 import { fetchForYouRecommendations } from '../../api/forYou';
+import { likesHolidayTitles } from '../../lib/holiday';
 import { dropUnknown } from '../../lib/obscure';
 import { fromTmdb, genreToTmdb, img as tmdbImg, isNicheRegional, peekDigitalOut, peekImdbTmdbMap, proxyTmdbImg } from '../../api/tmdb';
 import { tFor } from '../../i18n';
@@ -796,13 +797,13 @@ async function fetchTmdbDiscover(opts: {
 
   if (mode === 'popular') {
     params.sort_by = 'popularity.desc';
-    params['vote_count.gte'] = anime ? 25 : year ? 20 : genre ? 100 : t === 'tv' ? 400 : 80;
+    params['vote_count.gte'] = anime ? 25 : year ? 50 : t === 'tv' ? (genre ? 100 : 400) : 200;
   } else if (mode === 'new') {
     const dateKey = t === 'movie' ? 'primary_release_date' : 'first_air_date';
     params.sort_by = `${dateKey}.desc`;
     params[`${dateKey}.lte`] = today;
     if (!year) params[`${dateKey}.gte`] = yearAgo;
-    params['vote_count.gte'] = year ? 5 : anime ? 8 : 20;
+    params['vote_count.gte'] = anime ? 8 : t === 'tv' ? 50 : 100;
   } else {
     params.sort_by = 'vote_average.desc';
     params['vote_count.gte'] = minTopVotes;
@@ -965,6 +966,7 @@ async function fetchDiscoverPageRaw(opts: Parameters<typeof fetchDiscoverPage>[0
     const known = await wellKnownOnly(res.items);
     const profile = buildProfile(getState(), peekImdbTmdbMap());
     const items = recommend(profile, known, known.length, {
+      noHoliday: !likesHolidayTitles(getState()),
       isDigitalOut: (it) => Boolean(it.tmdbId && peekDigitalOut(it.tmdbId)),
     }) as typeof known;
     return { ...res, items };

@@ -3,6 +3,8 @@
 import type { AppState, Item } from '../types';
 import { isNicheLocal } from './nicheLocal.ts';
 import { tooEarlyForDigital } from './qualityGate.ts';
+import { storyKeysSeen } from './stories.ts';
+import { isHolidayTitle } from './holiday.ts';
 import { savedKeys } from './savedDedupe.ts';
 
 type Sig = { f: Map<string, number>; sq: Record<string, number>; v: number };
@@ -21,6 +23,8 @@ export interface RecommendOptions {
   isDigitalOut?: (it: Item) => boolean;
   /** Titles nobody's taste points at (all-time lists) only fill the places the viewer's own titles leave empty. */
   tasteFirst?: boolean;
+  /** Leave Christmas films out (viewers who never liked any). */
+  noHoliday?: boolean;
 }
 
 /** How many of the viewer's own titles lead to each title (key -> count), from the last Top Picks. */
@@ -169,6 +173,7 @@ export function buildProfile(s: AppState, imdbToTmdb?: ReadonlyMap<string, strin
     const merged = mergeItem(h.item, items[h.item.id]);
     remember(merged);
     addAllKeys(seen, merged, imdbToTmdb);
+    for (const k of storyKeysSeen(h)) seen.add(k);
     const finishedEps = Object.values(h.videos || {}).filter((v) => v.finished).length;
     if (merged.type === 'movie') add(merged, h.finished ? 2 : h.duration && h.position / h.duration > 0.3 ? 0.8 : 0.2);
     else add(merged, finishedEps >= 3 ? 2.5 : finishedEps >= 1 ? 1.2 : 0.4);
@@ -407,6 +412,7 @@ export function recommend(p: Profile, pool: Item[], limit = 24, opts: RecommendO
     if (keys.some((k) => p.seen.has(k) || p.disliked.has(k))) continue;
     if (isUnwatchable(it, now, opts.isDigitalOut?.(it) ?? false)) continue;
     if (isNicheLocalItem(it)) continue;
+    if (opts.noHoliday && isHolidayTitle(it)) continue;
     if (!recommendationEligible(it)) continue;
 
     const rating = (it.imdbRating || it.tmdbRating || 6.3) - 6.3;

@@ -1536,7 +1536,8 @@ kbd { min-width: 62px; text-align: center; padding: 3px 8px; border-radius: 7px;
 
 /* TV focus & readability for pairing UI */
 .tv .acct-pair-code { font-size: 52px; letter-spacing: 0.22em; }
-.tv .acct-prompt-card { width: min(680px, 92vw); padding: 32px; }
+.tv .acct-pair-qr-col .acct-qr-frame { width: 300px !important; height: 300px !important; }
+.tv .acct-prompt-card { width: min(900px, 92vw); padding: 32px; }
 .tv .acct-device-row button:focus,
 .tv .acct-actions button:focus,
 .tv .acct-signin-actions button:focus,

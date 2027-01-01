@@ -19,6 +19,7 @@ import { ContinueCard, useProfile } from '../components/Cards';
 import { MyListRow } from '../components/MyListRow';
 import { buildProfile, recommend, seedIsLiked, seedTitle, withRecommendationVotes } from '../lib/recommend';
 import { imdbVotes } from '../api/ratings';
+import { likesHolidayTitles } from '../lib/holiday';
 import { freeFilmItems } from '../api/freeFilms';
 import {
   discoverTypeLabel,
@@ -271,6 +272,7 @@ function BecauseRow({ tab }: { tab: Tab }) {
     const items = await recommendationsFor(seed);
     const fullProfile = buildProfile(getState(), peekImdbTmdbMap());
     return recommend(fullProfile, await recommendationPool(items.filter(tabFilter(tab))), 24, {
+      noHoliday: !likesHolidayTitles(getState()),
       isDigitalOut: (it) => Boolean(it.tmdbId && peekDigitalOut(it.tmdbId)),
     });
   };

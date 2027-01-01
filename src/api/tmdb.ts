@@ -793,15 +793,18 @@ export function earliestDigital(results: any[] | undefined, today = new Date().t
   }
   return out;
 }
+/** One stray listing (a Canadian channel 'streaming' a film in its first week in cinemas) is a mistake in the data:
+ *  a film that really is out at home is offered in several countries at once. */
+const HOME_COUNTRIES = 3;
 /** TMDB often has no digital date for weeks while shops already rent the film: that is a real copy too ('buy' alone can be a pre-order). */
 export function digitalEvidence(releaseDates: any[] | undefined, providers: any, released?: string, today = new Date().toISOString().slice(0, 10)): string | undefined {
   const dated = earliestDigital(releaseDates, today);
   if (dated) return dated;
   if (!released || released > today) return undefined;
   const homes = Object.values(providers?.results || {}) as any[];
-  return homes.some((c) => c?.rent?.length || c?.flatrate?.length || c?.free?.length || c?.ads?.length) ? today : undefined;
+  return homes.filter((c) => c?.rent?.length || c?.flatrate?.length || c?.free?.length || c?.ads?.length).length >= HOME_COUNTRIES ? today : undefined;
 }
-const DIGITAL_KEY = 'ac-digital-v2';
+const DIGITAL_KEY = 'ac-digital-v3'; // v3: answers taken from a single stray listing are asked again
 const DIGITAL_TTL = 12 * 3600e3;
 type DigitalStore = Record<string, { d: string | null; at: number }>;
 let digitalMem: DigitalStore | null = null; // every poster asks on every draw: parse it once

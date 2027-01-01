@@ -205,7 +205,7 @@ function Screens({ introActive }: { introActive: boolean }) {
     case 'movies': page = <Browse tab="movies" />; break;
     case 'series': page = <Browse tab="series" />; break;
     case 'anime': page = <Browse tab="anime" />; break;
-    case 'title': page = <Detail type={parts[1] as Kind} id={parts[2]} autoplay={query.get('play') === '1'} />; key = path + lang; break;
+    case 'title': page = <Detail type={parts[1] as Kind} id={parts[2]} autoplay={query.get('play') === '1'} season={Number(query.get('season')) || undefined} />; key = path + (query.get('season') || '') + lang; break;
     case 'search': page = <Search initial={query.get('q') || ''} autoFocus={query.get('focus') === '1'} />; break;
     case 'downloads': page = <Downloads />; break;
     case 'list': page = <MyList />; break;
@@ -231,7 +231,8 @@ function Screens({ introActive }: { introActive: boolean }) {
       <MobileTabs path={path} />
       <NativeUpdateBanner />
       <Toasts />
-      {head !== 'pair' ? <AccountPrompt /> : null}
+      {/* Settings and Profiles show a pairing code of their own: two at once cancelled each other, and the code on the screen was dead */}
+      {head !== 'pair' && head !== 'settings' && head !== 'profiles' ? <AccountPrompt /> : null}
       {dropping ? <div className="drop-overlay"><div>{t('dropToPlay')}</div></div> : null}
     </div>
     </MotionConfig>

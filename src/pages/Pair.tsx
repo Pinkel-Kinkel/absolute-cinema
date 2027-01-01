@@ -16,6 +16,10 @@ import { GoogleLogo } from '../components/AccountSection';
 import { IconCheck } from '../components/Icons';
 import { Spinner, toast } from '../components/ui';
 
+/** Codes approved since the app was opened: the Android app opens the scanned link several times while it starts, and a
+ *  second look at a used code said 'not found' although the TV was already signed in. */
+const approved = new Map<string, string>();
+
 /**
  * Dedicated pairing confirmation page opened by QR codes: /#/pair?code=XXXX.
  * Signs the user into Google if needed, previews the waiting device, and approves pairing.
@@ -31,13 +35,13 @@ export function Pair({ initialCode }: { initialCode: string }) {
   const [busy, setBusy] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [error, setError] = useState('');
-  const [doneDevice, setDoneDevice] = useState<string | null>(null);
+  const [doneDevice, setDoneDevice] = useState<string | null>(() => approved.get(normalizePairCode(initialCode)) ?? null);
   // Opened from the phone/TV app's 'Sign in with Gmail' (…&auto=1): approve by itself once signed in.
   const auto = new URLSearchParams(location.hash.split('?')[1] || '').get('auto') === '1';
   // The TV's QR scanned with the phone camera opens this page in the phone's browser; the phone app
   // is already signed in, so offer to continue there (absolutecinema://pair, new APK).
-  const inPhoneBrowser = /Android/i.test(navigator.userAgent) && !(window as any).Capacitor?.isNativePlatform?.() && !auto;
-  const appLink = `intent://pair?code=${encodeURIComponent(code)}#Intent;scheme=absolutecinema;package=app.cinema.player;end`;
+  const inPhoneBrowser = /Android/i.test(navigator.userAgent) && !(window as any).Capacitor?.isNativePlatform?.() && !auto && !/[?&]web=1/.test(location.hash);
+  const appLink = `intent://pair?code=${encodeURIComponent(code)}#Intent;scheme=absolutecinema;package=app.cinema.player;S.browser_fallback_url=${encodeURIComponent(`${location.origin}${location.pathname}#/pair?code=${code}&web=1`)};end`;
   useEffect(() => {
     if (inPhoneBrowser && isPairCodeValid(code)) { try { location.href = appLink; } catch { /* stay here */ } }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -45,7 +49,7 @@ export function Pair({ initialCode }: { initialCode: string }) {
 
   useEffect(() => {
     const norm = normalizePairCode(initialCode);
-    if (norm) setCode(norm);
+    if (norm) { setCode(norm); setDoneDevice(approved.get(norm) ?? null); }
   }, [initialCode]);
 
   // Once signed in and a full 6-char code is present, load the waiting device's info
@@ -104,6 +108,7 @@ export function Pair({ initialCode }: { initialCode: string }) {
     setError('');
     try {
       const res = await approvePairingCode(norm);
+      approved.set(norm, res.deviceName);
       setDoneDevice(res.deviceName);
       toast(`${t('accountDeviceLinked')}: ${res.deviceName}`);
     } catch (err: any) {

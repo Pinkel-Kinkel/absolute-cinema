@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { storyOf } from './lib/stories.ts';
 
 function current() {
   const h = location.hash.replace(/^#/, '') || '/';
@@ -61,7 +62,11 @@ export function parseRoute(path: string) {
   return { parts, query, path: p };
 }
 
-export const titleHref = (type: string, id: string) => `/title/${type}/${encodeURIComponent(id)}`;
+export const titleHref = (type: string, id: string) => {
+  const st = type === 'series' ? storyOf({ id, type }) : undefined; // one story of an anthology: its season of the whole
+  return st ? `/title/series/${st.imdb}?season=${st.season}` : `/title/${type}/${encodeURIComponent(id)}`;
+};
+export const withPlay = (href: string) => href + (href.includes('?') ? '&' : '?') + 'play=1';
 export const watchHref = (type: string, id: string, videoId: string, extra = '') =>
   `/watch/${type}/${encodeURIComponent(id)}/${encodeURIComponent(videoId)}${extra}`;
 

@@ -24,6 +24,7 @@ import { tvLogo, tvSized } from '../lib/tvRow';
 import { peekDigitalOut, proxyTmdbImg } from '../api/tmdb';
 import { sameTitle } from '../lib/historyIndex';
 import { readQualityGate } from '../lib/qualityGate';
+import { artAt, wholeArtWidth } from '../lib/heroArt';
 import './hero.css';
 
 const SLIDE_MS = 9000;
@@ -68,14 +69,34 @@ function useHebrewDescription(it: Item | undefined, lang: string) {
   return d;
 }
 
+/** The address of a banner picture at this screen's size (TVs keep the light one their banner box needs). */
+function sizedArt(src: string | undefined, phone = false): string | undefined {
+  const url = viaProxy(src);
+  if (!url || document.documentElement.classList.contains('tv')) return url;
+  return artAt(url, phone ? Math.min(innerWidth, 440) : wholeArtWidth(innerWidth, innerHeight), devicePixelRatio);
+}
+
 /** The banner's picture: when one address fails it is asked for once more, then the next one is used. */
 function HeroBackdrop({ sources }: { sources: (string | undefined)[] }) {
-  const urls = [...new Set(sources.map(viaProxy).filter((u): u is string => !!u))];
+  const tv = document.documentElement.classList.contains('tv');
+  const [, resized] = useState(0);
+  useEffect(() => {
+    if (tv) return;
+    let id = 0;
+    const on = () => { clearTimeout(id); id = window.setTimeout(() => resized((x) => x + 1), 300); };
+    window.addEventListener('resize', on);
+    return () => { clearTimeout(id); window.removeEventListener('resize', on); };
+  }, [tv]);
+  // the picture at this screen's size first, the plain address if that one is missing
+  const urls = [...new Set(sources.flatMap((s) => [sizedArt(s), viaProxy(s)]).filter((u): u is string => !!u))];
   const [failed, setFailed] = useState<Record<string, number>>({});
   const src = urls.find((u) => (failed[u] || 0) < 2);
   if (!src) return null;
   const n = failed[src] || 0;
-  return <img key={src + n} src={src} alt="" decoding="async" onError={() => setTimeout(() => setFailed((m) => ({ ...m, [src]: n + 1 })), n ? 0 : 1200)} />;
+  const img = <img key={src + n} className="hero-art" src={src} alt="" decoding="async" onError={() => setTimeout(() => setFailed((m) => ({ ...m, [src]: n + 1 })), n ? 0 : 1200)} />;
+  if (tv) return img;
+  // the whole picture, never cropped; a banner wider than it is filled by its own colours behind it
+  return <><img key={'fill' + src} className="hero-fill" src={artAt(src, 300)} alt="" aria-hidden />{img}</>;
 }
 
 export function Hero({
@@ -149,23 +170,23 @@ export function Hero({
   useEffect(() => {
     if (isTv) return;
     const next = list[(i + 1) % Math.max(1, list.length)];
-    const src = isPhone ? viaProxy(next?.poster || next?.background) : next?.background;
+    const src = isPhone ? sizedArt(next?.poster || next?.background, true) : sizedArt(next?.background);
     if (src) { const im = new Image(); im.src = src; }
   }, [i, list, isPhone, isTv]);
 
   const go = (d: number) => setI((x) => (x + d + list.length) % Math.max(1, list.length));
   // Pre-decode adjacent slides on desktop only (TV decodes on demand to avoid main-thread stalls)
   useEffect(() => {
-    if (isTv || list.length < 2) return;
+    if (isTv || isPhone || list.length < 2) return;
     for (const d of [1, -1]) {
       const next = list[(i + d + list.length) % list.length];
       if (!next?.background) continue;
       const pic = new Image();
       pic.decoding = 'async';
-      pic.src = next.background;
+      pic.src = sizedArt(next.background)!;
       pic.decode?.().catch(() => {});
     }
-  }, [i, list, isTv]);
+  }, [i, list, isTv, isPhone]);
   const swipe = useRef<{ x: number; y: number } | null>(null);
   const swiped = useRef(false);
   const rtl = lang === 'he';
@@ -320,12 +341,11 @@ export function Hero({
   });
 
   if (isPhone) {
-    const bgProxy = viaProxy(it.background);
-    const posterCandidates = [curMeta?.poster, it.poster, it.background]
-      .map(viaProxy)
+    const bgProxy = sizedArt(it.background, true);
+    const posterCandidates = [sizedArt(curMeta?.poster, true), sizedArt(it.poster, true), viaProxy(it.poster), bgProxy, viaProxy(it.background)]
       .filter((u): u is string => Boolean(u));
     const cardArt = posterCandidates.find((u) => !failedPosters[u]) || bgProxy || '';
-    const isPosterArt = Boolean(cardArt && cardArt !== bgProxy);
+    const isPosterArt = Boolean(cardArt && cardArt !== bgProxy && cardArt !== viaProxy(it.background));
     const typeLabel = it.anime ? t('anime') : it.type === 'series' ? t('seriesSingle') : t('movieSingle');
     const genres = (it.genres?.length ? it.genres : curMeta?.genres) || [];
     const phoneTags = [...new Set([typeLabel, ...genres.map((g) => genreLabel(g, lang))].filter(Boolean))].slice(0, 4);
