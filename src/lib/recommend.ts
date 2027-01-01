@@ -665,6 +665,16 @@ export function isRecommendationCatalog(catalog: { id: string; label: string }):
   return /pick|for ?you|recommend|because|similar|watchly|\brec\b|מומלץ|בשבילך/i.test(`${catalog.label} ${catalog.id}`);
 }
 
+/** An add-on's general "Top Picks for You" (not "Because you watched..."): the app's own picks take its place. */
+export function isTopPicksCatalog(catalog: { id: string; label: string }): boolean {
+  return /top.?picks|for.?you|בשבילך/i.test(`${catalog.label} ${catalog.id}`) && !/because|similar|like/i.test(catalog.label);
+}
+
+/** "New": what came out lately, so the films now in cinemas belong in it. */
+export function isNewCatalog(catalog: { id: string; label: string; builtinKind?: string }): boolean {
+  return catalog.builtinKind === 'new' || /^\s*(new|new releases|new movies|חדש|חדשים)\s*$/i.test(catalog.label);
+}
+
 /** Big new cinema releases belong at the top of Popular/Trending movie lists, never Top Picks or Top Rated. */
 export function shouldPrependNewBigFilms(
   type: string,
@@ -675,5 +685,6 @@ export function shouldPrependNewBigFilms(
   if (type !== 'movie' || cursor !== 0 || year) return false;
   if (catalog.builtinKind === 'forYou' || catalog.builtinKind === 'top' || isRecommendationCatalog(catalog)) return false;
   if (/rated|מדורג/i.test(catalog.label)) return false;
+  if (isNewCatalog(catalog)) return true;
   return /popular|trending|פופולרי|חם|\btop\b/i.test(`${catalog.label} ${catalog.id} ${catalog.builtinKind || ''}`);
 }

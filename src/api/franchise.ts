@@ -1,5 +1,5 @@
 // Film series (the next film) and franchises (spin-off shows shown as extra "seasons").
-import { api } from './backendClient';
+import { slowApi } from './slowApi';
 import { getState } from '../store';
 import { tmdbCollectionByImdb } from './tmdb';
 import type { Episode, Item, Kind, Lang } from '../types';
@@ -13,7 +13,7 @@ export function getFranchise(imdb: string, type: Kind): Promise<Franchise> {
   const k = `${lang}|${tmdbKey}|${type}|${imdb}`;
   if (!cache.has(k)) {
     const none: Franchise = { collection: [], related: [], next: null, prev: null };
-    const wiki: Promise<Franchise> = api(`/api/franchise?imdb=${imdb}&type=${type}`).then((r) => r.json()).then((j) => ({ ...none, ...j }));
+    const wiki: Promise<Franchise> = slowApi(`/api/franchise?imdb=${imdb}&type=${type}`).then((j) => ({ ...none, ...j }));
     // Wikidata can take a minute; TMDB alone already knows a film's series
     const p = type !== 'movie' || !tmdbKey ? wiki : tmdbCollectionByImdb(tmdbKey, lang, imdb).catch(() => []).then(async (parts) => {
       if (parts.length < 2) return wiki;

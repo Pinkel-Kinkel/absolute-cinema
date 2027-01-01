@@ -11,6 +11,7 @@ import {
   recommend,
   seedTitle,
   selectSeeds,
+  isTopPicksCatalog,
   shouldPrependNewBigFilms,
 } from '../src/lib/recommend.ts';
 import type { AppState, HistoryEntry, Item } from '../src/types.ts';
@@ -257,5 +258,11 @@ test('Discover never prepends in-cinema newBigFilms onto Top Picks or Top Rated 
   assert.equal(shouldPrependNewBigFilms('movie', { id: 'top', label: 'הכי מדורג בכל הזמנים', builtinKind: 'top' }, '', 0), false);
   assert.equal(shouldPrependNewBigFilms('movie', { id: 'popular', label: 'Popular', builtinKind: 'popular' }, '', 0), true);
   assert.equal(shouldPrependNewBigFilms('movie', { id: 'popular', label: 'פופולרי', builtinKind: 'popular' }, '', 0), true);
+  assert.equal(shouldPrependNewBigFilms('movie', { id: 'addon:x:movie:new', label: 'New' }, '', 0), true);
+  assert.equal(shouldPrependNewBigFilms('series', { id: 'addon:x:series:new', label: 'New' }, '', 0), false);
+  assert.ok(isTopPicksCatalog({ id: 'addon:x:movie:picks', label: 'Top Picks for You' }));
+  assert.ok(isTopPicksCatalog({ id: 'a', label: 'מומלץ בשבילך' }));
+  assert.ok(!isTopPicksCatalog({ id: 'a', label: 'Because you watched Dark' }));
+  assert.ok(!isTopPicksCatalog({ id: 'a', label: 'Popular' }));
   assert.equal(shouldPrependNewBigFilms('series', { id: 'popular', label: 'Popular', builtinKind: 'popular' }, '', 0), false);
 });

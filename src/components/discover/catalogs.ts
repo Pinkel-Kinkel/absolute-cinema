@@ -6,11 +6,11 @@ import { cinemetaCatalog, isAnimeLike, unescapeHtml } from '../../api/cinemeta';
 import { getJson, withTimeout } from '../../api/http';
 import { hebrewNames, localizeSaved, searchTitles } from '../../api/meta';
 import { fetchForYouRecommendations } from '../../api/forYou';
-import { likesHolidayTitles } from '../../lib/holiday';
+import { isHolidayTitle, likesHolidayTitles } from '../../lib/holiday';
 import { dropUnknown } from '../../lib/obscure';
 import { fromTmdb, genreToTmdb, img as tmdbImg, isNicheRegional, peekDigitalOut, peekImdbTmdbMap, proxyTmdbImg } from '../../api/tmdb';
 import { tFor } from '../../i18n';
-import { buildProfile, isRecommendationCatalog, recommend, shouldPrependNewBigFilms, wellKnownEnough, withRecommendationVotes } from '../../lib/recommend';
+import { buildProfile, isNewCatalog, isRecommendationCatalog, isTopPicksCatalog, recommend, shouldPrependNewBigFilms, wellKnownEnough, withRecommendationVotes } from '../../lib/recommend';
 export { isRecommendationCatalog, shouldPrependNewBigFilms };
 import { DAILY_TV_GENRES, isNicheLocal } from '../../lib/nicheLocal.ts';
 import { imdbVotes } from '../../api/ratings';
@@ -917,23 +917,35 @@ async function wellKnownOnly<T extends Item>(items: T[]): Promise<T[]> {
   return (withRecommendationVotes(items, votes) as T[]).filter(wellKnownEnough);
 }
 
+/** Christmas films only for those who like them. */
+const wanted = (it: Item) => !isHolidayTitle(it) || likesHolidayTitles(getState());
+
 /** The big new films (in cinemas, or out in the next three weeks) have too few votes for any popular list,
  *  yet people look for them: the most popular few go on top of the first page; their posters say there is no stream yet. */
-async function newBigFilms(genre: string): Promise<Item[]> {
+async function newBigFilms(genre: string, fresh = false): Promise<Item[]> {
   const { tmdbKey: key, lang } = getState().settings;
   if (!key) return [];
   const day = (d: number) => new Date(Date.now() + d * 864e5).toISOString().slice(0, 10);
   const j = await tmdbReq('/discover/movie', key, {
     language: lang === 'he' ? 'he-IL' : 'en-US', page: 1, include_adult: 'false',
     with_genres: genre ? genreToTmdb('movie', genre) : undefined, sort_by: 'popularity.desc',
-    'primary_release_date.gte': day(-45), 'primary_release_date.lte': day(21),
+    'primary_release_date.gte': day(fresh ? -75 : -45), 'primary_release_date.lte': day(fresh ? 0 : 21),
+    'vote_count.gte': fresh ? 20 : undefined,
   }).catch(() => null);
   // world-wide releases only: TMDB popularity is inflated by local hits (Indian, Turkish...), which the user never wants here
   const res = ((j?.results || []) as any[]).filter((r) => r.poster_path && r.original_language === 'en');
   // only real crowd-pullers: well above the median of the coming/new films
   const pops = res.map((r) => Number(r.popularity) || 0).sort((a, b) => a - b);
-  const bar = Math.max(40, (pops[pops.length >> 1] || 0) * 2.5);
-  const out = res.filter((r) => Number(r.popularity) >= bar).slice(0, 6).map((r) => fromTmdb(r, 'movie'));
+  // some add-ons pick the year of "New" through the genre list
+  const onlyYear = /^\d{4}$/.test(genre) ? genre : '';
+  const bar = fresh ? 0 : Math.max(40, (pops[pops.length >> 1] || 0) * 2.5);
+  const found = res.filter((r) => Number(r.popularity) >= bar).slice(0, fresh ? 15 : 6).map((r) => fromTmdb(r, 'movie')).filter((it) => wanted(it) && (!onlyYear || it.year === onlyYear));
+  // the IMDb id, so the same film further down the add-on's list is recognised
+  const out = await Promise.all(found.map(async (it) => {
+    const ext = it.tmdbId ? await withTimeout(tmdbReq(`/movie/${it.tmdbId}/external_ids`, key, {}), 2500).catch(() => null) : null;
+    const imdbId = it.imdbId || ext?.imdb_id || undefined;
+    return imdbId ? { ...it, id: imdbId, imdbId } : it;
+  }));
   addToSearchIndex(out);
   return out;
 }
@@ -949,7 +961,7 @@ export async function fetchDiscoverPage(opts: {
   const { type, catalog, genre, year, cursor } = opts;
   const page = await fetchDiscoverPageRaw(opts);
   if (!shouldPrependNewBigFilms(type, catalog, year, cursor)) return page;
-  const fresh = await newBigFilms(genre).catch(() => [] as Item[]);
+  const fresh = await newBigFilms(genre, isNewCatalog(catalog)).catch(() => [] as Item[]);
   const keyOf = (it: Item) => `${(it.name || '').toLowerCase().replace(/[^a-z0-9\u0590-\u05ff]+/g, '')}|${it.year || ''}`;
   const have = new Set(page.items.flatMap((it) => [it.id, it.imdbId, keyOf(it)].filter(Boolean)));
   const add = fresh.filter((it) => !have.has(it.id) && !(it.imdbId && have.has(it.imdbId)) && !have.has(keyOf(it)));
@@ -958,10 +970,15 @@ export async function fetchDiscoverPage(opts: {
 
 async function fetchDiscoverPageRaw(opts: Parameters<typeof fetchDiscoverPage>[0]): Promise<DiscoverPageResult> {
   const { type, catalog, genre, year, cursor } = opts;
+  // an add-on's "Top Picks for You" does not know what was watched and rated here; the app's own picks do
+  if (catalog.source === 'addon' && type !== 'collections' && isTopPicksCatalog(catalog) && getState().settings.tmdbKey && buildProfile(getState()).signals >= 2) {
+    const own = await fetchForYouPage(type, genre, year, cursor).catch(() => null);
+    if (own && (own.items.length || cursor > 0)) return own;
+  }
   if (catalog.source === 'addon') {
     const res = await fetchAddonCatalogPage(catalog, genre, year, cursor);
     // nothing with a hundred ratings in a general list (a year picked by hand still shows everything)
-    if (!isRecommendationCatalog(catalog)) return catalog.isCollection || year ? res : { ...res, items: await dropUnknown(res.items) };
+    if (!isRecommendationCatalog(catalog)) return catalog.isCollection || year ? res : { ...res, items: (await dropUnknown(res.items)).filter(wanted) };
     // an add-on's own picks come ordered by rating; filter seen/unwatchable/niche and order by taste here
     const known = await wellKnownOnly(res.items);
     const profile = buildProfile(getState(), peekImdbTmdbMap());
@@ -975,7 +992,8 @@ async function fetchDiscoverPageRaw(opts: Parameters<typeof fetchDiscoverPage>[0
   if (kind === 'forYou') {
     return fetchForYouPage(type, genre, year, cursor);
   }
-  return fetchStandardPage(type, kind, genre, year, cursor);
+  const std = await fetchStandardPage(type, kind, genre, year, cursor);
+  return year ? std : { ...std, items: std.items.filter(wanted) };
 }
 
 // ---------- Collection detail loader (addon /meta/collections/{id}.json first -> videos & links) ----------

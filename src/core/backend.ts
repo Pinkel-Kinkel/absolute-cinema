@@ -210,6 +210,8 @@ async function writeImdbIdb(at: number, buf: ArrayBuffer): Promise<void> {
   });
 }
 
+const LATER_MS = 1500;
+
 export function createBackend(ctx: Ctx) {
   // ---------- memory cache ----------
   const cache = new Map<string, { out: Out; expires: number }>();
@@ -1506,6 +1508,22 @@ export function createBackend(ctx: Ctx) {
     return json({ error: 'method' }, 405);
   }
 
+  // A lookup that takes long goes on by itself; the caller is told to ask again and gets the finished answer then.
+  const working = new Map<string, Promise<Out>>();
+  async function orLater(key: string, run: () => Promise<Out>): Promise<Out> {
+    let p = working.get(key);
+    if (!p) {
+      p = run();
+      working.set(key, p);
+      // kept a little after it is done, for the caller who was told "later"
+      const done = () => { const t: any = setTimeout(() => working.delete(key), 20000); t?.unref?.(); };
+      p.then(done, done);
+    }
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const later = new Promise<Out>((r) => { t = setTimeout(() => r(json({ later: true })), LATER_MS); });
+    return Promise.race([p, later]).finally(() => clearTimeout(t));
+  }
+
   async function state(i: In): Promise<Out> {
     if (!i.method || i.method === 'GET') return json((await ctx.load('state').catch(() => null)) || {});
     try {
@@ -1531,8 +1549,8 @@ export function createBackend(ctx: Ctx) {
         case '/api/wizdom': return wizdom(q);
         case '/api/ratings': return ratings(q, i);
         case '/api/imdb': return imdb(q);
-        case '/api/franchise': return franchise(q);
-        case '/api/seasons': return seasons(q);
+        case '/api/franchise': return orLater(path + '?' + q, () => franchise(q));
+        case '/api/seasons': return orLater(path + '?' + q, () => seasons(q));
         case '/api/stremio-api': return i.method === 'POST' ? stremioApi(i) : json({ error: 'method' }, 405);
         case '/api/stremio-likes': return i.method === 'POST' ? stremioLikesRoute(i) : json({ error: 'method' }, 405);
         case '/api/stremio-like-send': return i.method === 'POST' ? stremioLikeSend(i) : json({ error: 'method' }, 405);

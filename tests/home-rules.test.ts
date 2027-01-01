@@ -24,6 +24,9 @@ test('Christmas films are recognised; a thriller set at Christmas is not one', (
   assert.ok(isHolidayTitle({ name: 'נס חג המולד' }));
   assert.ok(isHolidayTitle({ name: 'Snowed In', description: 'Two strangers meet at Christmas.', genres: ['Romance'] }));
   assert.ok(!isHolidayTitle({ name: 'Die Hard', description: 'A cop visits his wife on Christmas Eve.', genres: ['Action', 'Thriller'] }));
+  assert.ok(isHolidayTitle({ id: 'tt4729430', name: 'קלאוס' }));
+  assert.ok(isHolidayTitle({ id: 'tmdb:movie:508965', type: 'movie', tmdbId: 508965, name: 'Klaus' }));
+  assert.ok(!isHolidayTitle({ id: 'tmdb:series:508965', type: 'series', tmdbId: 508965, name: 'X' }));
   const items = Object.fromEntries([1, 2, 3].map((n) => [`t${n}`, { id: `t${n}`, type: 'movie', name: `Christmas ${n}` }])) as any;
   assert.ok(likesHolidayTitles({ items, ratings: { t1: 1, t2: 1, t3: 2 } as any }));
   assert.ok(!likesHolidayTitles({ items, ratings: { t1: 1, t2: -1, t3: 2 } as any }));

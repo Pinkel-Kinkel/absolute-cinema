@@ -1,5 +1,6 @@
 // Per-season name, description and poster (anthologies, seasons that are separate stories).
 import type { Lang } from '../types';
+import { slowApi } from './slowApi.ts';
 
 export interface SeasonInfo { he: string | null; en: string | null; heText?: string | null; enText?: string | null; image?: string | null; year?: string | null }
 export type Seasons = Record<number, SeasonInfo>;
@@ -9,9 +10,7 @@ const resolved = new Map<string, Seasons>();
 export function peekSeasons(imdb: string): Seasons | undefined { return resolved.get(imdb); }
 export function getSeasons(imdb: string): Promise<Seasons> {
   if (!cache.has(imdb)) {
-    const p = import('./backendClient')
-      .then(({ api }) => api(`/api/seasons?imdb=${imdb}`))
-      .then((r) => r.json())
+    const p = slowApi(`/api/seasons?imdb=${imdb}`)
       .then((j) => (j.error ? Promise.reject(j.error) : j))
       .then((s: Seasons) => { resolved.set(imdb, s); return s; });
     cache.set(imdb, p);
