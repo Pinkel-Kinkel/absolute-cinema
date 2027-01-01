@@ -21,11 +21,14 @@ import {
   flipKeyboardLayout,
   itemCloseness,
   pickDidYouMean,
+  keepMeant,
+  matchesTyping,
   rankSearchResults,
   spellingVariants,
   suggestFromLocalIndex,
   typoFallbackQueries,
 } from '../lib/searchRank';
+import { bookCorrection, findInBook, loadTitleBook, rememberTitles } from '../lib/titleBook';
 import './searchSuggest.css';
 
 /** The app's name is fixed; the top bar shows only the A mark. Older saved branding settings are ignored. */
@@ -53,10 +56,14 @@ export function useSearchSuggestions(rawQuery: string, enabled: boolean) {
   const tmdbKey = useStore((s) => s.settings.tmdbKey);
   const trimmed = rawQuery.trim();
   const dq = useDebounced(trimmed, 180);
-  const local = useMemo(
-    () => (enabled && trimmed.length >= 2 ? suggestFromLocalIndex(trimmed, getSearchIndex(), 6) : []),
-    [enabled, trimmed],
-  );
+  const [bookReady, setBookReady] = useState(false);
+  useEffect(() => { if (enabled) void loadTitleBook().then(() => setBookReady(true)); }, [enabled]);
+  // at once, at every letter
+  const local = useMemo(() => {
+    if (!enabled || trimmed.length < 2) return { items: [] as Item[], didYouMean: null };
+    const known = findInBook(trimmed, lang, 6);
+    return known.items.length ? { items: known.items, didYouMean: bookCorrection(trimmed, known) } : { items: suggestFromLocalIndex(trimmed, getSearchIndex(), 6), didYouMean: null };
+  }, [enabled, trimmed, lang, bookReady]);
   const [remote, setRemote] = useState<{ q: string; items: Item[]; didYouMean: string | null }>({ q: '', items: [], didYouMean: null });
 
   useEffect(() => {
@@ -74,15 +81,25 @@ export function useSearchSuggestions(rawQuery: string, enabled: boolean) {
     (async () => {
       const direct = await fetchRaw(dq);
       if (!live) return;
-      const dedupedDirect = dedupeSearchItems(direct);
+      rememberTitles(direct);
+      await loadTitleBook();
+      if (!live) return;
+      const known = findInBook(dq, lang, 12);
+      const dedupedDirect = dedupeSearchItems(known.exact ? [...direct, ...known.items] : direct);
       const votes = await imdbVotes(dedupedDirect.map((x) => x.imdbId || x.id)).catch(() => new Map<string, number>());
       if (!live) return;
       const filteredDirect = filterObscureSearchResults(dq, dedupedDirect, votes);
       const bestDirect = filteredDirect.reduce((m, it) => Math.max(m, itemCloseness(dq, it)), 0);
 
-      if (filteredDirect.length && bestDirect >= 0.72) {
-        const ranked = rankSearchResults(dq, filteredDirect, votes).slice(0, 6);
+      const asTyped = !known.items.length || known.exact || filteredDirect.some((it) => matchesTyping(dq, it));
+      if (filteredDirect.length && bestDirect >= 0.72 && asTyped) {
+        const ranked = keepMeant(dq, rankSearchResults(dq, filteredDirect, votes), votes).slice(0, 6);
         setRemote({ q: dq, items: ranked, didYouMean: null });
+        return;
+      }
+
+      if (known.items.length) {
+        setRemote({ q: dq, items: known.items.slice(0, 6), didYouMean: bookCorrection(dq, known) });
         return;
       }
 
@@ -116,8 +133,9 @@ export function useSearchSuggestions(rawQuery: string, enabled: boolean) {
     return () => { live = false; };
   }, [dq, enabled, lang, tmdbKey]);
 
-  const items = remote.q === trimmed ? remote.items : (remote.q && trimmed.toLowerCase().startsWith(remote.q.toLowerCase()) && remote.items.length ? remote.items : local);
-  const didYouMean = remote.q === trimmed ? remote.didYouMean : null;
+  const settled = remote.q === trimmed;
+  const items = settled ? remote.items : local.items;
+  const didYouMean = settled ? remote.didYouMean : local.didYouMean;
   return { items, didYouMean };
 }
 

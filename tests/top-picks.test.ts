@@ -193,7 +193,7 @@ test('selectSeeds orders strongest and most recent first, excludes dislikes, sep
   });
 
   const movieSeeds = selectSeeds(s, { type: 'movie', limit: 10, now: NOW });
-  assert.deepEqual(movieSeeds.map((x) => x.item.id), ['tt101', 'tt103', 'tt102', 'tt104']);
+  assert.deepEqual(movieSeeds.map((x) => x.item.id), ['tt101', 'tt102', 'tt103', 'tt104']); // a super like stays above a like, however old
 
   const dramaSeeds = selectSeeds(s, { type: 'movie', genre: 'Drama', limit: 10, now: NOW });
   assert.equal(dramaSeeds[0].item.id, 'tt102');

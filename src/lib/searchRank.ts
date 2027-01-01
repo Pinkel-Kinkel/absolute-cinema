@@ -70,6 +70,11 @@ export function compactNorm(s: string): string {
   return titleTokens(s).join(' ');
 }
 
+/** A title with nothing but its letters and digits, no leading "the": "Spider-Man" = "spiderman". */
+export function squash(s: string): string {
+  return stripLeadingArticle(compactNorm(s)).replace(/ /g, '');
+}
+
 /** Strips a leading English article ("the", "a", "an") when other words follow. */
 export function stripLeadingArticle(norm: string): string {
   return norm.replace(/^(the|a|an)\s+(?=\S)/, '');
@@ -104,12 +109,24 @@ export function isExactTitleMatch(
 /** True when the query's words match the leading word(s) of the title ("jojo" -> "JoJo's Bizarre Adventure"). */
 export function leadsWith(q: string, name: string): boolean {
   const a = titleTokens(q);
-  const b = titleTokens(name);
-  if (!a.length || a.length > b.length) return false;
-  return a.every((w, i) => {
+  const words = titleTokens(name);
+  if (!a.length) return false;
+  // "spiderman", "walle": the same letters without the spaces
+  const sq = squash(q);
+  if (sq.length >= 3 && squash(name).startsWith(sq)) return true;
+  const starts = (b: string[]) => a.length <= b.length && a.every((w, i) => {
     if (b[i] === w) return true;
     return i === a.length - 1 && (w.length >= 2 || a.length > 1) && b[i].startsWith(w);
   });
+  if (starts(words)) return true;
+  // "boys" -> "The Boys", "נוקמים" -> "הנוקמים"
+  if (words.length > 1 && /^(the|a|an)$/.test(words[0]) && starts(words.slice(1))) return true;
+  return /^ה[\u0590-\u05FF]{3,}/.test(words[0] || '') && starts([words[0].slice(1), ...words.slice(1)]);
+}
+
+/** The title is one being typed: its name starts that way, or the typed words are all in it. */
+export function matchesTyping(q: string, item: Pick<Item, 'name' | 'originalName' | 'searchName'>): boolean {
+  return [item.name, item.originalName, item.searchName].some((n) => !!n && (leadsWith(q, n) || containsAllWords(q, n)));
 }
 
 /** True when every query word matches a word (or >=3-char prefix) anywhere in the title. */
@@ -300,10 +317,34 @@ export function rankSearchResults(
       const c = itemCloseness(q, it);
       const f = fameScore(it, imdbVotesMap);
       const noPosterPenalty = it.poster ? 0 : -0.35;
-      return { it, score: c * 2.2 + f + noPosterPenalty - i * 0.002 };
+      return { it, typed: c >= 0.72, score: c * 2.2 + f + noPosterPenalty - i * 0.002 };
     })
-    .sort((a, b) => b.score - a.score)
+    // what is being typed first; titles the search engine merely connects to it come after
+    .sort((a, b) => Number(b.typed) - Number(a.typed) || b.score - a.score)
     .map((x) => x.it);
+}
+
+/**
+ * Strict: when a well-known title is what is being typed, what stays is what goes by that name. Little-known namesakes
+ * and titles the search engine only connects to it go, and a film listed twice under two English names shows once.
+ */
+export function keepMeant(q: string, ranked: Item[], imdbVotesMap?: ReadonlyMap<string, number>): Item[] {
+  const close = new Map(ranked.map((it) => [it, itemCloseness(q, it)]));
+  const big = (it: Item) => (getImdbVotes(it, imdbVotesMap) || 0) >= 20000 || (getTmdbVotes(it) || 0) >= (it.type === 'series' ? 300 : 1000);
+  const known = ranked.some((it) => close.get(it)! >= 0.93 && big(it));
+  const out: Item[] = [];
+  for (const it of ranked) {
+    const c = close.get(it)!;
+    const small = (getImdbVotes(it, imdbVotesMap) || 0) < 2000 && (getTmdbVotes(it) || 0) < 100 && (it.popularity || 0) < 12;
+    if (known && (c < 0.72 || small)) continue;
+    out.push(it);
+  }
+  // (TMDB's copy is the one kept)
+  return out.filter((it) => it.tmdbId || !it.year || !out.some((o) => {
+    if (!o.tmdbId || o.type !== it.type || o.year !== it.year) return false;
+    const a = compactNorm(it.searchName || it.originalName || it.name), b = compactNorm(o.searchName || o.originalName || o.name);
+    return a.length > 12 && a.slice(0, 12) === b.slice(0, 12) && 1 - editDistance(a, b) / Math.max(a.length, b.length) >= 0.75;
+  }));
 }
 
 /**

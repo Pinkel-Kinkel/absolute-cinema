@@ -16,12 +16,15 @@ import {
   filterObscureSearchResults,
   flipKeyboardLayout,
   itemCloseness,
+  keepMeant,
+  matchesTyping,
   normalizeEq,
   pickDidYouMean,
   rankSearchResults,
   spellingVariants,
   typoFallbackQueries,
 } from '../lib/searchRank';
+import { bookCorrection, findInBook, loadTitleBook, rememberTitles } from '../lib/titleBook';
 import { navigate, titleHref } from '../router';
 import { FOCUS_SEARCH_EVENT } from '../components/MobileTabs';
 
@@ -112,7 +115,7 @@ export function Search({ initial, autoFocus = false }: { initial: string; autoFo
     let live = true;
     setLoading(true);
     (async () => {
-      const res = exact ? await exactSearch(dq) : await smartSearch(dq);
+      const res = exact ? await exactSearch(dq) : await smartSearch(dq, lang);
       if (!live) return;
       resultMemo.set(key, { items: res.items, corrected: res.corrected, at: Date.now() });
       if (resultMemo.size > 30) resultMemo.delete(resultMemo.keys().next().value!);
@@ -264,9 +267,13 @@ async function exactSearch(q: string): Promise<{ items: Item[]; corrected: strin
  * Typo-tolerant, popularity-ranked search that drops obscure low-vote titles (unless matched exactly).
  * Combines direct search, spelling swaps, local fuzzy index, and prefix/word/keyboard-layout recovery.
  */
-async function smartSearch(q: string): Promise<{ items: Item[]; corrected: string | null }> {
+async function smartSearch(q: string, lang: string): Promise<{ items: Item[]; corrected: string | null }> {
   const variants = spellingVariants(q);
-  const [direct, ...more] = await Promise.all([q, ...variants].map((x) => searchTitles(x).catch(() => [] as Item[])));
+  const [[found, ...more]] = await Promise.all([Promise.all([q, ...variants].map((x) => searchTitles(x).catch(() => [] as Item[]))), loadTitleBook()]);
+  rememberTitles(found);
+  // what the book knows joins what the network found, so a title does not vanish between one letter and the next
+  const known = findInBook(q, lang);
+  const direct = known.exact ? [...found, ...known.items] : found;
   const near = more.flat().filter((it) => itemCloseness(q, it) >= 0.72);
   const combined = dedupeSearchItems([...direct, ...near]);
   const votes = await imdbVotes(combined.map((x) => x.imdbId || x.id)).catch(() => new Map<string, number>());
@@ -276,10 +283,19 @@ async function smartSearch(q: string): Promise<{ items: Item[]; corrected: strin
   const filtered = filterObscureSearchResults(q, combined, votes);
   const best = filtered.reduce((m, it) => Math.max(m, itemCloseness(q, it)), 0);
 
-  if (filtered.length && best >= 0.72) {
-    const ranked = rankSearchResults(q, filtered, votes);
+  // a near miss on the network ("incepton" in some unknown title) does not beat the famous title that was meant
+  const asTyped = !known.items.length || known.exact || filtered.some((it) => matchesTyping(q, it));
+  if (filtered.length && best >= 0.72 && asTyped) {
+    const ranked = keepMeant(q, rankSearchResults(q, filtered, votes), votes);
     const corrected = bestDirect < 0.72 ? pickDidYouMean(q, ranked) : null;
     return { items: ranked, corrected };
+  }
+
+  if (known.items.length) {
+    const votes2 = await imdbVotes(known.items.map((x) => x.imdbId || x.id)).catch(() => votes);
+    const name = bookCorrection(q, known);
+    const rest = filtered.filter((it) => itemCloseness(name || q, it) >= 0.72);
+    return { items: keepMeant(name || q, dedupeSearchItems([...known.items, ...rankSearchResults(name || q, rest, votes2)]), votes2), corrected: name };
   }
 
   // 1. Check local search index (both original query and flipped keyboard layout)

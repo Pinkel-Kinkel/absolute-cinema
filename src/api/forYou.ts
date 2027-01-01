@@ -1,7 +1,7 @@
 // Seed-driven "Top Picks for You" pool builder shared by Discover and Browse home rows.
 import { cinemetaCatalog } from './cinemeta';
 import { getJson } from './http';
-import { knownItems, localizeSaved } from './meta';
+import { getMeta, knownItems, localizeSaved } from './meta';
 import { imdbVotes } from './ratings';
 import {
   fromTmdb,
@@ -21,6 +21,9 @@ import {
   mergeSeedCandidates,
   matchPercent,
   mixRecent,
+  isUnwatchable,
+  mixSaved,
+  savedPicks,
   prefersType,
   recommend,
   selectSeeds,
@@ -141,6 +144,17 @@ function tmdbDiscoverTop(opts: {
     .catch(() => ({ items: [] as Item[], hasMore: false }));
 }
 
+/** A film saved without its release date may still be in cinemas only: its details tell. */
+async function watchableNow(items: Item[]): Promise<Item[]> {
+  const lately = new Date().getFullYear() - 1;
+  const ok = await Promise.all(items.map(async (it) => {
+    if (it.type !== 'movie' || it.released || !it.year || Number(it.year) < lately) return true;
+    const m = await getMeta(it.type, it.id).catch(() => null);
+    return !!m && !isUnwatchable({ type: it.type, year: it.year, released: m.releaseDate || m.released, digitalDate: m.digitalDate });
+  }));
+  return items.filter((_, i) => ok[i]).slice(0, 10);
+}
+
 /** Builds a personalized, watchable recommendation page driven by the user's own strongest/recent titles. */
 export async function fetchForYouRecommendations(opts: ForYouOptions): Promise<ForYouResult> {
   const { type, genre = '', year = '', cursor = 0, limit = 48 } = opts;
@@ -173,7 +187,7 @@ export async function fetchForYouRecommendations(opts: ForYouOptions): Promise<F
         recs = await tmdbSimilar(tmdbKey, lang, resolved.type, resolved.tmdbId).catch(() => [] as Item[]);
         weightScale = 0.35;
       }
-      return { seedKey, strength: sd.strength, items: recs, weightScale };
+      return { seedKey, strength: sd.strength, sure: sd.sure, items: recs, weightScale };
     }));
 
     // Small secondary timeless top-rated source only (never popular-this-week / seasonal hype).
@@ -240,6 +254,10 @@ export async function fetchForYouRecommendations(opts: ForYouOptions): Promise<F
     if (year) { const fits = (it: Item) => (matchPercent(profile, it) ?? 0) >= 65; ranked = [...ranked.filter(fits), ...ranked.filter((it) => !fits(it))]; }
     // (of the newest, only what fits the viewer's taste)
     if (!year && !cursor) ranked = mixRecent(ranked, recommend(profile, await recentTask, 24, rules).filter((it) => (matchPercent(profile, it) ?? 0) >= 75), since).slice(0, limit);
+    if (!cursor) {
+      const mine = await watchableNow(savedPicks(profile, state, rules.isDigitalOut).filter(itemMatches).slice(0, 14));
+      if (mine.length) ranked = mixSaved(ranked, await localizeSaved(mine, lang).catch(() => mine)).slice(0, limit);
+    }
     addToSearchIndex(ranked);
 
     const moreSeeds = seeds.length >= SEEDS_PER_PAGE;

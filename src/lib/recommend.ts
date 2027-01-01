@@ -7,15 +7,19 @@ import { storyKeysSeen } from './stories.ts';
 import { isHolidayTitle } from './holiday.ts';
 import { savedKeys } from './savedDedupe.ts';
 
-type Sig = { f: Map<string, number>; sq: Record<string, number>; v: number };
-export type Profile = { sigs: Sig[]; w: Map<string, number>; signals: number; total: number; norm: number; tasteNorm: number; seen: Set<string>; disliked: Set<string>; languages: Map<string, number>; languageTotal: number };
+/** `like`: how much this title says about the taste, 1 = loved, negative = disliked. */
+type Sig = { f: Map<string, number>; sq: Record<string, number>; v: number; like: number };
+export type Profile = { sigs: Sig[]; /** how liked the viewer's titles are on average */ meanLike: number; w: Map<string, number>; signals: number; total: number; norm: number; tasteNorm: number; seen: Set<string>; disliked: Set<string>; languages: Map<string, number>; languageTotal: number };
 export interface CoOccurrence { score: number; hits: number }
-export interface SeedEntry { item: Item; strength: number; rating: number; updatedAt: number }
+/** `sure`: 1 for a title the viewer liked, less for one only watched. */
+export interface SeedEntry { item: Item; strength: number; rating: number; updatedAt: number; sure: number }
 export interface SeedCandidateList {
   seedKey: string;
   strength: number;
   items: Item[];
   weightScale?: number;
+  /** How much this title counts as one of "several of yours lead here" (default 1). */
+  sure?: number;
 }
 export interface RecommendOptions {
   co?: ReadonlyMap<string, CoOccurrence>;
@@ -139,6 +143,36 @@ function addAllKeys(set: Set<string>, it: Item, imdbToTmdb?: ReadonlyMap<string,
   }
 }
 
+// ---- What a title says about the viewer's taste ----
+// A like or a super like says it outright. A title only watched was fine, not more: it counts for little once the
+// viewer rates titles, and for more when they kept going with its film series or watched a lot of the show.
+const RATED_ENOUGH = 10;
+/** 0 = this viewer never likes anything (then what they finished is all there is to go by), 1 = their likes speak for them. */
+function ratesTitles(s: Pick<AppState, 'ratings'>): number {
+  return Math.min(1, Object.values(s.ratings || {}).filter((v) => v > 0).length / RATED_ENOUGH);
+}
+/** "Harry Potter and the Goblet of Fire", "John Wick: Chapter 4", "Toy Story 3" -> the name their film series shares. */
+export function filmSeriesKey(it: Pick<Item, 'name' | 'originalName' | 'searchName'>): string {
+  const full = (it.searchName || it.originalName || it.name || '').toLowerCase().replace(/^the /, '');
+  let k = full.split(/:| [-–—] /)[0];
+  k = k.replace(/^(\S+ \S+) and the .*/, '$1');
+  k = k.replace(/[\s,]+(part|chapter|episode|vol\.?|volume)\s+\S+$/, '').replace(/\s+(\d{1,2}|i{2,3}|iv|vi{0,3}|ix|x)$/, '').trim();
+  return k.length >= 3 ? k : '';
+}
+/** Film series the viewer kept going with: two or more of the films finished. */
+function followedFilmSeries(s: AppState): (it: Item) => boolean {
+  const films = new Map<string, Set<string>>();
+  for (const h of Object.values(s.history || {})) {
+    if (h.item.type !== 'movie' || !h.finished) continue;
+    const it = mergeItem(h.item, s.items?.[h.item.id]);
+    const k = filmSeriesKey(it);
+    if (k) films.set(k, (films.get(k) || new Set()).add(normTitle(it.searchName || it.originalName || it.name) + (it.year || '')));
+  }
+  return (it) => it.type === 'movie' && (films.get(filmSeriesKey(it))?.size || 0) >= 2;
+}
+/** Episodes that show a series was liked and not just tried. */
+const MANY_EPISODES = 20;
+
 export function buildProfile(s: AppState, imdbToTmdb?: ReadonlyMap<string, string>): Profile {
   const items = s.items || {};
   const history = s.history || {};
@@ -147,7 +181,7 @@ export function buildProfile(s: AppState, imdbToTmdb?: ReadonlyMap<string, strin
 
   // Map every known identity key to a single canonical bucket so tt + tmdb copies of one title don't double-count.
   const alias = new Map<string, string>();
-  const sig = new Map<string, { it: Item; v: number }>();
+  const sig = new Map<string, { it: Item; rating: number; seen: number; like: number }>();
   const resolveCanonical = (it: Item) => {
     const keys = itemKeys(it);
     let canon: string | undefined;
@@ -156,12 +190,22 @@ export function buildProfile(s: AppState, imdbToTmdb?: ReadonlyMap<string, strin
     for (const k of keys) alias.set(k, canon);
     return canon;
   };
-  const add = (it: Item | undefined, v: number) => {
+  const raters = ratesTitles(s);
+  const keptGoing = followedFilmSeries(s);
+  // seen = the weight without any rating; like = the same on the 0..1 scale of the nearest-titles match
+  const add = (it: Item | undefined, x: { rating?: number; seen?: number; like?: number }) => {
     if (!it) return;
     const k = resolveCanonical(it);
     const cur = sig.get(k);
-    sig.set(k, { it: cur ? mergeItem(cur.it, it) : it, v: (cur?.v || 0) + v });
+    sig.set(k, {
+      it: cur ? mergeItem(cur.it, it) : it,
+      rating: x.rating ?? cur?.rating ?? 0,
+      seen: Math.max(cur?.seen || 0, x.seen || 0),
+      like: Math.max(cur?.like || 0, x.like || 0),
+    });
   };
+  /** From what it is worth to a viewer who never rates, to what it is worth next to their likes. */
+  const fade = (alone: number, besideLikes: number) => alone + (besideLikes - alone) * raters;
   const seen = new Set<string>();
   const disliked = new Set<string>();
   const watched = new Map<string, Item>();
@@ -175,10 +219,12 @@ export function buildProfile(s: AppState, imdbToTmdb?: ReadonlyMap<string, strin
     addAllKeys(seen, merged, imdbToTmdb);
     for (const k of storyKeysSeen(h)) seen.add(k);
     const finishedEps = Object.values(h.videos || {}).filter((v) => v.finished).length;
-    if (merged.type === 'movie') add(merged, h.finished ? 2 : h.duration && h.position / h.duration > 0.3 ? 0.8 : 0.2);
-    else add(merged, finishedEps >= 3 ? 2.5 : finishedEps >= 1 ? 1.2 : 0.4);
+    const more = merged.type === 'movie' ? h.finished && keptGoing(merged) : finishedEps >= MANY_EPISODES;
+    const done = merged.type === 'movie' ? h.finished : finishedEps >= 3;
+    const some = merged.type === 'movie' ? !!h.duration && h.position / h.duration > 0.3 : finishedEps >= 1;
+    add(merged, more ? { seen: fade(2.5, 1.8), like: fade(0.9, MORE) } : done ? { seen: fade(2, 0.8), like: fade(0.85, OK) } : some ? { seen: 0.5, like: fade(0.5, 0.2) } : { seen: 0.2, like: fade(0.3, 0.1) });
   }
-  for (const it of myList) add(mergeItem(it, items[it.id]), 1);
+  for (const it of myList) add(mergeItem(it, items[it.id]), { seen: fade(1, 0.6), like: fade(0.6, 0.3) });
   for (const [id, v] of Object.entries(ratings)) {
     const it = items[id];
     if (!it) {
@@ -187,7 +233,7 @@ export function buildProfile(s: AppState, imdbToTmdb?: ReadonlyMap<string, strin
       continue;
     }
     remember(it);
-    add(it, v === 2 ? 5 : v === 1 ? 3 : -3);
+    add(it, { rating: v });
     if (v === -1) { disliked.add(id); addAllKeys(disliked, it, imdbToTmdb); }
     seen.add(id);
     addAllKeys(seen, it, imdbToTmdb);
@@ -196,15 +242,19 @@ export function buildProfile(s: AppState, imdbToTmdb?: ReadonlyMap<string, strin
   // every title you reacted to, kept as its own feature vector: the match compares a title with the ones
   // nearest to it, not with an average taste (the average matched popular titles as well as your own)
   const sigs: Sig[] = [];
-  for (const { it, v } of sig.values()) {
+  const worth = (x: { rating: number; seen: number; like: number }) => (x.rating === 2 ? { v: 5, like: 1 } : x.rating === 1 ? { v: 3, like: LIKE } : x.rating < 0 ? { v: -3, like: -1 } : { v: x.seen, like: x.like });
+  for (const x of sig.values()) {
+    const { it } = x, { v, like } = worth(x);
     if (!it.genres?.length || !v) continue;
     const f = new Map(simFeatures(it));
     const sq: Record<string, number> = {};
     for (const [k, x] of f) sq[k[0]] = (sq[k[0]] || 0) + x * x;
-    sigs.push({ f, sq, v });
+    sigs.push({ f, sq, v, like });
   }
+  const meanLike = sigs.reduce((a, g) => a + g.like, 0) / Math.max(1, sigs.length);
   let total = 0;
-  for (const { it, v } of sig.values()) {
+  for (const x of sig.values()) {
+    const { it } = x, { v } = worth(x);
     for (const [f, fw] of features(it)) {
       w.set(f, (w.get(f) || 0) + v * fw);
       total += Math.abs(v * fw);
@@ -220,7 +270,7 @@ export function buildProfile(s: AppState, imdbToTmdb?: ReadonlyMap<string, strin
     languages.set(lang, (languages.get(lang) || 0) + 1);
     languageTotal++;
   }
-  return { sigs, w, signals: sig.size, total, norm, tasteNorm, seen, disliked, languages, languageTotal };
+  return { sigs, meanLike, w, signals: sig.size, total, norm, tasteNorm, seen, disliked, languages, languageTotal };
 }
 
 /** Raw affinity of an item to the profile. */
@@ -243,29 +293,40 @@ function simFeatures(it: Item): [string, number][] {
   return f;
 }
 
-/** How close a title is to the titles you reacted to: the 8 most similar, each by how much you liked it (dislikes pull down). */
+/**
+ * How close a title is to the titles you reacted to: the 8 most similar (dislikes pull down), then up when the titles
+ * around it are ones you liked and down when you only watched them. An even profile is left as it is.
+ */
 export function tasteScore(p: Profile, it: Item) {
   const f = simFeatures(it);
   const n = Math.sqrt(f.reduce((a, [, x]) => a + x * x, 0));
   if (!n) return 0;
   // compare only on what both titles know: a card without cast is not 'unlike' a film because the card lacks it
   const kinds = [...new Set(['g', 'a', 't', ...f.map(([k]) => k[0])])]; // anime or not is always known
-  const sims: { s: number; v: number }[] = [];
+  const sims: { s: number; v: number; like: number }[] = [];
   for (const g of p.sigs) {
     let dot = 0;
     for (const [k, x] of f) { const y = g.f.get(k); if (y) dot += x * y; }
     if (dot <= 0) continue;
     let gn = 0;
     for (const kind of kinds) gn += g.sq[kind] || 0;
-    sims.push({ s: dot / (n * Math.sqrt(gn)), v: g.v });
+    sims.push({ s: dot / (n * Math.sqrt(gn)), v: g.v, like: g.like });
   }
   sims.sort((a, b) => b.s - a.s);
   let num = 0, den = 0;
   for (const { s: sim, v } of sims.slice(0, TASTE_K)) { const w = Math.min(3, Math.abs(v)); num += sim * Math.sign(v) * w; den += w; }
+  // (the closest count most: the difference between a title's 1st and 20th neighbour is small, the 4th power brings it out)
+  let liked = 0, near = 0;
+  for (const { s: sim, like } of sims.slice(0, LIKE_K)) { const w = sim ** 4; liked += w * like; near += w; }
   // few close titles is weaker evidence than many
-  return num / Math.max(den, TASTE_K * 0.6);
+  return num / Math.max(den, TASTE_K * 0.6) + (near ? (liked / near - p.meanLike) * LIKE_PULL * Math.min(1, sims.length / LIKE_K) : 0);
 }
 const TASTE_K = 8;
+const LIKE_K = 20;
+// measured on a real profile (liked titles hidden in turn): they come out above only-watched ones more often, and the match % keeps its scale
+const LIKE_PULL = 0.25;
+/** Next to a super like (1): a like, a film series or a long show kept going with, and a title only watched. */
+const LIKE = 0.9, MORE = 0.65, OK = 0.4;
 
 
 /** Netflix-style match percentage, or null when there is too little to go on. */
@@ -454,6 +515,8 @@ export function selectSeeds(
   const history = s.history || {};
   const ratings = s.ratings || {};
   const myList = s.myList || [];
+  const raters = ratesTitles(s);
+  const keptGoing = followedFilmSeries(s);
 
   const disliked = new Set<string>();
   for (const [id, v] of Object.entries(ratings)) {
@@ -528,21 +591,24 @@ export function selectSeeds(
   for (const b of buckets.values()) {
     if (!matchesTargetType(b.item)) continue;
     const strong = b.rating === 2 || b.rating === 1 || b.finished;
-    const base = b.rating === 2 ? 3.0
+    const more = b.finished && (b.item.type === 'movie' ? keptGoing(b.item) : b.eps >= MANY_EPISODES);
+    const base = (b.rating === 2 ? 3.0
       : b.rating === 1 ? 2.0
-        : b.finished ? 1.2
-          : b.eps >= 1 ? 0.7
-            : b.saved ? 0.6
-              : b.partial ? 0.5
-                : 0;
+        : 0) || (b.finished ? 1.2 - (more ? 0.2 : 0.7) * raters
+          : b.eps >= 1 ? 0.7 - 0.4 * raters
+            : b.saved ? 0.6 - 0.3 * raters
+              : b.partial ? 0.5 - 0.3 * raters
+                : 0);
     if (!base) continue;
     const ageDays = b.updatedAt > 0 ? Math.max(0, (nowMs - b.updatedAt) / 864e5) : 180;
-    const rec = b.updatedAt > 0
-      ? 0.55 + 0.45 * Math.exp(-ageDays / 180)
-      : 0.65 + 0.25 * b.rFrac;
+    // a like holds for years; what was only watched matters less as time goes by
+    const rec = b.rating > 0
+      ? 0.8 + 0.2 * (b.updatedAt > 0 ? Math.exp(-ageDays / 180) : b.rFrac)
+      : 0.55 + 0.45 * Math.exp(-ageDays / 180);
     scored.push({
       item: b.item,
       strength: base * rec,
+      sure: b.rating > 0 ? 1 : 1 - (more ? 0.3 : 0.65) * raters,
       rating: b.rating,
       updatedAt: b.updatedAt,
       strong,
@@ -558,7 +624,7 @@ export function selectSeeds(
     || (b.updatedAt - a.updatedAt)
     || (b.rFrac - a.rFrac),
   );
-  return scored.slice(offset, offset + limit).map(({ item, strength, rating, updatedAt }) => ({ item, strength, rating, updatedAt }));
+  return scored.slice(offset, offset + limit).map(({ item, strength, rating, updatedAt, sure }) => ({ item, strength, rating, updatedAt, sure }));
 }
 
 /**
@@ -596,7 +662,7 @@ export function mergeSeedCandidates(
       entry.score += list.strength * posW * scale;
       if (!entry.seeds.has(list.seedKey)) {
         entry.seeds.add(list.seedKey);
-        entry.hits++;
+        entry.hits += list.sure ?? 1;
       }
     });
   }
@@ -663,6 +729,32 @@ export function seedTitle(s: AppState, filter?: (it: Item) => boolean): Item | n
 /** Add-on catalogs that recommend ("Top Picks for You", "Recommended", "Because you…") follow the app's rule. */
 export function isRecommendationCatalog(catalog: { id: string; label: string }): boolean {
   return /pick|for ?you|recommend|because|similar|watchly|\brec\b|מומלץ|בשבילך/i.test(`${catalog.label} ${catalog.id}`);
+}
+
+/**
+ * What the viewer put in My List and has not started is a pick they made themselves: the 2nd title, then every third one
+ * (at most `max`), the best matching first. A title the list already holds moves up instead of showing twice.
+ */
+export function mixSaved(ranked: Item[], saved: Item[], max = 10): Item[] {
+  const mine = saved.slice(0, max);
+  const keys = new Set(mine.flatMap(itemKeys));
+  const out = ranked.filter((it) => !itemKeys(it).some((k) => keys.has(k)));
+  mine.forEach((it, i) => out.splice(Math.min(out.length, 1 + i * 3), 0, it));
+  return out;
+}
+/** My List without what was watched, started or disliked, and without what cannot be watched yet. */
+export function savedPicks(p: Profile, s: Pick<AppState, 'myList' | 'items'>, isDigitalOut?: (it: Item) => boolean): Item[] {
+  const used = new Set<string>();
+  return (s.myList || []).map((it) => mergeItem(it, s.items?.[it.id]))
+    .filter((it) => {
+      const keys = itemKeys(it);
+      if (isSeen(p, it) || isDisliked(p, it) || isUnwatchable(it, new Date(), isDigitalOut?.(it) ?? false) || keys.some((k) => used.has(k))) return false;
+      keys.forEach((k) => used.add(k));
+      return true;
+    })
+    .map((it) => ({ it, m: matchPercent(p, it) ?? 0 }))
+    .sort((a, b) => b.m - a.m)
+    .map((x) => x.it);
 }
 
 /** Every sixth pick is a recent one: where the list has none there, the next of `recent` takes the place. */
