@@ -320,6 +320,8 @@ export interface LazyResolveBatchResult {
   resolvedByOrigUrl: Map<string, StreamInfo>;
   attempted: number;
   rdError: boolean;
+  /** the answer behind rdError: 401 / 403 / 451 the account is refused, 429 too many requests */
+  rdStatus?: number;
 }
 
 // extra wait for a smooth H.264 alternative when the top copy is already ready
@@ -337,6 +339,7 @@ export async function resolveTopRdCandidates(
   const resolvedByOrigUrl = new Map<string, StreamInfo>();
   let attempted = 0;
   let rdError = false;
+  let rdStatus: number | undefined;
 
   // Step 1: apply any warm 1-hour direct-link hits and known-uncached 15m markers synchronously
   for (let i = 0; i < working.length; i++) {
@@ -364,13 +367,13 @@ export async function resolveTopRdCandidates(
   const isActive = (s: StreamInfo) => !!s.url && !skipSet.has(s.url) && !isKnownNotCachedRd(s);
   const topActive = working.find(isActive);
   if (!topActive || opts.signal?.aborted) {
-    return { streams: working, uncachedUrls, resolvedByOrigUrl, attempted, rdError };
+    return { streams: working, uncachedUrls, resolvedByOrigUrl, attempted, rdError, rdStatus };
   }
 
   // Fast path: top candidate is already a direct non-lazy stream
   if (!isLazyRdUrl(topActive.url)) {
     if (!opts.needSmoothCheck) {
-      return { streams: working, uncachedUrls, resolvedByOrigUrl, attempted, rdError };
+      return { streams: working, uncachedUrls, resolvedByOrigUrl, attempted, rdError, rdStatus };
     }
     // PC smooth check: top direct copy is HEVC/10-bit/AV1 — resolve up to 2 smooth H.264 lazy alternatives in parallel
     const smoothTargets: Array<{ idx: number; origUrl: string; params: RdResolveParams }> = [];
@@ -383,15 +386,15 @@ export async function resolveTopRdCandidates(
       if (parsed) smoothTargets.push({ idx: i, origUrl: s.url!, params: parsed });
     }
     if (!smoothTargets.length) {
-      return { streams: working, uncachedUrls, resolvedByOrigUrl, attempted, rdError };
+      return { streams: working, uncachedUrls, resolvedByOrigUrl, attempted, rdError, rdStatus };
     }
     await runParallelBatch(smoothTargets, working, opts, resolvedByOrigUrl, uncachedUrls, skipSet, {
       onAttempt: () => { attempted++; },
-      onRdError: () => { rdError = true; },
+      onRdError: (status) => { rdError = true; rdStatus = status; },
       earlyWin: false,
       capFromStart: true,
     });
-    return { streams: working, uncachedUrls, resolvedByOrigUrl, attempted, rdError };
+    return { streams: working, uncachedUrls, resolvedByOrigUrl, attempted, rdError, rdStatus };
   }
 
   // Lazy path: top candidate is a lazy RD stream — resolve up to 3 top candidates in parallel per batch
@@ -412,7 +415,7 @@ export async function resolveTopRdCandidates(
 
     const foundCached = await runParallelBatch(targets, working, opts, resolvedByOrigUrl, uncachedUrls, skipSet, {
       onAttempt: () => { attempted++; },
-      onRdError: () => { rdError = true; },
+      onRdError: (status) => { rdError = true; rdStatus = status; },
       earlyWin: true,
     });
     if (foundCached || rdError || opts.signal?.aborted) break;
@@ -421,7 +424,7 @@ export async function resolveTopRdCandidates(
     if (nextActive && !isLazyRdUrl(nextActive.url)) break;
   }
 
-  return { streams: working, uncachedUrls, resolvedByOrigUrl, attempted, rdError };
+  return { streams: working, uncachedUrls, resolvedByOrigUrl, attempted, rdError, rdStatus };
 }
 
 async function runParallelBatch(
@@ -431,7 +434,7 @@ async function runParallelBatch(
   resolvedByOrigUrl: Map<string, StreamInfo>,
   uncachedUrls: string[],
   skipSet: Set<string>,
-  hooks: { onAttempt: () => void; onRdError: () => void; earlyWin: boolean; capFromStart?: boolean },
+  hooks: { onAttempt: () => void; onRdError: (status: number) => void; earlyWin: boolean; capFromStart?: boolean },
 ): Promise<boolean> {
   const ctrls = targets.map(() => new AbortController());
   const abortAll = () => ctrls.forEach((c) => c.abort());
@@ -512,10 +515,10 @@ async function runParallelBatch(
               // 451 blocks this one file, the others may still play; only when every copy is refused is it the account
               if (res.httpStatus === 451 || /infringing/i.test(res.error || '')) {
                 refused++;
-                if (refused >= 2 && refused === targets.length) hooks.onRdError();
+                if (refused >= 2 && refused === targets.length) hooks.onRdError(451);
               }
               if (res.httpStatus === 401 || res.httpStatus === 403 || res.httpStatus === 429) {
-                hooks.onRdError();
+                hooks.onRdError(res.httpStatus);
                 done();
                 return;
               }

@@ -35,12 +35,24 @@ export function useBackgroundTrailer(frame: RefObject<HTMLIFrameElement>, key: s
     setPlaying(false); setError(false); setMutedState(true);
     if (!key) return;
     let reveal = 0;
+    let from = -1; // the trailer's own clock when it last began to run
+    let last = -1;
     const onMsg = (e: MessageEvent) => {
       if (typeof e.data !== 'string' || !isTrailerOrigin(e.origin) || e.source !== frame.current?.contentWindow) return;
       let d: any;
       try { d = JSON.parse(e.data); } catch { return; }
       const state = d?.event === 'onStateChange' ? d.info : d?.event === 'infoDelivery' ? d.info?.playerState : undefined;
-      if (state === 1 && !reveal) reveal = window.setTimeout(() => setPlaying(true), optsRef.current.revealDelayMs ?? 600);
+      const delay = optsRef.current.revealDelayMs ?? 600;
+      // YouTube's own button fades a few seconds after the picture really moves, and "playing" can come well before
+      // that on a slow start: count the trailer's clock, not ours. The timer is only for a player that sends no clock.
+      if (state === 1 && !reveal) reveal = window.setTimeout(() => setPlaying(true), delay + 5000);
+      if (state !== undefined && state !== 1) from = -1; // buffering or paused: the button is back
+      const at = d?.event === 'infoDelivery' ? d.info?.currentTime : undefined;
+      if (typeof at === 'number') {
+        if (at > last && last >= 0 && at - last < 2) { if (from < 0) from = last; } else if (at !== last) from = -1;
+        last = at;
+        if (from >= 0 && (at - from) * 1000 >= delay) setPlaying(true);
+      }
       if (state === 0) { send(frame.current, 'seekTo', [optsRef.current.loopFrom ?? 0, true]); send(frame.current, 'playVideo'); }
       if (d?.event === 'onError') setError(true);
     };

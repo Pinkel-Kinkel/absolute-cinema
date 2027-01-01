@@ -511,6 +511,24 @@ export function debridPlaceholderKind(url?: string | null): 'downloading' | 'err
   return DEBRID_PLACEHOLDER_ERR_RE.test(url) ? 'error' : 'downloading';
 }
 
+export type DebridClip = 'account' | 'limit' | 'copy' | 'downloading';
+/** What the clip means: the whole account is refused, its limit is reached, only this copy failed, or it is being fetched. */
+export function debridClip(url?: string | null): DebridClip | null {
+  if (!url || !DEBRID_PLACEHOLDER_URL_RE.test(url)) return null;
+  const file = url.slice(url.toLowerCase().lastIndexOf('/videos/'));
+  if (/access|denied/i.test(file)) return 'account';
+  if (/limit/i.test(file)) return 'limit';
+  return /failed/i.test(file) ? 'copy' : 'downloading';
+}
+
+/** Copies served by the same add-on with the same account: when the account is refused they all are. */
+export function sameDebridAccount(a?: string | null, b?: string | null): boolean {
+  const key = (u?: string | null) => {
+    try { const p = new URL(u || ''); return p.origin + p.pathname.split('/').slice(0, 4).join('/'); } catch { return ''; }
+  };
+  return !!key(a) && key(a) === key(b);
+}
+
 /**
  * Detects Torrentio/debrid placeholder clips (~30 s green "downloading" / failed / denied videos):
  * - final URL contains '/videos/' with downloading|failed|denied|limit, OR

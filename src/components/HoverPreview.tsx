@@ -407,7 +407,7 @@ function HoverPreviewCard({
   // Fallback reveal timer in case YouTube iframe onLoad fires early/late
   const trailerId = meta?.trailer || null;
   const trailerFrame = useRef<HTMLIFrameElement>(null);
-  const trailerState = useBackgroundTrailer(trailerFrame, isLive && trailerId ? trailerId : null, { revealDelayMs: 300, loopFrom: 10 });
+  const trailerState = useBackgroundTrailer(trailerFrame, isLive && trailerId ? trailerId : null, { revealDelayMs: 4600, loopFrom: 10 });
   useEffect(() => { setIframeReady(trailerState.playing && !trailerState.error); }, [trailerState.playing, trailerState.error]);
 
   // Guard against fast pointer exits or pointer already outside unscaled bounds
@@ -580,9 +580,9 @@ function HoverPreviewCard({
             className="hp-btn hp-btn-ghost hp-btn-info"
             onClick={openInfo}
             title={t('moreInfo')}
+            aria-label={t('moreInfo')}
           >
             <IconInfo />
-            <span>{t('moreInfo')}</span>
           </button>
         </div>
       </div>

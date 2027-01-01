@@ -440,7 +440,7 @@ export function Detail({ type, id, autoplay, season: startSeason }: { type: Kind
   // Netflix-like: resting at the top of the page plays the trailer muted inside the picture
   const inlineRef = useRef<HTMLIFrameElement>(null);
   const [inlineKey, setInlineKey] = useState<string | null>(null);
-  const inlineState = useBackgroundTrailer(inlineRef, trailer ? null : inlineKey, { revealDelayMs: 2800 });
+  const inlineState = useBackgroundTrailer(inlineRef, trailer ? null : inlineKey, { revealDelayMs: 4600 });
   const inlinePlaying = inlineState.playing && !inlineState.error;
   const resolvedTrailers = resolveDetailTrailerKeys({
     spinTrailers: spin?.trailers,

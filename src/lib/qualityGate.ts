@@ -68,7 +68,14 @@ export function tooEarlyForDigital(releaseDate?: string, now = new Date(), digit
 export function qualityGateDecision<T extends Source>(sources: T[], title = '', siblings: Source[] = sources, releaseDate?: string, digitalDate?: string, now = new Date()) {
   const own = title.toLowerCase().replace(/[^a-z0-9]+/g, '');
   // add-ons sometimes slip in a different film; only checked for Latin titles (a Hebrew name never appears in file names)
-  const sameFilm = (text: string) => own.length < 3 || /[^\x00-\x7f]/.test(title) || text.toLowerCase().replace(/[^a-z0-9]+/g, '').includes(own);
+  const hasName = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '').includes(own);
+  // many clean copies of that year and not one under this name: the film is shared under another one
+  // (its own country's name, another spelling), so the name says nothing here
+  const year = /^\d{4}/.exec(releaseDate || '')?.[0];
+  const textOf = (s: Source) => `${s.name}\n${s.title}\n${s.filename || ''}`;
+  const otherName = !!year && !sources.some((s) => hasName(textOf(s)))
+    && properCopies(sources, title, siblings, (text) => text.includes(year)) >= FEW_COPIES;
+  const sameFilm = (text: string) => own.length < 3 || /[^\x00-\x7f]/.test(title) || (otherName ? text.includes(year!) : hasName(text));
   const copies = properCopies(sources, title, siblings, sameFilm);
   // no copies at all during the cinema run: the same answer, asked again next time
   if (!sources.length && inCinemaRun(releaseDate, now, digitalDate)) return { blocked: true, selected: sources[0], reason: 'cam' as QualityGateReason, early: true, ok: (_s: Source) => false };
@@ -135,7 +142,7 @@ export interface QualityGateCache { blocked: boolean; reason: QualityGateReason 
 const PREFIX = 'ac-quality-gate:';
 const TTL = 24 * 60 * 60 * 1000;
 /** Raised whenever the gate's rules change: answers saved under older rules are worked out again. */
-const GATE_VERSION = 3;
+const GATE_VERSION = 4;
 /** Minimum interval between automatic Detail page background stream probes for the same title. */
 export const QUALITY_GATE_PROBE_TTL = 6 * 60 * 60 * 1000;
 export function cacheQualityGate(type: string, videoId: string, decision: Pick<QualityGateCache, 'blocked' | 'reason'> & { early?: boolean }) {

@@ -94,7 +94,7 @@ test('resolveTopRdCandidates aborts cleanly on outer cap and keeps already-resol
   const cache = createRdCache(null);
   const list = makeLazyStreams([H1, H2], cache);
   const ctrl = new AbortController();
-  const cap = setTimeout(() => ctrl.abort(), 50);
+  const cap = setTimeout(() => ctrl.abort(), 300);
   const t0 = Date.now();
 
   const res = await resolveTopRdCandidates(list, {

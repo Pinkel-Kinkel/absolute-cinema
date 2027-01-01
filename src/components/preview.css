@@ -315,7 +315,6 @@
 .hp-actions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
   margin-top: 3px;
 }
@@ -370,7 +369,25 @@
   color: var(--good);
 }
 
+/* one row in every language: a long label is cut, the info button is its icon */
+.hp-btn {
+  min-width: 0;
+}
+
+.hp-btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hp-btn-play:not(.hp-btn-locked) {
+  flex: none;
+}
+
 .hp-btn-info {
+  flex: none;
+  width: 36px;
+  padding: 0;
+  border-radius: 50%;
   margin-inline-start: auto;
 }
 

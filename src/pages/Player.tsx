@@ -13,7 +13,7 @@ import { isLazyRdUrl, resolveSingleLazyStream, resolveTopCandidates } from '../a
 import { useSeasonArt } from '../api/seasonArt';
 import {
   debridPlaceholderKind, isDebridPlaceholder, isDebridPlaceholderUrl,
-  isHardVideoProbe, isLikelyHardVideo, isRdCached, isUncachedRd, isUndecodableCodec, likelyUnsupportedAudio,
+  isHardVideoProbe, isLikelyHardVideo, sameDebridAccount, isRdCached, isUncachedRd, isUndecodableCodec, likelyUnsupportedAudio,
   parseStream, pickAltAudioStreams, rankStreams, shouldTranscodeVideoToH264,
   type AltAudioOption, type AudioContainerHint, type VideoProbeInfo,
 } from '../lib/streams';
@@ -55,6 +55,7 @@ import {
 import { SourcesSheet, takePick } from '../components/Sources';
 import { PartyPanel, Reactions, IconPeople } from '../components/Party';
 import { EngineStats } from '../components/EngineStats';
+import { askDebridClip } from '../lib/debridClip';
 import { LoadingScreen } from '../components/LoadingScreen';
 import { enterImmersive, exitImmersive } from '../lib/immersive';
 import { bestSpeechShift, canHear, isAudioTapped, lastSpeechDebug, listenForSpeech, relayUrl, releaseAudioTap, setHeard } from '../lib/audioSync';
@@ -97,7 +98,7 @@ interface RemuxState {
 }
 
 const DEBRID_RETRY_MS = 15000;
-const DEBRID_MAX_WAIT_MS = 5 * 60 * 1000;
+const DEBRID_MAX_WAIT_MS = 90 * 1000;
 
 function videoHasBuffer(el: HTMLVideoElement | null): boolean {
   if (!el) return false;
@@ -1090,7 +1091,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const setCurrent = (stream: StreamInfo | null) => {
     const reason = stream && (qualityGateReason(stream, meta?.name, gateSiblings.current)
       || (gateOk.current && !gateOk.current(stream) ? 'cam' : null));
-    if (stream && reason && approvedQualityCopy.current !== stream.url) {
+    // 'Play anyway' counts for the whole visit: when that copy fails the next one plays without asking again
+    if (stream && reason && !approvedQualityCopy.current) {
       video.current?.pause();
       hlsRef.current?.destroy();
       video.current?.removeAttribute('src');
@@ -1116,6 +1118,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     for (const s of byPeers) {
       const k = streamKey(s);
       if (!s.infoHash || s.torrentId || (bad.includes(k) && !rdFailedKeysRef.current.has(k)) || qualityGateReason(s, meta?.name || '', list || [])) continue;
+      // a recording must not stand in for a real copy that did not open: the viewer was told 'only a recording' then
+      if (!approvedQualityCopy.current && gateOk.current && !gateOk.current(s)) continue;
       const e = engineStreamFor(s);
       if (e?.url && !failed.includes(e.url)) return e;
     }
@@ -1559,7 +1563,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const streamsVideoRef = useRef('');
   const [budgetExhausted, setBudgetExhausted] = useState(false);
   const [debridRetrying, setDebridRetrying] = useState(false);
-  const budgetPaused = pageHidden || !!qualityGate || sourcesOpen || debridRetrying;
+  const [rdProblem, setRdProblem] = useState<'account' | 'limit' | null>(null);
+  const clipAskRef = useRef(0);
+  // TV: a copy the web view cannot open is given to the TV's own player before it is thrown away
+  const [nativeRescue, setNativeRescue] = useState('');
+  const nativeRescued = useRef<string[]>([]);
+  const budgetPaused = pageHidden || !!qualityGate || sourcesOpen || debridRetrying || !!nativeRescue;
 
   const resetLoadBudget = useCallback(() => {
     clearTimeout(budgetTimerRef.current);
@@ -1569,6 +1578,10 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     loadBudgetRef.current = createLoadBudget();
     setBudgetExhausted(false);
     setDebridRetrying(false);
+    setRdProblem(null);
+    setNativeRescue('');
+    nativeRescued.current = [];
+    clipAskRef.current++;
   }, []);
 
   const stopLoadBudget = useCallback(() => {
@@ -2032,6 +2045,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       const gate = qualityGateDecision(ranked, meta.name, r.streams, type === 'movie' ? meta.releaseDate : undefined, type === 'movie' ? meta.digitalDate : undefined);
       gateOk.current = gate.ok;
       cacheQualityGate(type, videoId, gate);
+      // real copies exist: the others are never tried, whatever fails
+      if (!gate.blocked) failedUrlsRef.current = ranked.filter((s) => s.url && !gate.ok(s)).map((s) => s.url!);
       streamsVideoRef.current = videoId;
       setStreams(ranked);
       const playable = gate.blocked ? ranked : ranked.filter(gate.ok);
@@ -2074,6 +2089,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         }
         if (!live) return;
         rdAttempted = res.attempted;
+        if (res.rdError) setRdProblem(res.rdStatus === 429 ? 'limit' : 'account');
         if (res.uncachedUrls.length) {
           const allUncached = res.uncachedUrls.flatMap((u) => {
             const upd = res.resolvedByOrigUrl.get(u)?.url;
@@ -2374,7 +2390,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     }, DEBRID_RETRY_MS);
   }, []);
 
-  const handleDebridPlaceholder = useCallback((source: StreamInfo, detectedUrl?: string) => {
+  const handleDebridPlaceholder = useCallback(async (source: StreamInfo, detectedUrl?: string) => {
     if (placeholderHitRef.current) return;
     placeholderHitRef.current = true;
     const el = video.current;
@@ -2387,7 +2403,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     setWaiting(true);
     setDebridPreparing(true);
 
-    const kind = debridPlaceholderKind(detectedUrl);
+    const ask = ++clipAskRef.current;
+    const clip = await askDebridClip(detectedUrl);
+    if (ask !== clipAskRef.current) return; // another copy or title by now
+    const kind = clip === 'downloading' ? 'downloading' : clip ? 'error' : debridPlaceholderKind(detectedUrl);
+    if (clip === 'account' || clip === 'limit') {
+      setRdProblem(clip);
+      const same = (streams || []).filter((s) => sameDebridAccount(s.url, source.url)).map((s) => s.url!);
+      failedUrlsRef.current = [...new Set([...failedUrlsRef.current, ...same])];
+    }
     if (!debridCandidateRef.current && kind !== 'error') {
       debridCandidateRef.current = source;
     }
@@ -2417,7 +2441,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       scheduleDebridRetry(retryTarget);
     } else {
       setDebridPreparing(false);
-      setSourcesOpen(true);
+      // a refused account refuses every copy: say so instead of opening the list
+      if (clip !== 'account' && clip !== 'limit') setSourcesOpen(true);
       setFatal(true);
     }
   }, [direct, streams, id, scheduleDebridRetry, engineFallback, stopLoadBudget]);
@@ -2441,6 +2466,12 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       } else {
         stopRemuxToDirect(current.url, curPos, directIdx);
       }
+      return;
+    }
+    if (nativeModeRef.current === 'wait' && !startedAt.current && !firstFrame && /^https?:/i.test(current.url)
+      && nativeRescued.current.length < 3 && !nativeRescued.current.includes(current.url)) {
+      nativeRescued.current.push(current.url);
+      setNativeRescue(current.url);
       return;
     }
     capturePlayedRanges();
@@ -2495,7 +2526,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       setDebridPreparing(false);
       setFatal(true);
     }
-  }, [direct, current, streams, id, debridPreparing, t, getRealTime, startRemux, stopRemuxToDirect, capturePlayedRanges, scheduleDebridRetry, engineFallback, stopLoadBudget, showSwitchingToast]);
+  }, [direct, current, streams, id, firstFrame, debridPreparing, t, getRealTime, startRemux, stopRemuxToDirect, capturePlayedRanges, scheduleDebridRetry, engineFallback, stopLoadBudget, showSwitchingToast]);
 
   // the copy opened but is the wrong one (no original/English audio, under 480p, wrong length, missing anime subs, or silent):
   // remember it for this title and move to the next-best copy without asking; false when there is nothing better to try
@@ -2531,6 +2562,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
     const el = video.current;
     if (!el || !current?.url || nativeModeRef.current === 'on') return;
     loadBudgetRef.current = onCopyChanged(loadBudgetRef.current);
+    clipAskRef.current++;
     clearTimeout(debridTimerRef.current);
     debridSleepingRef.current = false;
     placeholderHitRef.current = false;
@@ -3005,7 +3037,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const startedAt = useRef(0);
   useEffect(() => { startedAt.current = 0; }, [current?.url, retryNonce]);
   useEffect(() => {
-    if (!current?.url || isLazyRdUrl(current.url) || fatal || sourcesOpen || debridSleepingRef.current || probing || nativeMode === 'on') return;
+    if (!current?.url || isLazyRdUrl(current.url) || fatal || sourcesOpen || debridSleepingRef.current || probing || nativeMode === 'on' || nativeRescue) return;
     if (!direct && !startedAt.current && !loadBudgetRef.current.done && budgetPaused) return;
     const isRemux = remuxRef.current.active;
     const limit = startedAt.current ? 25000 : current.torrentId ? 45000 : isRemux ? 25000 : 12000;
@@ -3026,7 +3058,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       onSourceError('slow');
     }, limit);
     return () => clearTimeout(timer);
-  }, [direct, current?.url, waiting, playing, fatal, sourcesOpen, retryNonce, remuxGen, probing, nativeMode, budgetPaused, onSourceError, stopLoadBudget]);
+  }, [direct, current?.url, waiting, playing, fatal, sourcesOpen, retryNonce, remuxGen, probing, nativeMode, nativeRescue, budgetPaused, onSourceError, stopLoadBudget]);
 
   // native audio tracks (Safari, Electron with AudioVideoTracks, or Chromium with flag)
   const refreshNativeAudio = () => {
@@ -4734,14 +4766,16 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   // one failure (e.g. a format this TV cannot decode) and the web player keeps this title
   const nativeFailedRef = useRef(false);
   const nativeNetRetries = useRef(0);
+  const rescueFailedRef = useRef(onSourceError);
+  rescueFailedRef.current = onSourceError;
   const nativeLastPosRef = useRef(0);
   const [subsWaitOver, setSubsWaitOver] = useState(false);
   useEffect(() => {
     setSubsWaitOver(false);
-    if (!firstFrame) return;
+    if (!firstFrame && nativeRescue !== current?.url) return;
     const t = window.setTimeout(() => setSubsWaitOver(true), 12000);
     return () => window.clearTimeout(t);
-  }, [current?.url, firstFrame]);
+  }, [current?.url, firstFrame, nativeRescue]);
   // Never wait longer than 6 s for subtitle alignment after the online subtitle search answered.
   const [subsAfterOnlineOver, setSubsAfterOnlineOver] = useState(false);
   useEffect(() => {
@@ -4761,9 +4795,9 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   }, [direct, videoId]);
   useEffect(() => {
     const url = current?.url;
-    if (nativeMode !== 'wait' || !url || !url.startsWith('http') || !meta || !firstFrame || nativeStartedRef.current === url) return;
+    if (nativeMode !== 'wait' || !url || !url.startsWith('http') || !meta || (!firstFrame && nativeRescue !== url) || nativeStartedRef.current === url) return;
     // a real film or episode, not a 30-second placeholder clip
-    if (getEffDuration() < 300 || placeholderHitRef.current) return;
+    if ((nativeRescue !== url && getEffDuration() < 300) || placeholderHitRef.current) return;
     // start with everything in place: the subtitles found and (when one is chosen) loaded and synced
     const subsReady = onlineSubsDoneUrl === url
       && (subsAfterOnlineOver
@@ -4823,6 +4857,15 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       if ((r.next || r.ended) && nextEp) navigate(watchHref(type, id, nextEp.id), true);
       else navigate(titleHref(type, id), true);
     }).catch((err: unknown) => {
+      if (nativeRescue === url && nativeLastPosRef.current <= startSec + 1) {
+        // neither player opens this copy: on to the next one
+        report(`FAILED ${(err as Error)?.message || ''}`);
+        nativeModeRef.current = 'wait';
+        setNativeMode('wait');
+        setNativeRescue('');
+        rescueFailedRef.current('error');
+        return;
+      }
       // the native player could not play it: restore the web player from the native position
       // a dropped connection is not a format problem: back to the TV's own player (twice at most), because the
       // web player drops frames on a TV and used to keep the rest of the film
@@ -4839,7 +4882,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       startAt.current = at > 1 ? at : 0;
       setRetryNonce((n) => n + 1);
     });
-  }, [nativeMode, current?.url, meta, firstFrame, onlineSubsDoneUrl, subSel, cues, familyReady, autoTrEnabled, autoTr.cues, subsWaitOver, subsAfterOnlineOver, skipsSettled]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [nativeMode, nativeRescue, current?.url, meta, firstFrame, onlineSubsDoneUrl, subSel, cues, familyReady, autoTrEnabled, autoTr.cues, subsWaitOver, subsAfterOnlineOver, skipsSettled]); // eslint-disable-line react-hooks/exhaustive-deps
   const rtlSub = autoTrEnabled ? autoTrTarget === 'he' : subSel?.lang === 'heb';
   const loadBg = seasonArt.background || episode?.thumbnail || meta?.background;
   const loadIsPoster = !!loadBg && !!seasonArt.poster && loadBg === seasonArt.poster;
@@ -5124,8 +5167,8 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         <div className="pl-status">
           <div className="box">
             <IconAlert width={48} height={48} />
-            <h3>{budgetExhausted ? t('noWorkingCopy') : t('playError')}</h3>
-            {budgetExhausted ? <p>{t('noWorkingCopyHint')}</p> : null}
+            <h3>{rdProblem ? t(rdProblem === 'limit' ? 'rdLimit' : 'rdRefused') : budgetExhausted ? t('noWorkingCopy') : t('playError')}</h3>
+            {rdProblem ? <p>{t(rdProblem === 'limit' ? 'rdLimitHint' : 'rdRefusedHint')}</p> : budgetExhausted ? <p>{t('noWorkingCopyHint')}</p> : null}
             <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
               {!direct ? <button className="btn btn-primary" onClick={() => setSourcesOpen(true)}>{t('sources')}</button> : null}
               <button className="btn btn-glass" onClick={leave}>{t('back')}</button>
