@@ -266,7 +266,7 @@ export const PosterCard = memo(function PosterCard({ item, index = 0, showMatch 
           <Img src={isTv ? tvSized(proxyTmdbImg(poster), TV_POSTER_PX) : poster} fallbacks={isTv ? [poster] : undefined} alt={shownName} loading="lazy" fallback={<div className="card-fallback">{shownName}</div>} />
           {!isTv ? <div className="card-shine" /> : null}
           {/* same match as on the title page; low matches in a quieter colour */}
-          {match ? <span className={`card-badge${match < 70 ? ' low' : ''}`}>{match}%</span> : null}
+          {match && !noStream ? <span className={`card-badge${match < 70 ? ' low' : ''}`}>{match}%</span> : null}
           {r.imdb !== undefined || hasRt || showTmdb ? (
             <div className={`card-ratings ${progress > 0.02 ? 'up' : ''}`}>
               {r.imdb ? <span className="cr"><span className="imdb">IMDb</span>{r.imdb.toFixed(1)}</span>

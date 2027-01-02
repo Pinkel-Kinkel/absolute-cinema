@@ -665,6 +665,8 @@ html.player-open, html.player-open body, html.player-open #root {
 @keyframes spin { to { transform: rotate(360deg); } }
 .pl-status { position: absolute; inset: 0; z-index: 15; display: grid; place-items: center; text-align: center; padding: 30px; }
 .pl-status .box { max-width: 460px; }
+/* nothing plays: the time bar and its buttons would only lie under the message */
+.pl-dead .pl-bottom, .pl-dead .pl-center-controls { display: none !important; }
 .pl-status h3 { font-size: 22px; margin: 14px 0 8px; }
 .pl-status p { color: #cfcfd8; margin: 0 0 18px; }
 .pl-next {

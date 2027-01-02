@@ -170,18 +170,29 @@ async function resolveViaLocalServer(
 }
 
 // Real-Debrid answers 451 "infringing_file" (error 35) to every torrent when it refuses this account or
-// network (seen 2026-12-05 even for Big Buck Bunny). After two different torrents get that answer, stop
+// network (seen 2026-12-05 even for Big Buck Bunny). After torrents of two different titles get that answer, stop
 // asking for 30 minutes: the app's own engine plays at once instead of waiting on Real-Debrid each time.
+// One title refused says nothing about the account, and a phone or TV has no engine to play with instead.
 const RD_BLOCK_KEY = 'ac-rd-blocked-until';
-const infringingHashes = new Set<string>();
+const refusedTitles = new Set<string>();
+const titleOfHash = new Map<string, string>();
+/** Which title each torrent belongs to, so refusals can be told apart by title. */
+export function noteTitleHashes(videoId: string, streams: { infoHash?: string }[]) {
+  if (titleOfHash.size > 5000) titleOfHash.clear();
+  const title = /^(?:tt\d+|[a-z]+:[^:]+)/.exec(videoId)?.[0] || videoId;
+  for (const s of streams) if (s.infoHash) titleOfHash.set(s.infoHash.toLowerCase(), title);
+}
 export function rdBlocked(): boolean {
+  if (runMode !== 'server') return false;
   try { return Number(localStorage.getItem(RD_BLOCK_KEY) || 0) > Date.now(); } catch { return false; }
 }
 function noteRdResult(hash: string, res: RdResolveResult) {
   const r = res as { error?: string; httpStatus?: number };
+  if (res.cached !== null) { refusedTitles.clear(); return; } // it does serve this account
   if (!/infringing/i.test(r.error || '') && r.httpStatus !== 451) return;
-  infringingHashes.add(hash.toLowerCase());
-  if (infringingHashes.size >= 2) {
+  const title = titleOfHash.get(hash.toLowerCase());
+  if (title) refusedTitles.add(title);
+  if (runMode === 'server' && refusedTitles.size >= 2) {
     try { localStorage.setItem(RD_BLOCK_KEY, String(Date.now() + 30 * 60 * 1000)); } catch { /* ignore */ }
     window.dispatchEvent(new CustomEvent('rd-blocked'));
   }

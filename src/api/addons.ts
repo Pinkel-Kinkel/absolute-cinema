@@ -11,6 +11,7 @@ import {
   fetchTorrentioStreams,
   isExtraSourcesEnabled,
   mergeStreams,
+  noteTitleHashes,
   rdBlocked,
   rdCache,
   torrentioStreamUrl,
@@ -203,6 +204,7 @@ export async function getStreams(
   });
   const free = freeFilmStreams(videoId);
   const streams = mergeStreams([...free, ...lists.flat()], extraStreams);
+  noteTitleHashes(videoId, streams);
   // the app's own search counts as a source even when it found nothing: 'add an add-on' is only for who turned it off
   const hasOwnSearch = extraEnabled;
   return { streams, streamAddons: targets.length + (free.length ? 1 : 0) + (hasOwnSearch ? 1 : 0), failed };

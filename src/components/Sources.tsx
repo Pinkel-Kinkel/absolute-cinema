@@ -48,6 +48,17 @@ export function NoSources({ res }: { res: StreamResult }) {
       </div>
     );
   }
+  // copies were found, only not for a device without the app's own engine
+  if (res.streams.length) {
+    return (
+      <div className="empty">
+        <IconAlert />
+        <h4>{t('needRd')}</h4>
+        <p>{t('needRdHint')}</p>
+        <button className="btn btn-glass btn-sm" onClick={() => navigate('/settings/sources')}>{t('goSettings')}</button>
+      </div>
+    );
+  }
   return (
     <div className="empty">
       <IconAlert />

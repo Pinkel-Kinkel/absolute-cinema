@@ -276,7 +276,12 @@ export async function resolveRdHash(
       Authorization: `Bearer ${cleanToken}`,
       ...(body !== undefined ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
     };
-    return transport(url, { method, headers, body, timeoutMs, signal });
+    const send = () => transport(url, { method, headers, body, timeoutMs, signal });
+    const r = await send();
+    // asked too often in one moment: wait and ask once more before giving up on the account
+    if (r.status !== 429) return r;
+    await sleep(1500, signal);
+    return send();
   };
 
   let torrentId = '';
@@ -285,10 +290,12 @@ export async function resolveRdHash(
     const id = torrentId;
     torrentId = '';
     const url = assertRdUrl(`/torrents/delete/${encodeURIComponent(id)}`);
-    transport(url, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${cleanToken}` },
-      timeoutMs: 6000,
+    const send = () => transport(url, { method: 'DELETE', headers: { Authorization: `Bearer ${cleanToken}` }, timeoutMs: 6000 });
+    // one left behind counts as an active download, and enough of them fill the account's limit
+    void send().then(async (r) => {
+      if (r.status !== 429 && r.status < 500) return;
+      await sleep(3000);
+      await send();
     }).catch(() => {});
   };
 

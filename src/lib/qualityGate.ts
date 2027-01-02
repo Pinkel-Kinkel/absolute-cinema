@@ -64,6 +64,18 @@ export function tooEarlyForDigital(releaseDate?: string, now = new Date(), digit
   return now.getTime() - rel < EARLIEST_DIGITAL_DAYS * 864e5;
 }
 
+/** Copied from the files cinemas are sent: these only go round while a film is in cinemas and not out at home. */
+const CINEMA_LEAK = /(?:^|[\s._\-[(])(?:dcp(?:[\s._-]?rip)?|dcrip)(?=$|[\s._\-\])])/im;
+/** A film in its cinema run with more of those than of real home copies is not out: its few 'WEBRip' ones are relabelled. */
+function cinemaLeaks(sources: Source[]): number {
+  const seen = new Set<string>();
+  for (const s of sources) {
+    const text = `${s.name}\n${s.title}\n${s.filename || ''}`;
+    if (CINEMA_LEAK.test(text) && !hasProperSource(text)) seen.add(s.sizeBytes ? 'sz' + Math.round(s.sizeBytes / 1e7) : 'nm' + (s.filename || s.title).toLowerCase());
+  }
+  return seen.size;
+}
+
 /** Input is ranked: preserve that order when choosing the least-bad copy. */
 export function qualityGateDecision<T extends Source>(sources: T[], title = '', siblings: Source[] = sources, releaseDate?: string, digitalDate?: string, now = new Date()) {
   const own = title.toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -79,7 +91,9 @@ export function qualityGateDecision<T extends Source>(sources: T[], title = '', 
   const copies = properCopies(sources, title, siblings, sameFilm);
   // no copies at all during the cinema run: the same answer, asked again next time
   if (!sources.length && inCinemaRun(releaseDate, now, digitalDate)) return { blocked: true, selected: sources[0], reason: 'cam' as QualityGateReason, early: true, ok: (_s: Source) => false };
-  if (sources.length && tooEarlyForDigital(releaseDate, now, digitalDate) && copies < EARLY_COPIES) {
+  const leaked = inCinemaRun(releaseDate, now, digitalDate) ? cinemaLeaks(siblings) : 0;
+  const notOutYet = leaked >= FEW_COPIES && leaked >= copies;
+  if (sources.length && (notOutYet || (tooEarlyForDigital(releaseDate, now, digitalDate) && copies < EARLY_COPIES))) {
     // every copy is suspect this early: the gate shows 'still looking for a real copy'
     return { blocked: true, selected: sources[0], reason: (qualityGateReason(sources[0], title, siblings) || 'cam') as QualityGateReason, early: true, ok: (_s: Source) => false };
   }
@@ -142,7 +156,7 @@ export interface QualityGateCache { blocked: boolean; reason: QualityGateReason 
 const PREFIX = 'ac-quality-gate:';
 const TTL = 24 * 60 * 60 * 1000;
 /** Raised whenever the gate's rules change: answers saved under older rules are worked out again. */
-const GATE_VERSION = 4;
+const GATE_VERSION = 5;
 /** Minimum interval between automatic Detail page background stream probes for the same title. */
 export const QUALITY_GATE_PROBE_TTL = 6 * 60 * 60 * 1000;
 export function cacheQualityGate(type: string, videoId: string, decision: Pick<QualityGateCache, 'blocked' | 'reason'> & { early?: boolean }) {

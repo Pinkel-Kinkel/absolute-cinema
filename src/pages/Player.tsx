@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { fixHebrewLine } from '../core/subtitles';
+import { cinemaNow, noDigitalYet, onlyInCinemas } from '../lib/release';
 import { cacheQualityGate, isProbedClip, qualityGateDecision, qualityGateReason, type QualityGateReason } from '../lib/qualityGate';
 import '../components/qualityGate.css';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type RefObject } from 'react';
@@ -1083,6 +1084,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const [subErr, setSubErr] = useState<string | null>(null);
   const [torrentOnly, setTorrentOnly] = useState(0);
   const [sourcesFailed, setSourcesFailed] = useState(false);
+  const [onlyCinema, setOnlyCinema] = useState(false);
   const [searchNonce, setSearchNonce] = useState(0);
   const [current, commitCurrent] = useState<StreamInfo | null>(null);
   const [qualityGate, setQualityGate] = useState<{ stream: StreamInfo; reason: QualityGateReason } | null>(null);
@@ -1566,7 +1568,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   const streamsVideoRef = useRef('');
   const [budgetExhausted, setBudgetExhausted] = useState(false);
   const [debridRetrying, setDebridRetrying] = useState(false);
-  const [rdProblem, setRdProblem] = useState<'account' | 'limit' | null>(null);
+  const [rdProblem, setRdProblem] = useState<'account' | 'limit' | 'title' | null>(null);
   const clipAskRef = useRef(0);
   // TV: a copy the web view cannot open is given to the TV's own player before it is thrown away
   const [nativeRescue, setNativeRescue] = useState('');
@@ -2045,9 +2047,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
       setTorrentOnly(r.streams.filter((s) => !s.url).length);
       const ranked = preferGood(demoteBad(rankStreams(r.streams.filter((s) => s.url), rankOpts(hasFfmpeg)), badStreams(id)), id, anime);
       gateSiblings.current = r.streams;
-      const gate = qualityGateDecision(ranked, meta.name, r.streams, type === 'movie' ? meta.releaseDate : undefined, type === 'movie' ? meta.digitalDate : undefined);
+      // nothing this device can play: what the other copies say still tells whether the film is out at all
+      const gate = qualityGateDecision(ranked.length ? ranked : rankStreams(r.streams, rankOpts(hasFfmpeg)), meta.name, r.streams, type === 'movie' ? meta.releaseDate : undefined, type === 'movie' ? meta.digitalDate : undefined);
       gateOk.current = gate.ok;
       setSourcesFailed(r.failed > 0 && !r.streams.length);
+      setOnlyCinema(type === 'movie' && gate.blocked && !(r.failed && !r.streams.length) && onlyInCinemas(meta.releaseDate || meta.released, meta.digitalDate, gate));
       // sources that did not answer prove nothing: a block worked out without them is not remembered
       if (!(gate.blocked && r.failed)) cacheQualityGate(type, videoId, gate);
       // real copies exist: the others are never tried, whatever fails
@@ -2094,7 +2098,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         }
         if (!live) return;
         rdAttempted = res.attempted;
-        if (res.rdError) setRdProblem(res.rdStatus === 429 ? 'limit' : 'account');
+        if (res.rdError) setRdProblem(res.rdStatus === 429 ? 'limit' : res.rdStatus === 451 ? 'title' : 'account');
         if (res.uncachedUrls.length) {
           const allUncached = res.uncachedUrls.flatMap((u) => {
             const upd = res.resolvedByOrigUrl.get(u)?.url;
@@ -4957,7 +4961,7 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
   return (
     <div
       ref={wrap}
-      className={`player${phoneUi ? ' pl-phone' : ''}${idle && playing && !subtitleDragging && !barDragging ? ' idle' : ''}`}
+      className={`player${phoneUi ? ' pl-phone' : ''}${(fatal && !sourcesOpen) || (streams && !streams.length) ? ' pl-dead' : ''}${idle && playing && !subtitleDragging && !barDragging ? ' idle' : ''}`}
       // Touch works like YouTube: a tap on an empty spot shows the controls, the next tap hides them.
       // Touches also fire emulated mouse events, which must not count as 'show'.
       onMouseMove={() => { if (Date.now() - lastTouchAt.current > 1000) poke(); }}
@@ -5189,11 +5193,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         <div className="pl-status">
           <div className="box">
             {noAddons ? <IconPuzzle width={48} height={48} /> : <IconAlert width={48} height={48} />}
-            <h3>{noAddons ? t('noAddons') : torrentOnly ? t('needRd') : sourcesFailed ? t('sourcesDown') : t('noStreams')}</h3>
-            <p>{noAddons ? t('addAddonHint') : torrentOnly ? t('needRdHint') : sourcesFailed ? t('sourcesDownHint') : ''}</p>
+            <h3>{onlyCinema ? cinemaNow(lang) : noAddons ? t('noAddons') : torrentOnly ? t('needRd') : sourcesFailed ? t('sourcesDown') : t('noStreams')}</h3>
+            <p>{onlyCinema ? noDigitalYet(lang) : noAddons ? t('addAddonHint') : torrentOnly ? t('needRdHint') : sourcesFailed ? t('sourcesDownHint') : ''}</p>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
-              {noAddons || torrentOnly ? <button className="btn btn-primary" onClick={() => navigate('/settings/sources', true)}>{t('goSettings')}</button> : null}
-              {!noAddons && !torrentOnly && sourcesFailed ? <button className="btn btn-primary" onClick={() => setSearchNonce((n) => n + 1)}>{t('retry')}</button> : null}
+              {!onlyCinema && (noAddons || torrentOnly) ? <button className="btn btn-primary" onClick={() => navigate('/settings/sources', true)}>{t('goSettings')}</button> : null}
+              {!onlyCinema && !noAddons && !torrentOnly && sourcesFailed ? <button className="btn btn-primary" onClick={() => setSearchNonce((n) => n + 1)}>{t('retry')}</button> : null}
               <button className="btn btn-glass" onClick={leave}>{t('back')}</button>
             </div>
           </div>
@@ -5203,10 +5207,11 @@ export function Player({ type, id, videoId, direct }: { type: Kind; id: string; 
         <div className="pl-status">
           <div className="box">
             <IconAlert width={48} height={48} />
-            <h3>{rdProblem ? t(rdProblem === 'limit' ? 'rdLimit' : 'rdRefused') : budgetExhausted ? t('noWorkingCopy') : t('playError')}</h3>
-            {rdProblem ? <p>{t(rdProblem === 'limit' ? 'rdLimitHint' : 'rdRefusedHint')}</p> : budgetExhausted ? <p>{t('noWorkingCopyHint')}</p> : null}
+            <h3>{rdProblem ? t(rdProblem === 'limit' ? 'rdLimit' : rdProblem === 'title' ? 'rdTitle' : 'rdRefused') : budgetExhausted ? t('noWorkingCopy') : t('playError')}</h3>
+            {rdProblem ? <p>{t(rdProblem === 'limit' ? 'rdLimitHint' : rdProblem === 'title' ? 'rdTitleHint' : 'rdRefusedHint')}</p> : budgetExhausted ? <p>{t('noWorkingCopyHint')}</p> : null}
             <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
-              {!direct ? <button className="btn btn-primary" onClick={() => setSourcesOpen(true)}>{t('sources')}</button> : null}
+              {!direct && rdProblem === 'limit' ? <button className="btn btn-primary" onClick={() => setSearchNonce((n) => n + 1)}>{t('retry')}</button>
+                : !direct ? <button className="btn btn-primary" onClick={() => setSourcesOpen(true)}>{t('sources')}</button> : null}
               <button className="btn btn-glass" onClick={leave}>{t('back')}</button>
             </div>
           </div>

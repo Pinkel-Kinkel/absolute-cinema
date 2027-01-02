@@ -215,7 +215,13 @@ async function resolveLink(token, { hash, fileIdx, filename, season, episode, ca
         if (!torrentId) return;
         const delId = torrentId;
         torrentId = '';
-        rdFetch(token, `/torrents/delete/${encodeURIComponent(delId)}`, { method: 'DELETE', timeoutMs: 6000 }).catch(() => {});
+        const del = () => rdFetch(token, `/torrents/delete/${encodeURIComponent(delId)}`, { method: 'DELETE', timeoutMs: 6000 });
+        // one left behind counts as an active download, and enough of them fill the account's limit
+        del().then(async (r) => {
+          if (r.status !== 429 && r.status < 500) return;
+          await sleep(3000);
+          await del();
+        }).catch(() => {});
       };
 
       try {
